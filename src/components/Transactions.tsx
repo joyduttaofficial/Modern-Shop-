@@ -20,6 +20,7 @@ import { motion } from "motion/react";
 import { format } from "date-fns";
 import { logUserActivity, isSuperAdminUser, canViewAllAmounts } from "@/src/lib/activityLogger";
 import { saveTransactionToSupabase, deleteTransactionFromSupabase } from "@/src/lib/supabaseDb";
+import ReceiptPhotoUploader from "@/src/components/ReceiptPhotoUploader";
 
 export default function Transactions({ 
   user, 
@@ -117,6 +118,7 @@ export default function Transactions({
   // Multiple Supplier Payments State
   const [supplierPayments, setSupplierPayments] = useState<{[supplierId: string]: string}>({});
   const [supplierSearch, setSupplierSearch] = useState("");
+  const [supplierDueReceiptPhotos, setSupplierDueReceiptPhotos] = useState<string[]>([]);
 
   // Bank Actions States
   const [transferSource, setTransferSource] = useState("");
@@ -269,6 +271,7 @@ export default function Transactions({
             type: "payment",
             refNo: `TX-DUE-${Math.floor(100000 + Math.random() * 900000)}`,
             totalAmount: payment.numAmount,
+            ...(supplierDueReceiptPhotos.length > 0 ? { receiptPhotos: supplierDueReceiptPhotos } : {}),
             paymentMethod,
             notes: notes.trim() || "Supplier Due Payment recorded via Transactions Sheet",
             createdAt: new Date().toISOString()
@@ -288,6 +291,7 @@ export default function Transactions({
 
         setAmount("");
         setSupplierPayments({});
+        setSupplierDueReceiptPhotos([]);
         setDate(format(new Date(), "yyyy-MM-dd'T'HH:mm"));
         setNotes("");
         setSubCategory("");
@@ -342,11 +346,13 @@ export default function Transactions({
           type: "payment",
           refNo: `TX-DUE-${Math.floor(100000 + Math.random() * 900000)}`,
           totalAmount: numAmount,
+          ...(supplierDueReceiptPhotos.length > 0 ? { receiptPhotos: supplierDueReceiptPhotos } : {}),
           paymentMethod,
           notes: notes.trim() || "Supplier Due Payment recorded via Transactions Sheet",
           createdAt: new Date().toISOString()
         };
         await addDoc(collection(db, "supplierTransactions"), sTx);
+        setSupplierDueReceiptPhotos([]);
       }
 
       // Update Bank Balance
@@ -1376,6 +1382,11 @@ export default function Transactions({
                         );
                       })}
                   </div>
+                  <ReceiptPhotoUploader
+                    photos={supplierDueReceiptPhotos}
+                    onChange={setSupplierDueReceiptPhotos}
+                    compact
+                  />
                 </div>
               )}
 
@@ -2274,6 +2285,11 @@ export default function Transactions({
                           );
                         })}
                       </div>
+                      <ReceiptPhotoUploader
+                        photos={supplierDueReceiptPhotos}
+                        onChange={setSupplierDueReceiptPhotos}
+                        compact
+                      />
                     </div>
                   )}
 

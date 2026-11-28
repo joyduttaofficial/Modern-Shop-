@@ -41,7 +41,8 @@ import {
   Tag,
   ArrowRight,
   Trash2,
-  RefreshCw
+  RefreshCw,
+  Calculator
 } from "lucide-react";
 import { 
   XAxis, 
@@ -262,6 +263,29 @@ export default function Dashboard({
   const [loading, setLoading] = useState(true);
   const [isMounted, setIsMounted] = useState(false);
 
+  // Yearly Filter & Every Year Calculator state (starts at 2026)
+  const START_YEAR = 2026;
+  const currentCalendarYear = new Date().getFullYear();
+  const [selectedYear, setSelectedYear] = useState<number>(() => {
+    const defaultYr = Math.max(START_YEAR, new Date().getFullYear());
+    if (typeof window !== "undefined") {
+      try {
+        const saved = parseInt(localStorage.getItem("dashboard_selected_year") || "", 10);
+        if (!isNaN(saved) && saved >= START_YEAR) return saved;
+      } catch {}
+    }
+    return defaultYr;
+  });
+  const [yearlyCalcView, setYearlyCalcView] = useState<"monthly" | "years">("monthly");
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.setItem("dashboard_selected_year", String(selectedYear));
+      } catch {}
+    }
+  }, [selectedYear]);
+
   // Attendance and Breakfast allowance settings & filter state
   const [lateThreshold, setLateThreshold] = useState("10:00");
   const [breakfastAllowanceAmount, setBreakfastAllowanceAmount] = useState(20);
@@ -389,20 +413,84 @@ export default function Dashboard({
     });
   }, [rawTransactions, rawCounterSales]);
 
-  // Reactive Stats Recomputation triggered on data changes or user filter change
+  // Helper to safely extract year from ISO or YYYY-MM-DD strings without timezone shift
+  const getRecordYear = (val?: any): number | null => {
+    if (!val) return null;
+    if (typeof val === "string") {
+      const pureDateMatch = val.trim().match(/^(\d{4})-\d{2}-\d{2}$/);
+      if (pureDateMatch) return parseInt(pureDateMatch[1], 10);
+      const parsed = new Date(val);
+      if (!isNaN(parsed.getTime())) return parsed.getFullYear();
+      const fallbackMatch = val.match(/(\d{4})/);
+      if (fallbackMatch) return parseInt(fallbackMatch[1], 10);
+      return null;
+    }
+    const parsed = new Date(val);
+    return !isNaN(parsed.getTime()) ? parsed.getFullYear() : null;
+  };
+
+  // Available years starting from 2026
+  const availableYears = useMemo(() => {
+    let maxYear = Math.max(START_YEAR + 4, currentCalendarYear + 2);
+    const scanYear = (val?: any) => {
+      const y = getRecordYear(val);
+      if (y && y >= START_YEAR && y > maxYear) {
+        maxYear = y;
+      }
+    };
+    validTransactions.forEach(t => scanYear(t.date));
+    validCounterSales.forEach(cs => scanYear(cs.date || cs.dateTime));
+    rawPurchases.forEach(p => scanYear(p.date || p.createdAt));
+    rawSupplierTransactions.forEach(st => scanYear(st.date || st.createdAt));
+    rawAttendance.forEach(a => scanYear(a.date));
+
+    const yrs: number[] = [];
+    for (let y = START_YEAR; y <= maxYear; y++) {
+      yrs.push(y);
+    }
+    return yrs;
+  }, [validTransactions, validCounterSales, rawPurchases, rawSupplierTransactions, rawAttendance, currentCalendarYear]);
+
+  // Year-scoped datasets (strictly show only selectedYear's data)
+  const yearTransactions = useMemo(
+    () => validTransactions.filter(tx => getRecordYear(tx.date) === selectedYear),
+    [validTransactions, selectedYear]
+  );
+
+  const yearCounterSales = useMemo(
+    () => validCounterSales.filter(cs => getRecordYear(cs.date || cs.dateTime) === selectedYear),
+    [validCounterSales, selectedYear]
+  );
+
+  const yearPurchases = useMemo(
+    () => rawPurchases.filter(p => getRecordYear(p.date || p.createdAt) === selectedYear),
+    [rawPurchases, selectedYear]
+  );
+
+  const yearSupplierTransactions = useMemo(
+    () => rawSupplierTransactions.filter(stx => getRecordYear(stx.date || stx.createdAt) === selectedYear),
+    [rawSupplierTransactions, selectedYear]
+  );
+
+  const yearAttendance = useMemo(
+    () => rawAttendance.filter(a => getRecordYear(a.date) === selectedYear),
+    [rawAttendance, selectedYear]
+  );
+
+  // Reactive Stats Recomputation triggered on data changes or selected year change
   useEffect(() => {
     const today = startOfDay(new Date());
     const todayFormatted = format(new Date(), "yyyy-MM-dd");
 
-    // Store-wide datasets for aggregated calculation
-    const all = validTransactions;
-    const purchasesList = rawPurchases;
-    const supplierTransactionsList = rawSupplierTransactions;
+    // Selected-year datasets for aggregated calculation
+    const all = yearTransactions;
+    const purchasesList = yearPurchases;
+    const supplierTransactionsList = yearSupplierTransactions;
     const suppliersList = rawSuppliers;
-    const attendanceList = rawAttendance;
+    const attendanceList = yearAttendance;
     const employeesList = rawEmployees;
 
-    // Update recent transactions
+    // Update recent transactions (for selectedYear only)
     const sortedTxs = [...all].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     setRecentTransactions(sortedTxs.slice(0, 6));
 
@@ -524,8 +612,8 @@ export default function Dashboard({
         totalStaffNet
       });
 
-      // 1c. Counter Sales Distinct Calculations from counterSales collection
-      const counterSalesFiltered = validCounterSales;
+      // 1c. Counter Sales Distinct Calculations from counterSales collection (year-scoped)
+      const counterSalesFiltered = yearCounterSales;
       let todayCounterCash = 0;
       let todayCounterGrossSlips = 0;
       let todayCounterDiscount = 0;
@@ -664,7 +752,7 @@ export default function Dashboard({
         }
       });
 
-      // 4. Supplier Outstanding Due: dynamically calculate from supplier transactions + opening balance to guarantee 100% precision
+      // 4. Supplier Outstanding Due for selectedYear
       if (suppliersList.length > 0) {
         suppliersList.forEach(s => {
           const sTxs = supplierTransactionsList.filter(t => t.supplierId === s.id);
@@ -692,10 +780,10 @@ export default function Dashboard({
                 sReturns += bdtAmount;
               }
             });
-            const opBal = s.openingBalance || 0;
+            const opBal = selectedYear === START_YEAR ? (s.openingBalance || 0) : 0;
             const dynamicDue = opBal + sPurchases - (sPayments + sLess) - sReturns;
             totalPurchaseDue += Math.max(0, dynamicDue);
-          } else {
+          } else if (selectedYear === START_YEAR) {
             totalPurchaseDue += Math.max(0, s.openingBalance || s.purchaseDue || 0);
           }
         });
@@ -853,7 +941,7 @@ export default function Dashboard({
         return { name: dayLabel, income: dayIncome, expense: dayExpense };
       });
       setTrendChartData(days);
-  }, [validTransactions, validCounterSales, rawPurchases, rawSupplierTransactions, rawSuppliers, rawAttendance, rawEmployees]);
+  }, [selectedYear, yearTransactions, yearCounterSales, yearPurchases, yearSupplierTransactions, rawSuppliers, yearAttendance, rawEmployees]);
 
   // Automated background reconciliation: cleans up orphan counterSales and orphan transactions from Firestore
   useEffect(() => {
@@ -979,7 +1067,176 @@ export default function Dashboard({
     }
   };
 
-  const totalBankLastCash = banks.reduce((sum, b) => sum + b.balance, 0);
+  const getBankDisplayBalance = (bank: Bank) => {
+    if (selectedYear === currentCalendarYear) return bank.balance;
+    return yearTransactions.reduce((sum, tx) => {
+      if (tx.paymentMethod !== bank.name) return sum;
+      if (tx.category === "Bank Deposit" || (tx.type === "income" && tx.category !== "Bank Credit")) {
+        return sum + (tx.amount || 0);
+      }
+      if (tx.type === "expense" || tx.category === "Bank Credit") {
+        return sum - (tx.amount || 0);
+      }
+      return sum;
+    }, 0);
+  };
+
+  const totalBankLastCash = banks.reduce((sum, b) => sum + getBankDisplayBalance(b), 0);
+
+  // Helper to compute yearly summary metrics for any year >= 2026
+  const computeYearSummary = (yr: number) => {
+    const txs = validTransactions.filter(tx => getRecordYear(tx.date) === yr);
+    const css = validCounterSales.filter(cs => getRecordYear(cs.date || cs.dateTime) === yr);
+    const purs = rawPurchases.filter(p => getRecordYear(p.date || p.createdAt) === yr);
+    const stxs = rawSupplierTransactions.filter(st => getRecordYear(st.date || st.createdAt) === yr);
+
+    let staffSales = 0;
+    let wholesale = 0;
+    let depositDeduction = 0;
+    let totalSales = 0;
+    let totalIncome = 0;
+    let totalExpense = 0;
+
+    txs.forEach(tx => {
+      const isSale = tx.type === "income" && (
+        tx.category === "Employee Sales" ||
+        tx.category === "Wholesale Sales" ||
+        tx.category === "Retail Sales" ||
+        tx.category === "Product Sales" ||
+        tx.category === "Counter Sale" ||
+        tx.category.toLowerCase().includes("sale")
+      ) &&
+        tx.category !== "Opening Balance" &&
+        tx.category !== "Previous Cash" &&
+        tx.category !== "Bank Deposit" &&
+        tx.category !== "Total Deposit" &&
+        tx.category !== "Total Bank Deposit";
+
+      if (tx.type === "income" && tx.category === "Employee Sales") staffSales += tx.amount;
+      if (tx.type === "income" && (tx.category === "Wholesale Sales" || tx.category.toLowerCase().includes("wholesale"))) wholesale += tx.amount;
+      if (tx.category === "Total Deposit" || tx.subCategory === "Deposit") depositDeduction += tx.amount;
+      if (isSale) totalSales += tx.amount;
+      if (tx.type === "income" && tx.category !== "Opening Balance" && tx.category !== "Previous Cash" && tx.category !== "Bank Deposit") {
+        totalIncome += tx.amount;
+      }
+      if (tx.type === "expense") totalExpense += tx.amount;
+    });
+
+    const staffNet = staffSales + wholesale - depositDeduction;
+    const counterCash = css.reduce((acc, cs) => acc + (cs.receivedAmount || 0), 0);
+    const counterDue = css.reduce((acc, cs) => acc + (cs.dueAmount || 0), 0);
+
+    const seenPurRefs = new Set<string>();
+    let totalPurchase = 0;
+    let totalSupplierPayment = 0;
+
+    purs.forEach(p => {
+      totalPurchase += p.totalAmount || 0;
+      totalSupplierPayment += p.paidAmount || 0;
+      if (p.refNo) seenPurRefs.add(p.refNo);
+    });
+
+    stxs.forEach(stx => {
+      if (stx.type === "purchase" && stx.refNo && !seenPurRefs.has(stx.refNo)) {
+        totalPurchase += stx.totalAmount || 0;
+        totalSupplierPayment += stx.paidAmount || 0;
+      } else if (stx.type === "payment") {
+        totalSupplierPayment += stx.totalAmount || 0;
+      }
+    });
+
+    const netBalance = totalIncome - totalExpense;
+    return {
+      year: yr,
+      txCount: txs.length + purs.length + stxs.length + css.length,
+      staffNet,
+      counterCash,
+      counterDue,
+      totalSales,
+      totalIncome,
+      totalPurchase,
+      totalExpense,
+      totalSupplierPayment,
+      netBalance
+    };
+  };
+
+  const yearlyComparisonRows = useMemo(
+    () => availableYears.map(yr => computeYearSummary(yr)),
+    [availableYears, validTransactions, validCounterSales, rawPurchases, rawSupplierTransactions]
+  );
+
+  const selectedYearSummary = useMemo(
+    () => yearlyComparisonRows.find(r => r.year === selectedYear) || computeYearSummary(selectedYear),
+    [yearlyComparisonRows, selectedYear]
+  );
+
+  const monthlyBreakdownRows = useMemo(() => {
+    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const getMonthIndex = (val?: any): number | null => {
+      if (!val) return null;
+      if (typeof val === "string") {
+        const mMatch = val.trim().match(/^\d{4}-(\d{2})-\d{2}$/);
+        if (mMatch) return parseInt(mMatch[1], 10) - 1;
+      }
+      const d = new Date(val);
+      return !isNaN(d.getTime()) ? d.getMonth() : null;
+    };
+
+    return monthNames.map((label, mIdx) => {
+      const mTxs = yearTransactions.filter(tx => getMonthIndex(tx.date) === mIdx);
+      const mCs = yearCounterSales.filter(cs => getMonthIndex(cs.date || cs.dateTime) === mIdx);
+      const mPurs = yearPurchases.filter(p => getMonthIndex(p.date || p.createdAt) === mIdx);
+      const mStxs = yearSupplierTransactions.filter(st => getMonthIndex(st.date || st.createdAt) === mIdx);
+
+      let staff = 0;
+      let wholesale = 0;
+      let deposit = 0;
+      let income = 0;
+      let expense = 0;
+
+      mTxs.forEach(tx => {
+        if (tx.type === "income" && tx.category === "Employee Sales") staff += tx.amount;
+        if (tx.type === "income" && (tx.category === "Wholesale Sales" || tx.category.toLowerCase().includes("wholesale"))) wholesale += tx.amount;
+        if (tx.category === "Total Deposit" || tx.subCategory === "Deposit") deposit += tx.amount;
+        if (tx.type === "income" && tx.category !== "Opening Balance" && tx.category !== "Previous Cash" && tx.category !== "Bank Deposit") {
+          income += tx.amount;
+        }
+        if (tx.type === "expense") expense += tx.amount;
+      });
+
+      const counterCash = mCs.reduce((sum, cs) => sum + (cs.receivedAmount || 0), 0);
+      const seenRefs = new Set<string>();
+      let purchase = 0;
+      let supplierPay = 0;
+      mPurs.forEach(p => {
+        purchase += p.totalAmount || 0;
+        supplierPay += p.paidAmount || 0;
+        if (p.refNo) seenRefs.add(p.refNo);
+      });
+      mStxs.forEach(st => {
+        if (st.type === "purchase" && st.refNo && !seenRefs.has(st.refNo)) {
+          purchase += st.totalAmount || 0;
+          supplierPay += st.paidAmount || 0;
+        } else if (st.type === "payment") {
+          supplierPay += st.totalAmount || 0;
+        }
+      });
+
+      return {
+        month: label,
+        monthNum: mIdx + 1,
+        staffNet: staff + wholesale - deposit,
+        counterCash,
+        income,
+        purchase,
+        expense,
+        supplierPay,
+        net: income - expense,
+        hasActivity: mTxs.length > 0 || mCs.length > 0 || mPurs.length > 0 || mStxs.length > 0
+      };
+    });
+  }, [yearTransactions, yearCounterSales, yearPurchases, yearSupplierTransactions]);
 
   // Compute products below user-defined or default threshold
   const lowStockItems = products.filter(p => {
@@ -1104,7 +1361,7 @@ export default function Dashboard({
   const activeEmployees = rawEmployees.filter((e: any) => e.status !== "inactive" && e.status !== "resigned");
 
   const staffBreakfastList = activeEmployees.map((emp: any) => {
-    const rec = rawAttendance.find((a: any) => {
+    const rec = yearAttendance.find((a: any) => {
       if (a.employeeId !== emp.id) return false;
       try {
         const aDateStr = a.date ? format(new Date(a.date), "yyyy-MM-dd") : "";
@@ -1153,8 +1410,11 @@ export default function Dashboard({
     <div className="space-y-8 animate-in fade-in duration-200">
       <header className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-100 pb-5">
         <div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-3xl font-black tracking-tight text-slate-900">{t("Dashboard Overview")}</h2>
+            <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 border border-emerald-200 px-2.5 py-0.5 text-xs font-black font-mono text-emerald-900">
+              {selectedYear}
+            </span>
             {lowStockItems.length > 0 && (
               <span 
                 className="flex h-6 min-w-6 items-center justify-center rounded-full bg-rose-600 px-1.5 text-xs font-black text-white shrink-0 shadow-sm animate-pulse cursor-pointer" 
@@ -1166,10 +1426,28 @@ export default function Dashboard({
             )}
           </div>
           <p className="text-sm font-medium text-slate-500">
-            {t("Welcome back,")} <strong className="text-slate-800">{user.displayName?.split(" ")[0]}</strong>. {t("Here's your shop's real-time performance matrix.")}
+            {t("Welcome back,")} <strong className="text-slate-800">{user.displayName?.split(" ")[0]}</strong>. {t("Here's your shop's real-time performance matrix.")} <span className="font-bold text-emerald-700">({selectedYear} সাল ফিল্টার সক্রিয়)</span>
           </p>
         </div>
         <div className="flex items-center gap-2 print:hidden flex-wrap">
+          <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5 shadow-2xs">
+            <CalendarRange className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900">
+              {language === "bn" ? "সাল:" : "Year:"}
+            </span>
+            <select
+              aria-label="Select Dashboard Year"
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(parseInt(e.target.value, 10))}
+              className="bg-white border border-emerald-200 rounded-lg px-2.5 py-1 text-xs font-black font-mono text-emerald-950 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+            >
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+          </div>
           <button
             onClick={() => runReconciliation(true)}
             disabled={reconciling}
@@ -1470,11 +1748,18 @@ export default function Dashboard({
         </div>
       </div>
 
-      {/* Global Reserves & Totals Section */}
+      {/* Global Reserves & Totals Section (Year-scoped) */}
       <div className="space-y-4 pt-4">
-        <div className="flex items-center gap-2">
-          <span className="w-1.5 h-6 bg-indigo-600 rounded-full" />
-          <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">{t("Shop Lifetime Reserves & Aggregates")}</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="w-1.5 h-6 bg-indigo-600 rounded-full" />
+            <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">
+              {selectedYear} {t("Annual Reserves & Aggregates")}
+            </h3>
+          </div>
+          <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-lg">
+            শুধুমাত্র {selectedYear} সালের হিসাব
+          </span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-4">
           <StatCard 
@@ -1567,6 +1852,195 @@ export default function Dashboard({
             isCount={true}
           />
         </div>
+      </div>
+
+      {/* ================= EVERY YEAR CALCULATOR (বার্ষিক হিসাব ক্যালকুলেটর) ================= */}
+      <div className="bg-white rounded-3xl border border-slate-200/90 shadow-md shadow-slate-100/50 p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center shadow-md shrink-0">
+              <Calculator className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-lg font-black text-slate-900 tracking-tight">
+                  {selectedYear} সালের বার্ষিক হিসাব ক্যালকুলেটর (Every Year Calculator)
+                </h3>
+                <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full border border-emerald-200">
+                  Start Year: 2026
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 font-medium mt-0.5">
+                উপরের সাল সিলেক্টর থেকে যেকোনো বছর ({availableYears[0]}–{availableYears[availableYears.length - 1]}) বেছে নিলে শুধুমাত্র সেই বছরের হিসাব ও ক্যালকুলেশন দেখানো হয়।
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex bg-slate-100 p-1 rounded-xl gap-1">
+              <button
+                type="button"
+                onClick={() => setYearlyCalcView("monthly")}
+                className={cn(
+                  "px-3 py-1.5 text-xs font-black rounded-lg transition-all cursor-pointer",
+                  yearlyCalcView === "monthly" ? "bg-white text-emerald-800 shadow-xs" : "text-slate-500 hover:text-slate-800"
+                )}
+              >
+                {selectedYear} মাসভিত্তিক হিসাব
+              </button>
+              <button
+                type="button"
+                onClick={() => setYearlyCalcView("years")}
+                className={cn(
+                  "px-3 py-1.5 text-xs font-black rounded-lg transition-all cursor-pointer",
+                  yearlyCalcView === "years" ? "bg-white text-indigo-800 shadow-xs" : "text-slate-500 hover:text-slate-800"
+                )}
+              >
+                সকল বছরের তুলনা (2026+)
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Selected Year Calculator Formula Summary */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          <div className="p-3.5 rounded-2xl bg-emerald-50/60 border border-emerald-200/70 space-y-1">
+            <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block">{selectedYear} মোট বিক্রি / আয়</span>
+            <p className="text-lg font-black font-mono text-emerald-700">{formatCurrency(selectedYearSummary.totalIncome)}</p>
+            <p className="text-[10px] text-emerald-700/80 font-medium">সাল {selectedYear} এর মোট ইনফ্লো</p>
+          </div>
+          <div className="p-3.5 rounded-2xl bg-indigo-50/60 border border-indigo-200/70 space-y-1">
+            <span className="text-[10px] font-black uppercase tracking-wider text-indigo-800 block">{selectedYear} কাউন্টার ক্যাশ</span>
+            <p className="text-lg font-black font-mono text-indigo-700">{formatCurrency(selectedYearSummary.counterCash)}</p>
+            <p className="text-[10px] text-indigo-700/80 font-medium">বাকি: {formatCurrency(selectedYearSummary.counterDue)}</p>
+          </div>
+          <div className="p-3.5 rounded-2xl bg-amber-50/60 border border-amber-200/70 space-y-1">
+            <span className="text-[10px] font-black uppercase tracking-wider text-amber-800 block">{selectedYear} মোট ক্রয়</span>
+            <p className="text-lg font-black font-mono text-amber-700">{formatCurrency(selectedYearSummary.totalPurchase)}</p>
+            <p className="text-[10px] text-amber-700/80 font-medium">সাপ্লায়ার বিল যোগফল</p>
+          </div>
+          <div className="p-3.5 rounded-2xl bg-rose-50/60 border border-rose-200/70 space-y-1">
+            <span className="text-[10px] font-black uppercase tracking-wider text-rose-800 block">{selectedYear} মোট খরচ</span>
+            <p className="text-lg font-black font-mono text-rose-700">{formatCurrency(selectedYearSummary.totalExpense)}</p>
+            <p className="text-[10px] text-rose-700/80 font-medium">সাপ্লায়ার পেমেন্ট: {formatCurrency(selectedYearSummary.totalSupplierPayment)}</p>
+          </div>
+          <div className={cn(
+            "p-3.5 rounded-2xl border space-y-1 col-span-2 sm:col-span-1",
+            selectedYearSummary.netBalance >= 0
+              ? "bg-slate-900 border-slate-800 text-white"
+              : "bg-rose-950 border-rose-900 text-white"
+          )}>
+            <span className="text-[10px] font-black uppercase tracking-wider text-slate-300 block">{selectedYear} নিট ব্যালেন্স</span>
+            <p className={cn(
+              "text-lg font-black font-mono",
+              selectedYearSummary.netBalance >= 0 ? "text-emerald-400" : "text-rose-300"
+            )}>
+              {formatCurrency(selectedYearSummary.netBalance)}
+            </p>
+            <p className="text-[10px] text-slate-400 font-medium">মোট আয় - মোট খরচ</p>
+          </div>
+        </div>
+
+        {yearlyCalcView === "monthly" ? (
+          <div className="overflow-x-auto rounded-2xl border border-slate-200">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-black uppercase text-[10px] tracking-wider">
+                <tr>
+                  <th className="px-4 py-3">মাস ({selectedYear})</th>
+                  <th className="px-4 py-3 text-right">কর্মী বিক্রি (Net)</th>
+                  <th className="px-4 py-3 text-right">কাউন্টার ক্যাশ</th>
+                  <th className="px-4 py-3 text-right">মোট আয়</th>
+                  <th className="px-4 py-3 text-right">ক্রয় (Purchase)</th>
+                  <th className="px-4 py-3 text-right">খরচ (Expense)</th>
+                  <th className="px-4 py-3 text-right">সাপ্লায়ার পেমেন্ট</th>
+                  <th className="px-4 py-3 text-right">নিট ব্যালেন্স</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {monthlyBreakdownRows.map((m) => (
+                  <tr key={m.month} className={cn("hover:bg-slate-50/70 transition-colors", !m.hasActivity && "opacity-55")}>
+                    <td className="px-4 py-2.5 font-bold text-slate-900">{m.month} {selectedYear}</td>
+                    <td className="px-4 py-2.5 text-right font-mono font-semibold text-emerald-700">{formatCurrency(m.staffNet)}</td>
+                    <td className="px-4 py-2.5 text-right font-mono font-semibold text-indigo-700">{formatCurrency(m.counterCash)}</td>
+                    <td className="px-4 py-2.5 text-right font-mono font-bold text-slate-900">{formatCurrency(m.income)}</td>
+                    <td className="px-4 py-2.5 text-right font-mono font-semibold text-amber-700">{formatCurrency(m.purchase)}</td>
+                    <td className="px-4 py-2.5 text-right font-mono font-semibold text-rose-600">{formatCurrency(m.expense)}</td>
+                    <td className="px-4 py-2.5 text-right font-mono font-semibold text-purple-700">{formatCurrency(m.supplierPay)}</td>
+                    <td className={cn("px-4 py-2.5 text-right font-mono font-black", m.net >= 0 ? "text-emerald-700" : "text-rose-600")}>
+                      {formatCurrency(m.net)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="bg-slate-100 font-black text-xs border-t-2 border-slate-200">
+                <tr>
+                  <td className="px-4 py-3 text-slate-900 uppercase">{selectedYear} Total</td>
+                  <td className="px-4 py-3 text-right font-mono text-emerald-700">{formatCurrency(selectedYearSummary.staffNet)}</td>
+                  <td className="px-4 py-3 text-right font-mono text-indigo-700">{formatCurrency(selectedYearSummary.counterCash)}</td>
+                  <td className="px-4 py-3 text-right font-mono text-slate-950">{formatCurrency(selectedYearSummary.totalIncome)}</td>
+                  <td className="px-4 py-3 text-right font-mono text-amber-700">{formatCurrency(selectedYearSummary.totalPurchase)}</td>
+                  <td className="px-4 py-3 text-right font-mono text-rose-700">{formatCurrency(selectedYearSummary.totalExpense)}</td>
+                  <td className="px-4 py-3 text-right font-mono text-purple-700">{formatCurrency(selectedYearSummary.totalSupplierPayment)}</td>
+                  <td className={cn("px-4 py-3 text-right font-mono", selectedYearSummary.netBalance >= 0 ? "text-emerald-800" : "text-rose-700")}>
+                    {formatCurrency(selectedYearSummary.netBalance)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-2xl border border-slate-200">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-black uppercase text-[10px] tracking-wider">
+                <tr>
+                  <th className="px-4 py-3">সাল (Year)</th>
+                  <th className="px-4 py-3 text-right">কর্মী বিক্রি (Net)</th>
+                  <th className="px-4 py-3 text-right">কাউন্টার ক্যাশ</th>
+                  <th className="px-4 py-3 text-right">মোট আয়</th>
+                  <th className="px-4 py-3 text-right">মোট ক্রয়</th>
+                  <th className="px-4 py-3 text-right">মোট খরচ</th>
+                  <th className="px-4 py-3 text-right">সাপ্লায়ার পেমেন্ট</th>
+                  <th className="px-4 py-3 text-right">নিট ব্যালেন্স</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {yearlyComparisonRows.map((row) => {
+                  const isActive = row.year === selectedYear;
+                  return (
+                    <tr
+                      key={row.year}
+                      onClick={() => setSelectedYear(row.year)}
+                      className={cn(
+                        "cursor-pointer transition-colors",
+                        isActive ? "bg-emerald-50/80 font-bold" : "hover:bg-slate-50"
+                      )}
+                    >
+                      <td className="px-4 py-3 font-mono font-black text-slate-900">
+                        <div className="flex items-center gap-2">
+                          <span>{row.year}</span>
+                          {isActive && (
+                            <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[9px] font-bold text-white uppercase">
+                              Selected
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-emerald-700">{formatCurrency(row.staffNet)}</td>
+                      <td className="px-4 py-3 text-right font-mono text-indigo-700">{formatCurrency(row.counterCash)}</td>
+                      <td className="px-4 py-3 text-right font-mono font-bold text-slate-900">{formatCurrency(row.totalIncome)}</td>
+                      <td className="px-4 py-3 text-right font-mono text-amber-700">{formatCurrency(row.totalPurchase)}</td>
+                      <td className="px-4 py-3 text-right font-mono text-rose-600">{formatCurrency(row.totalExpense)}</td>
+                      <td className="px-4 py-3 text-right font-mono text-purple-700">{formatCurrency(row.totalSupplierPayment)}</td>
+                      <td className={cn("px-4 py-3 text-right font-mono font-black", row.netBalance >= 0 ? "text-emerald-700" : "text-rose-600")}>
+                        {formatCurrency(row.netBalance)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* ================= DUAL SALES LEDGERS & DISTINCT CALCULATIONS HUB ================= */}
@@ -1707,10 +2181,10 @@ export default function Dashboard({
                     </div>
                   </div>
 
-                  {/* All-Time Snapshot */}
+                  {/* Selected Year Snapshot */}
                   <div className="bg-white p-3.5 rounded-2xl border border-slate-200/70 space-y-2">
                     <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block border-b border-slate-100 pb-1">
-                      সর্বমোট হিসাব (All-Time)
+                      {selectedYear} সালের মোট হিসাব
                     </span>
                     <div className="space-y-1 text-xs">
                       <div className="flex justify-between">
@@ -1824,10 +2298,10 @@ export default function Dashboard({
                     </div>
                   </div>
 
-                  {/* All-Time Snapshot */}
+                  {/* Selected Year Snapshot */}
                   <div className="bg-white p-3.5 rounded-2xl border border-slate-200/70 space-y-2">
                     <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block border-b border-slate-100 pb-1">
-                      সর্বমোট ক্যাশ ও বাকি (All-Time)
+                      {selectedYear} সালের ক্যাশ ও বাকি
                     </span>
                     <div className="space-y-1 text-xs">
                       <div className="flex justify-between">
@@ -1911,7 +2385,7 @@ export default function Dashboard({
                     <th className="px-4 py-3">কর্মী ও পদবী</th>
                     <th className="px-4 py-3">সেকশন / বিভাগ</th>
                     <th className="px-4 py-3 text-right">আজকের বিক্রয় (Today)</th>
-                    <th className="px-4 py-3 text-right">সর্বমোট বিক্রয় (All-Time)</th>
+                    <th className="px-4 py-3 text-right">{selectedYear} সালের বিক্রয়</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1992,12 +2466,12 @@ export default function Dashboard({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {validCounterSales.length === 0 ? (
+                  {yearCounterSales.length === 0 ? (
                     <tr>
-                      <td colSpan={isSuperAdmin ? 10 : 9} className="px-4 py-8 text-center text-slate-400 italic">কাউন্টার সেলের কোনো রেকর্ড পাওয়া যায়নি</td>
+                      <td colSpan={isSuperAdmin ? 10 : 9} className="px-4 py-8 text-center text-slate-400 italic">{selectedYear} সালে কাউন্টার সেলের কোনো রেকর্ড পাওয়া যায়নি</td>
                     </tr>
                   ) : (
-                    validCounterSales.slice(0, 10).map(cs => (
+                    yearCounterSales.slice(0, 10).map(cs => (
                       <tr key={cs.id} className="hover:bg-slate-50/60 transition-colors">
                         <td className="px-4 py-3 font-mono font-bold text-slate-900">
                           <div>{cs.saleId}</div>
@@ -2258,9 +2732,13 @@ export default function Dashboard({
                 <div key={bank.id} className="flex items-center justify-between p-3.5 bg-slate-50 hover:bg-slate-100/80 rounded-2xl group transition-all border border-slate-100/60 hover:border-slate-200">
                   <div>
                     <p className="font-bold text-slate-800 text-sm group-hover:text-slate-950 transition-colors">{bank.name}</p>
-                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{t("Sync")} {language === "bn" ? formatDate(bank.lastUpdated) : format(new Date(bank.lastUpdated), "MMM dd")}</p>
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                      {selectedYear === currentCalendarYear
+                        ? `${t("Sync")} ${language === "bn" ? formatDate(bank.lastUpdated) : format(new Date(bank.lastUpdated), "MMM dd")}`
+                        : `${selectedYear} Net Flow`}
+                    </p>
                   </div>
-                  <p className="text-base font-mono font-black text-slate-900 bg-white px-3 py-1.5 rounded-xl border border-slate-250/50 shadow-sm">{formatCurrency(bank.balance)}</p>
+                  <p className="text-base font-mono font-black text-slate-900 bg-white px-3 py-1.5 rounded-xl border border-slate-250/50 shadow-sm">{formatCurrency(getBankDisplayBalance(bank))}</p>
                 </div>
               ))}
             </div>

@@ -187,6 +187,50 @@ export function compressImage(
 }
 
 /**
+ * Compresses multiple receipt/deposit slip photos safely so the combined
+ * base64 array stays well beneath Firestore's 1 MiB document size limit.
+ */
+export async function compressReceiptImages(
+  files: File[],
+  existingPhotos: string[] = [],
+  maxPhotos = 6,
+  maxTotalBytes = 720 * 1024
+): Promise<{ photos: string[]; addedCount: number; skippedReason?: string }> {
+  const result = [...existingPhotos];
+  let currentBytes = result.reduce((sum, p) => sum + p.length, 0);
+  let addedCount = 0;
+  let skippedReason: string | undefined;
+
+  for (const file of files) {
+    if (result.length >= maxPhotos) {
+      skippedReason = `সর্বোচ্চ ${maxPhotos} টি স্লিপ ছবি যোগ করা যাবে।`;
+      break;
+    }
+
+    if (!file.type.startsWith("image/")) {
+      skippedReason = "শুধুমাত্র ছবি ফাইল (JPG/PNG/WebP) আপলোড করুন।";
+      continue;
+    }
+
+    let compressed = await compressImage(file, 960, 960, 0.68);
+    if (currentBytes + compressed.length > maxTotalBytes) {
+      compressed = await compressImage(file, 720, 720, 0.5);
+    }
+
+    if (currentBytes + compressed.length > maxTotalBytes) {
+      skippedReason = "সার্ভারের সীমার কারণে আরও ছবি যোগ করা যাচ্ছে না। প্রয়োজনে ছোট বা কম ছবি দিন।";
+      break;
+    }
+
+    result.push(compressed);
+    currentBytes += compressed.length;
+    addedCount += 1;
+  }
+
+  return { photos: result, addedCount, skippedReason };
+}
+
+/**
  * Sorts suppliers naturally and number-wise from 1st to last (e.g. BD001, BD002, BD003 ... IND001, IND002 ...)
  */
 export function sortSuppliersByCode(suppliersList: Supplier[]): Supplier[] {

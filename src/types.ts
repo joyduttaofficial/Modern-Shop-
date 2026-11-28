@@ -155,6 +155,10 @@ export interface SupplierTransaction {
   lessAmount?: number; // Add Less / Discount amount deducted from due
   paymentMethod?: string; // Cash, Bank name, etc.
   notes?: string;
+  receiptPhotos?: string[]; // Multiple compressed receipt/deposit slip images (base64 data URLs)
+  slipVerified?: boolean; // Whether recorded payment amount was verified against physical slip
+  slipVerifiedAt?: string;
+  slipVerifiedBy?: string;
   createdAt: string;
 }
 

@@ -7,11 +7,13 @@ import { cn, formatCurrency, sortSuppliersByCode } from "@/src/lib/utils";
 import { 
   Users, Plus, Trash2, CreditCard, History, Wallet, UserCircle, Landmark, X, Eye, Pencil, 
   Search, ArrowDownRight, ArrowUpRight, Check, CheckSquare, ClipboardList, Shield, ChevronDown,
-  Printer, ArrowLeft, Receipt, Download, FileText, FileSpreadsheet
+  Printer, ArrowLeft, Receipt, Download, FileText, FileSpreadsheet, Camera, CheckCircle2
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { exportHtmlToPdf } from "@/src/lib/pdfExport";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
+import ReceiptPhotoUploader from "@/src/components/ReceiptPhotoUploader";
+import SupplierPaymentSlipModal from "@/src/components/SupplierPaymentSlipModal";
 
 export default function Suppliers({
   user,
@@ -88,8 +90,10 @@ export default function Suppliers({
   const [modalPaymentMethod, setModalPaymentMethod] = useState("Cash");
   const [modalRefNo, setModalRefNo] = useState("");
   const [modalNotes, setModalNotes] = useState("");
+  const [modalReceiptPhotos, setModalReceiptPhotos] = useState<string[]>([]);
   const [submittingModal, setSubmittingModal] = useState(false);
   const [invoiceTransaction, setInvoiceTransaction] = useState<SupplierTransaction | null>(null);
+  const [slipModalPayment, setSlipModalPayment] = useState<SupplierTransaction | null>(null);
 
   // States for Currency Exchange inside Supplier Add Purchase modal
   const [modalExchangeRate, setModalExchangeRate] = useState("140");
@@ -667,6 +671,7 @@ export default function Suppliers({
     setModalDate(new Date().toISOString().split("T")[0]);
     setModalRefNo(`TX-${Math.floor(100000 + Math.random() * 900000)}`);
     setModalNotes("");
+    setModalReceiptPhotos([]);
     setModalPaymentMethod("Cash");
     setModalExchangeRate("140");
     setModalInrTotalAmount("");
@@ -745,6 +750,9 @@ export default function Suppliers({
         }
 
         refTx.notes = (modalNotes + appendNotes).trim();
+        if (modalReceiptPhotos.length > 0) {
+          refTx.receiptPhotos = modalReceiptPhotos;
+        }
 
         // Deduct from bank if not Cash and matches a real bank (only real paidAmount)
         if (amountVal > 0 && modalPaymentMethod !== "Cash") {
@@ -872,6 +880,7 @@ export default function Suppliers({
 
       setActiveModal(null);
       setModalSupplier(null);
+      setModalReceiptPhotos([]);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, "supplierTransactions");
     } finally {
@@ -2040,6 +2049,7 @@ export default function Suppliers({
                                 <th className="p-3 text-right text-indigo-700">Less / Discount (৳)</th>
                                 <th className="p-3 text-right text-slate-900">Total Cleared (৳)</th>
                                 <th className="p-3">Payment Method</th>
+                                <th className="p-3 text-center">Receipt / Slip</th>
                                 <th className="p-3">Notes</th>
                                 <th className="p-3 text-center">Actions</th>
                               </tr>
@@ -2047,12 +2057,13 @@ export default function Suppliers({
                             <tbody className="divide-y divide-gray-100 text-xs text-gray-700">
                               {supPayments.length === 0 ? (
                                 <tr>
-                                  <td colSpan={9} className="p-6 text-center text-gray-400 font-medium">No payment outflow logs recorded.</td>
+                                  <td colSpan={10} className="p-6 text-center text-gray-400 font-medium">No payment outflow logs recorded.</td>
                                 </tr>
                               ) : (
                                 supPayments.map((t) => {
                                   const lessVal = (t as any).lessAmount || 0;
                                   const totalCleared = (t.totalAmount || 0) + lessVal;
+                                  const slipCount = t.receiptPhotos?.length || 0;
                                   return (
                                     <tr key={t.id} className="hover:bg-slate-50 transition-colors">
                                       <td className="p-3 font-semibold text-gray-500">{t.date}</td>
@@ -2068,10 +2079,35 @@ export default function Suppliers({
                                       </td>
                                       <td className="p-3 text-right font-black text-slate-900">{formatCurrency(totalCleared)}</td>
                                       <td className="p-3 font-bold text-gray-600">{t.paymentMethod || "Cash"}</td>
+                                      <td className="p-3 text-center">
+                                        <button
+                                          type="button"
+                                          onClick={() => setSlipModalPayment(t)}
+                                          className={cn(
+                                            "inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-bold border transition-colors cursor-pointer",
+                                            slipCount > 0
+                                              ? "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                                              : "bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100"
+                                          )}
+                                        >
+                                          <Camera className="w-3 h-3" />
+                                          <span>{slipCount > 0 ? `${slipCount} স্লিপ` : "স্লিপ যোগ"}</span>
+                                          {t.slipVerified && <CheckCircle2 className="w-3 h-3 text-emerald-600" />}
+                                        </button>
+                                      </td>
                                       <td className="p-3 text-gray-500 italic max-w-xs truncate">{t.notes || "—"}</td>
                                       <td className="p-3 text-center">
-                                        <div className="flex items-center justify-center gap-2">
+                                        <div className="flex items-center justify-center gap-1.5">
                                           <button
+                                            type="button"
+                                            onClick={() => setSlipModalPayment(t)}
+                                            title="View Payment & Verify Slip"
+                                            className="p-1 text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
+                                          >
+                                            <Eye className="w-4 h-4" />
+                                          </button>
+                                          <button
+                                            type="button"
                                             onClick={() => setInvoiceTransaction(t)}
                                             title="View Voucher"
                                             className="p-1 text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
@@ -2080,6 +2116,7 @@ export default function Suppliers({
                                           </button>
                                           {isSuperAdmin && (
                                             <button
+                                              type="button"
                                               onClick={() => setTxToDelete({ id: t.id!, tx: t })}
                                               title="Delete Payment"
                                               className="p-1 text-red-600 hover:text-red-800 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
@@ -2108,7 +2145,7 @@ export default function Suppliers({
                                 <td className="p-3 text-right text-slate-900 font-black text-sm">
                                   {formatCurrency(totalPaymentsTotal + supPayments.reduce((acc, t) => acc + ((t as any).lessAmount || 0), 0))}
                                 </td>
-                                <td colSpan={3} className="p-3 text-[11px] text-gray-500 font-normal">
+                                <td colSpan={4} className="p-3 text-[11px] text-gray-500 font-normal">
                                   Total cash/bank settlements & discount adjustments
                                 </td>
                               </tr>
@@ -2691,6 +2728,14 @@ export default function Suppliers({
                           />
                         </div>
 
+                        {activeModal === "payDue" && (
+                          <ReceiptPhotoUploader
+                            photos={modalReceiptPhotos}
+                            onChange={setModalReceiptPhotos}
+                            compact
+                          />
+                        )}
+
                         {activeModal === "addReturn" && (
                           <div className="flex items-start gap-2.5 bg-sky-50 text-sky-850 font-medium text-xs p-3.5 rounded-2xl border border-sky-100 shadow-xs">
                             <input
@@ -3059,6 +3104,59 @@ export default function Suppliers({
                         </div>
                       </div>
 
+                      {/* Attached Payment Deposit Slips inside Official Voucher */}
+                      {invoiceTransaction.type === "payment" && (invoiceTransaction.receiptPhotos?.length || 0) > 0 && (
+                        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3 text-left">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Camera className="w-4 h-4 text-emerald-700" />
+                              <span className="text-xs font-black text-emerald-950 uppercase tracking-wider">
+                                Attached Deposit / Payment Slips ({invoiceTransaction.receiptPhotos?.length})
+                              </span>
+                              {invoiceTransaction.slipVerified && (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                  <CheckCircle2 className="w-3 h-3" /> Verified Accurate
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const targetTx = invoiceTransaction;
+                                setInvoiceTransaction(null);
+                                setSlipModalPayment(targetTx);
+                              }}
+                              className="print:hidden text-[11px] font-bold text-emerald-700 hover:text-emerald-900 underline cursor-pointer"
+                            >
+                              Zoom & Verify Slips
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                            {invoiceTransaction.receiptPhotos?.map((src, idx) => (
+                              <button
+                                key={`${idx}-${src.slice(-16)}`}
+                                type="button"
+                                onClick={() => {
+                                  const targetTx = invoiceTransaction;
+                                  setInvoiceTransaction(null);
+                                  setSlipModalPayment(targetTx);
+                                }}
+                                className="group relative rounded-xl overflow-hidden border border-emerald-200 bg-white aspect-[4/3] cursor-pointer"
+                              >
+                                <img
+                                  src={src}
+                                  alt={`Payment Slip #${idx + 1}`}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                />
+                                <span className="absolute bottom-1 left-1 rounded bg-slate-900/75 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                  Slip #{idx + 1}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       {/* Signatures footer */}
                       <div className="grid grid-cols-2 gap-8 pt-12 border-t border-dashed border-slate-200 text-center">
                         <div>
@@ -3162,6 +3260,23 @@ export default function Suppliers({
           </div>
         )}
       </AnimatePresence>
+
+      {/* Supplier Payment & Receipt Slip Verification Modal */}
+      {slipModalPayment && (
+        <SupplierPaymentSlipModal
+          payment={
+            transactions.find((t) => t.id === slipModalPayment.id) ||
+            slipModalPayment
+          }
+          supplier={
+            suppliers.find((s) => s.id === slipModalPayment.supplierId) ||
+            selectedSupplier
+          }
+          currentUser={user}
+          onClose={() => setSlipModalPayment(null)}
+          onUpdated={(updated) => setSlipModalPayment(updated)}
+        />
+      )}
     </div>
   );
 }

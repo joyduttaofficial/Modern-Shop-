@@ -5,10 +5,12 @@ import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/fi
 import { Supplier, Bank, UserRole, Transaction, SupplierTransaction, PurchaseItem, Product, StockLedgerEntry } from "@/src/types";
 import { cn, formatCurrency, computeDynamicPurchases, sortSuppliersByCode } from "@/src/lib/utils";
 import { 
-  Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw
+  Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw, Camera, CheckCircle2
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
+import ReceiptPhotoUploader from "@/src/components/ReceiptPhotoUploader";
+import SupplierPaymentSlipModal from "@/src/components/SupplierPaymentSlipModal";
 
 export interface PurchaseModel {
   id?: string;
@@ -182,6 +184,8 @@ export default function Purchase({
   const [adjustType, setAdjustType] = useState<"due" | "refund">("due");
   const [payDueAmount, setPayDueAmount] = useState("");
   const [payLessAmount, setPayLessAmount] = useState("");
+  const [payReceiptPhotos, setPayReceiptPhotos] = useState<string[]>([]);
+  const [selectedPaymentForSlip, setSelectedPaymentForSlip] = useState<SupplierTransaction | null>(null);
 
   useEffect(() => {
     // Generate pre-filled transaction ref
@@ -725,6 +729,7 @@ export default function Purchase({
         refNo: refNo || `PAY-${Math.floor(100000 + Math.random() * 900000)}`,
         totalAmount: paidVal,
         ...(lessVal > 0 ? { lessAmount: lessVal } : {}),
+        ...(payReceiptPhotos.length > 0 ? { receiptPhotos: payReceiptPhotos } : {}),
         paymentMethod: paidVal > 0 ? paymentMethod : "Discount / Less (ছাড়)",
         notes: (notes.trim() ? `${notes.trim()}${appendNotes}` : (paidVal === 0 ? `Supplier Discount / Less Clearance${appendNotes}` : `Supplier Due Payment${appendNotes}`)).trim(),
         createdAt: new Date().toISOString()
@@ -748,6 +753,7 @@ export default function Purchase({
       setPayLessAmount("");
       setNotes("");
       setRefNo("");
+      setPayReceiptPhotos([]);
       setViewState("list");
       if (onSuccess) onSuccess();
     } catch (err) {
@@ -908,6 +914,7 @@ export default function Purchase({
         <button
           onClick={() => {
             setSubMenu("payDue");
+            setPayReceiptPhotos([]);
             setViewState("form");
           }}
           className={cn(
@@ -1764,6 +1771,12 @@ export default function Purchase({
                   </div>
                 </div>
 
+                {/* Multiple Receipt / Deposit Slip Photos */}
+                <ReceiptPhotoUploader
+                  photos={payReceiptPhotos}
+                  onChange={setPayReceiptPhotos}
+                />
+
                 <div className="flex items-center justify-center gap-4 pt-4 border-t border-gray-100">
                   <button
                     type="submit"
@@ -1775,7 +1788,10 @@ export default function Purchase({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setViewState("list")}
+                    onClick={() => {
+                      setPayReceiptPhotos([]);
+                      setViewState("list");
+                    }}
                     className="bg-slate-200 hover:bg-slate-300 text-gray-750 font-semibold py-3 px-10 rounded-xl transition-all cursor-pointer text-sm"
                   >
                     Cancel
@@ -2157,8 +2173,10 @@ export default function Purchase({
                     onClick={() => {
                       setSupplierId("");
                       setPayDueAmount("");
+                      setPayLessAmount("");
                       setNotes("");
                       setRefNo("");
+                      setPayReceiptPhotos([]);
                       setViewState("form");
                     }}
                     className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-5 rounded-lg transition-colors shadow-sm flex items-center gap-2 text-sm cursor-pointer"
@@ -2210,6 +2228,7 @@ export default function Purchase({
                         <th className="p-3.5 text-right font-bold">Paid Outflow</th>
                         <th className="p-3.5 text-right font-bold">Less (ছাড়)</th>
                         <th className="p-3.5 text-right font-bold">Total Cleared</th>
+                        <th className="p-3.5 text-center">Receipt / Slip</th>
                         <th className="p-3.5 flex-1">Notes</th>
                         <th className="p-3.5 text-center">Actions</th>
                       </tr>
@@ -2217,11 +2236,11 @@ export default function Purchase({
                     <tbody className="divide-y divide-gray-100 text-sm text-gray-700">
                       {loading ? (
                         <tr>
-                          <td colSpan={9} className="p-10 text-center text-gray-400">Loading due payments...</td>
+                          <td colSpan={10} className="p-10 text-center text-gray-400">Loading due payments...</td>
                         </tr>
                       ) : supplierTransactions.filter(t => t.type === "payment").length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="p-6 text-center text-gray-400">No due settlement payments recorded yet.</td>
+                          <td colSpan={10} className="p-6 text-center text-gray-400">No due settlement payments recorded yet.</td>
                         </tr>
                       ) : (
                         supplierTransactions
@@ -2237,6 +2256,7 @@ export default function Purchase({
                             const paidAmt = p.totalAmount || 0;
                             const lessAmt = (p as any).lessAmount || 0;
                             const clearedAmt = paidAmt + lessAmt;
+                            const slipCount = p.receiptPhotos?.length || 0;
                             return (
                               <tr key={p.id} className="hover:bg-slate-50 transition-colors">
                                 <td className="p-3.5 font-medium whitespace-nowrap">{p.date}</td>
@@ -2259,22 +2279,46 @@ export default function Purchase({
                                 <td className="p-3.5 text-right font-black text-slate-900 font-mono">
                                   ৳{clearedAmt.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                                 </td>
+                                <td className="p-3.5 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedPaymentForSlip(p)}
+                                    className={cn(
+                                      "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold border transition-colors cursor-pointer",
+                                      slipCount > 0
+                                        ? "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                                        : "bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100"
+                                    )}
+                                  >
+                                    <Camera className="w-3.5 h-3.5" />
+                                    <span>{slipCount > 0 ? `${slipCount} স্লিপ` : "স্লিপ যোগ"}</span>
+                                    {p.slipVerified && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />}
+                                  </button>
+                                </td>
                                 <td className="p-3.5 italic text-gray-500 max-w-xs truncate" title={p.notes}>
                                   {p.notes || "-"}
                                 </td>
                                 <td className="p-3.5 text-center">
-                                  {isSuperAdmin ? (
+                                  <div className="flex items-center justify-center gap-1.5">
                                     <button
                                       type="button"
-                                      onClick={() => setPaymentToDelete(p)}
-                                      title="Delete Payment Entry"
-                                      className="text-red-500 hover:text-red-700 inline-block p-1 hover:bg-red-50 rounded cursor-pointer"
+                                      onClick={() => setSelectedPaymentForSlip(p)}
+                                      title="View Payment & Verify Slip"
+                                      className="text-emerald-600 hover:text-emerald-800 inline-block p-1.5 hover:bg-emerald-50 rounded-lg cursor-pointer"
                                     >
-                                      <Trash2 className="w-4 h-4" />
+                                      <Eye className="w-4 h-4" />
                                     </button>
-                                  ) : (
-                                    <span className="text-xs text-gray-300">—</span>
-                                  )}
+                                    {isSuperAdmin && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPaymentToDelete(p)}
+                                        title="Delete Payment Entry"
+                                        className="text-red-500 hover:text-red-700 inline-block p-1.5 hover:bg-red-50 rounded-lg cursor-pointer"
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                      </button>
+                                    )}
+                                  </div>
                                 </td>
                               </tr>
                             );
@@ -2505,6 +2549,20 @@ export default function Purchase({
           </div>
         )}
       </AnimatePresence>
+
+      {/* Supplier Payment & Receipt Slip Verification Modal */}
+      {selectedPaymentForSlip && (
+        <SupplierPaymentSlipModal
+          payment={
+            supplierTransactions.find((t) => t.id === selectedPaymentForSlip.id) ||
+            selectedPaymentForSlip
+          }
+          supplier={suppliers.find((s) => s.id === selectedPaymentForSlip.supplierId) || null}
+          currentUser={user}
+          onClose={() => setSelectedPaymentForSlip(null)}
+          onUpdated={(updated) => setSelectedPaymentForSlip(updated)}
+        />
+      )}
     </div>
   );
 }

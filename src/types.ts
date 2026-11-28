@@ -16,6 +16,9 @@ export interface UserProfile {
   bio?: string;
   username?: string;
   password?: string;
+  useCustomPermissions?: boolean;
+  allowedMenus?: string[];
+  allowedReports?: string[];
 }
 
 export type PermissionAction = "view" | "create" | "edit" | "delete" | "export" | "financials";
@@ -33,6 +36,7 @@ export interface RolePermission {
   id?: string;
   name: string;
   allowedMenus: string[];
+  allowedReports?: string[];
   actions?: Record<string, RoleActions>;
   colorBadge?: string; // "indigo" | "emerald" | "amber" | "rose" | "purple" | "blue" | "slate"
   description?: string;

@@ -8,7 +8,7 @@ import { Users, Plus, Trash2, UserPlus, CreditCard, History, Wallet, UserCircle,
 import { format, startOfYear, endOfYear } from "date-fns";
 import { increment, setDoc } from "firebase/firestore";
 import { motion, AnimatePresence } from "motion/react";
-import { logUserActivity } from "@/src/lib/activityLogger";
+import { logUserActivity, isSuperAdminUser } from "@/src/lib/activityLogger";
 
 export default function Employees({ 
   user, 
@@ -21,15 +21,7 @@ export default function Employees({
   mode?: "new" | "list";
   onSuccess?: () => void;
 }) {
-  const normalizedRole = (role || "").toLowerCase().trim();
-  const isSuperAdmin = 
-    normalizedRole === "super_admin" ||
-    normalizedRole === "superadmin" ||
-    normalizedRole === "super admin" ||
-    normalizedRole.includes("super") ||
-    normalizedRole === "admin" ||
-    normalizedRole.includes("administrator") ||
-    user?.email?.toLowerCase() === "modern@admin.com";
+  const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
 
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -514,7 +506,7 @@ export default function Employees({
   };
 
   const confirmDeleteEmployee = async () => {
-    if (!employeeToDelete) return;
+    if (!isSuperAdmin || !employeeToDelete) return;
     const id = employeeToDelete;
     const targetEmp = employees.find(e => e.id === id);
     setEmployeeToDelete(null);
@@ -1821,7 +1813,7 @@ export default function Employees({
                     >
                       <Pencil className="w-4 h-4" />
                     </button>
-                    {role === "admin" && (
+                    {isSuperAdmin && (
                       <button 
                         onClick={() => setEmployeeToDelete(emp.id!)}
                         className="p-[8px] text-gray-300 hover:text-red-500 hover:bg-red-51 rounded-xl transition-all"

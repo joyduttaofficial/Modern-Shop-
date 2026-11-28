@@ -6,6 +6,7 @@ import { Transaction, Bank, UserRole, Product, CounterSale } from "@/src/types";
 import { PurchaseModel } from "./Purchase";
 import { cn } from "@/src/lib/utils";
 import { getTransactionsFromIndexedDB } from "@/src/lib/indexedDbFallback";
+import { isSuperAdminUser } from "@/src/lib/activityLogger";
 import { 
   TrendingUp, 
   TrendingDown, 
@@ -68,14 +69,7 @@ export default function Dashboard({
   onNavigate?: (view: string, extra?: any) => void;
 }) {
   const { language, t, formatCurrency, formatDate, formatNumber, translateValue } = useLanguage();
-  const normalizedRole = (role || "").toLowerCase().trim();
-  const isSuperAdmin = 
-    normalizedRole === "admin" ||
-    normalizedRole === "super_admin" ||
-    normalizedRole === "superadmin" ||
-    normalizedRole === "super admin" ||
-    normalizedRole.includes("super") ||
-    normalizedRole.includes("administrator");
+  const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
 
   // Mode for Users: Super Admin sees total calculations. Accountants and other non-admin staff are strictly in inputOnly mode (cannot show total amounts)
   const [viewMode, setViewMode] = useState<"calculation" | "inputOnly">(() => {
@@ -132,7 +126,7 @@ export default function Dashboard({
   const [isDeletingSaleInDashboard, setIsDeletingSaleInDashboard] = useState(false);
 
   const handleDeleteCounterSaleFromDashboard = async (sale: CounterSale) => {
-    if (!sale || !sale.id) return;
+    if (!isSuperAdmin || !sale || !sale.id) return;
     setIsDeletingSaleInDashboard(true);
     try {
       // 1. Delete counterSales document from Firestore
@@ -1976,13 +1970,13 @@ export default function Dashboard({
                     <th className="px-4 py-3 text-right">প্রাপ্ত ক্যাশ</th>
                     <th className="px-4 py-3 text-right">বাকি (Due)</th>
                     <th className="px-4 py-3 text-center">স্ট্যাটাস</th>
-                    <th className="px-4 py-3 text-center">অ্যাকশন</th>
+                    {isSuperAdmin && <th className="px-4 py-3 text-center">অ্যাকশন</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {validCounterSales.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="px-4 py-8 text-center text-slate-400 italic">কাউন্টার সেলের কোনো রেকর্ড পাওয়া যায়নি</td>
+                      <td colSpan={isSuperAdmin ? 10 : 9} className="px-4 py-8 text-center text-slate-400 italic">কাউন্টার সেলের কোনো রেকর্ড পাওয়া যায়নি</td>
                     </tr>
                   ) : (
                     validCounterSales.slice(0, 10).map(cs => (
@@ -2031,16 +2025,18 @@ export default function Dashboard({
                             </span>
                           )}
                         </td>
-                        <td className="px-4 py-3 text-center">
-                          <button
-                            type="button"
-                            onClick={() => setSaleToDeleteInDashboard(cs)}
-                            className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-rose-200"
-                            title="কাউন্টার সেল ডিলিট করুন (ড্যাশবোর্ড ও খাতা থেকে সমন্বয় হবে)"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </td>
+                        {isSuperAdmin && (
+                          <td className="px-4 py-3 text-center">
+                            <button
+                              type="button"
+                              onClick={() => setSaleToDeleteInDashboard(cs)}
+                              className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-rose-200"
+                              title="কাউন্টার সেল ডিলিট করুন (ড্যাশবোর্ড ও খাতা থেকে সমন্বয় হবে)"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     ))
                   )}

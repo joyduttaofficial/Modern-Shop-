@@ -42,6 +42,7 @@ export default function AuditTrail({
   userRole,
   onNavigateMenu
 }: AuditTrailProps) {
+  const isSuperAdmin = isSuperAdminUser(userRole);
   const [notifications, setNotifications] = useState<ActivityNotification[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -466,14 +467,16 @@ export default function AuditTrail({
                               মেনু দেখুন
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => item.id && deleteActivityNotification(item.id)}
-                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
-                            title="লগ মুছে ফেলুন"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {isSuperAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => item.id && deleteActivityNotification(item.id)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
+                              title="লগ মুছে ফেলুন"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

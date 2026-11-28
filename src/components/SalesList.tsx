@@ -6,6 +6,7 @@ import { Transaction, Bank, UserRole, Employee } from "@/src/types";
 import { cn, formatCurrency } from "@/src/lib/utils";
 import { getTransactionsFromIndexedDB } from "@/src/lib/indexedDbFallback";
 import { useLanguage } from "../contexts/LanguageContext";
+import { isSuperAdminUser } from "@/src/lib/activityLogger";
 import { 
   Search, 
   Calendar, 
@@ -97,7 +98,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
   const [expandedDays, setExpandedDays] = useState<Record<string, boolean>>({});
   const [dayToDelete, setDayToDelete] = useState<DailySalesGroup | null>(null);
 
-  const canDelete = true;
+  const canDelete = isSuperAdminUser(role, user?.email || undefined);
 
   useEffect(() => {
     // Sync Transactions (both income and sales-related)
@@ -462,6 +463,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
 
   // Safe Cascade Delete for an entire Daily Ledger
   const handleDeleteDay = async (group: DailySalesGroup) => {
+    if (!canDelete) return;
     try {
       const batch = writeBatch(db);
       for (const tx of group.transactions) {

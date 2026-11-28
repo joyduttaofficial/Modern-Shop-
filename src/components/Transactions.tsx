@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { motion } from "motion/react";
 import { format } from "date-fns";
-import { logUserActivity } from "@/src/lib/activityLogger";
+import { logUserActivity, isSuperAdminUser } from "@/src/lib/activityLogger";
 import { saveTransactionToSupabase, deleteTransactionFromSupabase } from "@/src/lib/supabaseDb";
 
 export default function Transactions({ 
@@ -32,14 +32,7 @@ export default function Transactions({
   initialActiveTab?: "income" | "expense";
   onClearInitialActiveTab?: () => void;
 }) {
-  const normalizedRole = (role || "").toLowerCase().trim();
-  const isAdmin =
-    normalizedRole === "admin" ||
-    normalizedRole === "super_admin" ||
-    normalizedRole === "superadmin" ||
-    normalizedRole === "super admin" ||
-    normalizedRole.includes("super") ||
-    normalizedRole.includes("administrator");
+  const isAdmin = isSuperAdminUser(role, user?.email || undefined);
 
   const [workspaceTab, setWorkspaceTab] = useState<"inputDesk" | "inout" | "opening" | "banks" | "loans" | "ledgers">(() => {
     if (!isAdmin) return "inputDesk";
@@ -103,8 +96,8 @@ export default function Transactions({
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const canManage = role === "admin" || role === "accountant";
-  const canDelete = true;
+  const canManage = isAdmin || role === "accountant";
+  const canDelete = isAdmin;
 
   const [transactionToDelete, setTransactionToDelete] = useState<Transaction | null>(null);
 
@@ -626,6 +619,7 @@ export default function Transactions({
   };
 
   const handleDelete = async (tx: Transaction) => {
+    if (!canDelete) return;
     try {
       if (tx.id) {
         // Also delete from Supabase

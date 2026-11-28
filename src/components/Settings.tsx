@@ -11,8 +11,10 @@ import autoTable from "jspdf-autotable";
 import { clearAllOfflineData } from "@/src/lib/indexedDbFallback";
 import SupabaseSqlHub from "./SupabaseSqlHub";
 import AppLogo, { defaultStoreLogo } from "./AppLogo";
+import { isSuperAdminUser } from "@/src/lib/activityLogger";
 
 export default function Settings({ user, role }: { user: User; role: UserRole }) {
+  const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
   const [categories, setCategories] = useState<Category[]>([]);
   const [banks, setBanks] = useState<Bank[]>([]);
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
@@ -23,8 +25,8 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
   const [isWiping, setIsWiping] = useState(false);
 
   const handleWipeDatabase = async () => {
-    if (role !== "admin") {
-      alert("Only an administrator can perform a system reset.");
+    if (!isSuperAdmin) {
+      alert("Only Super Admin can perform a system reset.");
       return;
     }
     const confirm1 = confirm("⚠️ DANGER ZONE: Are you sure you want to remove ALL demo data? This will permanently wipe all Employees, Transactions, Attendance logs, Bank balances, Suppliers, Purchases, Products, Stock Ledger, and Custom Categories. This action cannot be undone!");
@@ -769,6 +771,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
   const [deleteConfirm, setDeleteConfirm] = useState<{ coll: string; id: string } | null>(null);
 
   const executeDelete = async (coll: string, id: string) => {
+    if (!isSuperAdmin) return;
     try { 
       await deleteDoc(doc(db, coll, id)); 
       setDeleteConfirm(null);
@@ -1067,29 +1070,31 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                     )} />
                     <span className="font-semibold text-gray-700">{cat.name}</span>
                   </div>
-                  {deleteConfirm?.coll === "categories" && deleteConfirm?.id === cat.id ? (
-                    <div className="flex items-center gap-1 shrink-0 animate-in fade-in duration-100">
+                  {isSuperAdmin && (
+                    deleteConfirm?.coll === "categories" && deleteConfirm?.id === cat.id ? (
+                      <div className="flex items-center gap-1 shrink-0 animate-in fade-in duration-100">
+                        <button 
+                          onClick={() => executeDelete("categories", cat.id!)}
+                          className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-red-600 hover:bg-red-700 text-white rounded-md cursor-pointer transition-all"
+                        >
+                          Confirm
+                        </button>
+                        <button 
+                          onClick={() => setDeleteConfirm(null)}
+                          className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-gray-105 dark:bg-zinc-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-zinc-700/60 rounded-md cursor-pointer transition-all"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
                       <button 
-                        onClick={() => executeDelete("categories", cat.id!)}
-                        className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-red-600 hover:bg-red-700 text-white rounded-md cursor-pointer transition-all"
+                        onClick={() => setDeleteConfirm({ coll: "categories", id: cat.id! })}
+                        className="opacity-100 md:opacity-0 group-hover:opacity-100 p-1.5 text-gray-400 hover:text-red-500 dark:text-zinc-500 dark:hover:text-red-400 transition-all cursor-pointer"
+                        title="Delete Category"
                       >
-                        Confirm
+                        <Trash2 className="w-4 h-4" />
                       </button>
-                      <button 
-                        onClick={() => setDeleteConfirm(null)}
-                        className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-gray-105 dark:bg-zinc-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-zinc-700/60 rounded-md cursor-pointer transition-all"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <button 
-                      onClick={() => setDeleteConfirm({ coll: "categories", id: cat.id! })}
-                      className="opacity-100 md:opacity-0 group-hover:opacity-100 p-1.5 text-gray-400 hover:text-red-500 dark:text-zinc-500 dark:hover:text-red-400 transition-all cursor-pointer"
-                      title="Delete Category"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    )
                   )}
                 </div>
               ))}
@@ -1214,29 +1219,31 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
-                        {deleteConfirm?.coll === "banks" && deleteConfirm?.id === bank.id ? (
-                          <div className="flex items-center gap-1 shrink-0 animate-in fade-in duration-100">
+                        {isSuperAdmin && (
+                          deleteConfirm?.coll === "banks" && deleteConfirm?.id === bank.id ? (
+                            <div className="flex items-center gap-1 shrink-0 animate-in fade-in duration-100">
+                              <button 
+                                onClick={() => executeDelete("banks", bank.id!)}
+                                className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-red-650 hover:bg-red-750 text-white rounded-md cursor-pointer transition-all"
+                              >
+                                Confirm
+                              </button>
+                              <button 
+                                onClick={() => setDeleteConfirm(null)}
+                                className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-gray-150 dark:bg-zinc-850 text-gray-600 dark:text-gray-400 hover:bg-gray-250 dark:hover:bg-zinc-750 rounded-md cursor-pointer transition-all"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
                             <button 
-                              onClick={() => executeDelete("banks", bank.id!)}
-                              className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-red-650 hover:bg-red-750 text-white rounded-md cursor-pointer transition-all"
+                              onClick={() => setDeleteConfirm({ coll: "banks", id: bank.id! })}
+                              className="opacity-100 md:opacity-0 group-hover:opacity-100 p-2 text-gray-400 hover:text-red-500 dark:text-zinc-500 dark:hover:text-red-400 transition-all bg-white dark:bg-zinc-900 rounded-lg border border-gray-100 dark:border-zinc-800 hover:border-red-200 dark:hover:border-red-800 shadow-xs cursor-pointer"
+                              title="Delete Bank Account"
                             >
-                              Confirm
+                              <Trash2 className="w-4 h-4" />
                             </button>
-                            <button 
-                              onClick={() => setDeleteConfirm(null)}
-                              className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-gray-150 dark:bg-zinc-850 text-gray-600 dark:text-gray-400 hover:bg-gray-250 dark:hover:bg-zinc-750 rounded-md cursor-pointer transition-all"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <button 
-                            onClick={() => setDeleteConfirm({ coll: "banks", id: bank.id! })}
-                            className="opacity-100 md:opacity-0 group-hover:opacity-100 p-2 text-gray-400 hover:text-red-500 dark:text-zinc-500 dark:hover:text-red-400 transition-all bg-white dark:bg-zinc-900 rounded-lg border border-gray-100 dark:border-zinc-800 hover:border-red-200 dark:hover:border-red-800 shadow-xs cursor-pointer"
-                            title="Delete Bank Account"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          )
                         )}
                       </div>
                     </div>
@@ -1276,29 +1283,31 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                 departmentsList.map((dept, idx) => (
                   <div key={dept.id || `dept-${idx}`} className="flex items-center justify-between p-3 border border-gray-50 rounded-2xl hover:bg-gray-50 transition-all group">
                     <span className="font-semibold text-gray-700">{dept.name}</span>
-                    {deleteConfirm?.coll === "departments" && deleteConfirm?.id === dept.id ? (
-                      <div className="flex items-center gap-1 shrink-0 animate-in fade-in duration-100">
+                    {isSuperAdmin && (
+                      deleteConfirm?.coll === "departments" && deleteConfirm?.id === dept.id ? (
+                        <div className="flex items-center gap-1 shrink-0 animate-in fade-in duration-100">
+                          <button 
+                            onClick={() => executeDelete("departments", dept.id!)}
+                            className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-red-605 hover:bg-red-705 text-white rounded-md cursor-pointer transition-all"
+                          >
+                            Confirm
+                          </button>
+                          <button 
+                            onClick={() => setDeleteConfirm(null)}
+                            className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-zinc-700/60 rounded-md cursor-pointer transition-all"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
                         <button 
-                          onClick={() => executeDelete("departments", dept.id!)}
-                          className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-red-605 hover:bg-red-705 text-white rounded-md cursor-pointer transition-all"
+                          onClick={() => setDeleteConfirm({ coll: "departments", id: dept.id! })}
+                          className="opacity-100 md:opacity-0 group-hover:opacity-100 p-1.5 text-gray-400 hover:text-red-500 dark:text-zinc-500 dark:hover:text-red-400 transition-all cursor-pointer"
+                          title="Delete Department"
                         >
-                          Confirm
+                          <Trash2 className="w-4 h-4" />
                         </button>
-                        <button 
-                          onClick={() => setDeleteConfirm(null)}
-                          className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-zinc-700/60 rounded-md cursor-pointer transition-all"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
-                      <button 
-                        onClick={() => setDeleteConfirm({ coll: "departments", id: dept.id! })}
-                        className="opacity-100 md:opacity-0 group-hover:opacity-100 p-1.5 text-gray-400 hover:text-red-500 dark:text-zinc-500 dark:hover:text-red-400 transition-all cursor-pointer"
-                        title="Delete Department"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      )
                     )}
                   </div>
                 ))
@@ -1785,7 +1794,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
       {/* Supabase PostgreSQL Schema & Migration Hub */}
       <SupabaseSqlHub />
 
-      {role === "admin" && (
+      {isSuperAdmin && (
         <div className="space-y-6">
           <h3 className="text-xl font-bold flex items-center gap-2 text-red-600">
             <ShieldAlert className="w-6 h-6" />

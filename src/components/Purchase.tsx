@@ -8,6 +8,7 @@ import {
   Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
+import { isSuperAdminUser } from "@/src/lib/activityLogger";
 
 export interface PurchaseModel {
   id?: string;
@@ -37,6 +38,7 @@ export default function Purchase({
   mode?: "new" | "list" | "payDue";
   onSuccess?: () => void;
 }) {
+  const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
   const [purchases, setPurchases] = useState<PurchaseModel[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [banks, setBanks] = useState<Bank[]>([]);
@@ -449,7 +451,7 @@ export default function Purchase({
 
   // Delete Purchase
   const confirmDeletePurchase = async () => {
-    if (!purchaseToDelete) return;
+    if (!isSuperAdmin || !purchaseToDelete) return;
     const p = purchaseToDelete;
     setPurchaseToDelete(null);
     try {
@@ -625,7 +627,7 @@ export default function Purchase({
 
   // Delete Purchase Return
   const confirmDeleteReturn = async () => {
-    if (!returnToDelete) return;
+    if (!isSuperAdmin || !returnToDelete) return;
     const tx = returnToDelete;
     setReturnToDelete(null);
     try {
@@ -757,7 +759,7 @@ export default function Purchase({
 
   // Delete Due Payment Entry
   const confirmDeletePayment = async () => {
-    if (!paymentToDelete) return;
+    if (!isSuperAdmin || !paymentToDelete) return;
     const tx = paymentToDelete;
     setPaymentToDelete(null);
     try {
@@ -1925,14 +1927,16 @@ export default function Purchase({
                               >
                                 <Eye className="w-4 h-4" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setPurchaseToDelete(p)}
-                                title="Delete"
-                                className="text-red-550 hover:text-red-750 inline-block p-1 hover:bg-red-50 rounded cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                              {isSuperAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPurchaseToDelete(p)}
+                                  title="Delete"
+                                  className="text-red-550 hover:text-red-750 inline-block p-1 hover:bg-red-50 rounded cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
                             </td>
                           </tr>
                         ))
@@ -2091,14 +2095,18 @@ export default function Purchase({
                                 {r.notes || "-"}
                               </td>
                               <td className="p-3.5 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() => setReturnToDelete(r)}
-                                  title="Delete"
-                                  className="text-red-500 hover:text-red-700 inline-block p-1 hover:bg-red-50 rounded cursor-pointer"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
+                                {isSuperAdmin ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setReturnToDelete(r)}
+                                    title="Delete"
+                                    className="text-red-500 hover:text-red-700 inline-block p-1 hover:bg-red-50 rounded cursor-pointer"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                ) : (
+                                  <span className="text-xs text-gray-300">—</span>
+                                )}
                               </td>
                             </tr>
                           );
@@ -2255,14 +2263,18 @@ export default function Purchase({
                                   {p.notes || "-"}
                                 </td>
                                 <td className="p-3.5 text-center">
-                                  <button
-                                    type="button"
-                                    onClick={() => setPaymentToDelete(p)}
-                                    title="Delete Payment Entry"
-                                    className="text-red-500 hover:text-red-700 inline-block p-1 hover:bg-red-50 rounded cursor-pointer"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
+                                  {isSuperAdmin ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPaymentToDelete(p)}
+                                      title="Delete Payment Entry"
+                                      className="text-red-500 hover:text-red-700 inline-block p-1 hover:bg-red-50 rounded cursor-pointer"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  ) : (
+                                    <span className="text-xs text-gray-300">—</span>
+                                  )}
                                 </td>
                               </tr>
                             );

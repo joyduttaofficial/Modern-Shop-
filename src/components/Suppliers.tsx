@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { exportHtmlToPdf } from "@/src/lib/pdfExport";
+import { isSuperAdminUser } from "@/src/lib/activityLogger";
 
 export default function Suppliers({
   user,
@@ -23,6 +24,7 @@ export default function Suppliers({
   mode?: "new" | "list" | "payDue";
   onSuccess?: () => void;
 }) {
+  const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [transactions, setTransactions] = useState<SupplierTransaction[]>([]);
 
@@ -178,7 +180,7 @@ export default function Suppliers({
   const [modalAdjustDue, setModalAdjustDue] = useState(true);
 
   const confirmDeleteSupplier = async () => {
-    if (!supplierToDelete) return;
+    if (!isSuperAdmin || !supplierToDelete) return;
     const id = supplierToDelete;
     setSupplierToDelete(null);
     try {
@@ -247,7 +249,7 @@ export default function Suppliers({
   };
 
   const confirmDeleteTransaction = async () => {
-    if (!txToDelete) return;
+    if (!isSuperAdmin || !txToDelete) return;
     const { id: txId, tx: sTx } = txToDelete;
     setTxToDelete(null);
     try {
@@ -1643,14 +1645,16 @@ export default function Suppliers({
                                 >
                                   <Pencil className="w-4 h-4" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setSupplierToDelete(s.id!)}
-                                  title="Delete"
-                                  className="p-1.5 text-rose-600 hover:text-rose-850 hover:bg-rose-50 rounded-lg transition-all cursor-pointer"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
+                                {isSuperAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSupplierToDelete(s.id!)}
+                                    title="Delete"
+                                    className="p-1.5 text-rose-600 hover:text-rose-850 hover:bg-rose-50 rounded-lg transition-all cursor-pointer"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -1973,13 +1977,15 @@ export default function Suppliers({
                                         >
                                           <Receipt className="w-4 h-4" />
                                         </button>
-                                        <button
-                                          onClick={() => setTxToDelete({ id: t.id!, tx: t })}
-                                          title="Delete Record"
-                                          className="p-1 text-red-600 hover:text-red-800 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                                        >
-                                          <Trash2 className="w-4 h-4" />
-                                        </button>
+                                        {isSuperAdmin && (
+                                          <button
+                                            onClick={() => setTxToDelete({ id: t.id!, tx: t })}
+                                            title="Delete Record"
+                                            className="p-1 text-red-600 hover:text-red-800 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                                          >
+                                            <Trash2 className="w-4 h-4" />
+                                          </button>
+                                        )}
                                       </div>
                                     </td>
                                   </tr>
@@ -2072,13 +2078,15 @@ export default function Suppliers({
                                           >
                                             <Receipt className="w-4 h-4" />
                                           </button>
-                                          <button
-                                            onClick={() => setTxToDelete({ id: t.id!, tx: t })}
-                                            title="Delete Payment"
-                                            className="p-1 text-red-600 hover:text-red-800 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                                          >
-                                            <Trash2 className="w-4 h-4" />
-                                          </button>
+                                          {isSuperAdmin && (
+                                            <button
+                                              onClick={() => setTxToDelete({ id: t.id!, tx: t })}
+                                              title="Delete Payment"
+                                              className="p-1 text-red-600 hover:text-red-800 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                                            >
+                                              <Trash2 className="w-4 h-4" />
+                                            </button>
+                                          )}
                                         </div>
                                       </td>
                                     </tr>
@@ -2163,13 +2171,15 @@ export default function Suppliers({
                                         >
                                           <Receipt className="w-4 h-4" />
                                         </button>
-                                        <button
-                                          onClick={() => setTxToDelete({ id: t.id!, tx: t })}
-                                          title="Delete Return"
-                                          className="p-1 text-red-600 hover:text-red-800 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                                        >
-                                          <Trash2 className="w-4 h-4" />
-                                        </button>
+                                        {isSuperAdmin && (
+                                          <button
+                                            onClick={() => setTxToDelete({ id: t.id!, tx: t })}
+                                            title="Delete Return"
+                                            className="p-1 text-red-600 hover:text-red-800 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                                          >
+                                            <Trash2 className="w-4 h-4" />
+                                          </button>
+                                        )}
                                       </div>
                                     </td>
                                   </tr>

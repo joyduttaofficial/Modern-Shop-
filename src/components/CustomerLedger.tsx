@@ -48,7 +48,7 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 import { motion, AnimatePresence } from "motion/react";
-import { logUserActivity } from "@/src/lib/activityLogger";
+import { logUserActivity, isSuperAdminUser } from "@/src/lib/activityLogger";
 
 interface CustomerLedgerProps {
   user: User | null;
@@ -64,6 +64,7 @@ export default function CustomerLedger({
   onNavigateToCounterSale
 }: CustomerLedgerProps) {
   const { language, t, formatDate, formatNumber } = useLanguage();
+  const isSuperAdmin = isSuperAdminUser(role || "", user?.email || undefined);
 
   // Company Branding parameters
   const [companyName, setCompanyName] = useState("Modern Cloth Store");
@@ -478,7 +479,7 @@ export default function CustomerLedger({
   // ACTION: Delete Counter Sale
   // -------------------------------------------------------------
   const executeDeleteSale = async (sale: CounterSale) => {
-    if (!sale || !sale.id) return;
+    if (!isSuperAdmin || !sale || !sale.id) return;
     setIsDeletingSale(true);
     try {
       // 1. Delete counterSales document from Firestore
@@ -573,7 +574,7 @@ export default function CustomerLedger({
   // ACTION: Delete Customer Payment (Rollback Due Collection)
   // -------------------------------------------------------------
   const executeDeletePayment = async (payment: CustomerPayment) => {
-    if (!payment || !payment.id) return;
+    if (!isSuperAdmin || !payment || !payment.id) return;
     setIsDeletingPayment(true);
     try {
       // 1. Delete customerPayments doc
@@ -660,7 +661,7 @@ export default function CustomerLedger({
   // ACTION: Delete Customer Profile
   // -------------------------------------------------------------
   const executeDeleteCustomer = async (cust: CustomerProfile) => {
-    if (!cust || !cust.id) return;
+    if (!isSuperAdmin || !cust || !cust.id) return;
     setIsDeletingCustomer(true);
     try {
       await deleteDoc(doc(db, "customers", cust.id));
@@ -1278,14 +1279,16 @@ export default function CustomerLedger({
                     </button>
 
                     {/* Delete Customer Profile Button */}
-                    <button
-                      type="button"
-                      onClick={() => setCustomerToDelete(selectedCustomer)}
-                      className="p-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl transition-all cursor-pointer border border-rose-200"
-                      title="এই কাস্টমার প্রোফাইলটি মুছে ফেলুন (Delete Customer Profile)"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomerToDelete(selectedCustomer)}
+                        className="p-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl transition-all cursor-pointer border border-rose-200"
+                        title="এই কাস্টমার প্রোফাইলটি মুছে ফেলুন (Delete Customer Profile)"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1467,14 +1470,16 @@ export default function CustomerLedger({
                                           >
                                             <Printer className="w-3.5 h-3.5" />
                                           </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => setPaymentToDelete(entry.rawItem as CustomerPayment)}
-                                            className="p-1.5 text-rose-500 hover:text-rose-700 rounded-lg hover:bg-rose-50 cursor-pointer"
-                                            title="এই পেমেন্ট জমা বাতিল/মুছুন"
-                                          >
-                                            <Trash2 className="w-3.5 h-3.5" />
-                                          </button>
+                                          {isSuperAdmin && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setPaymentToDelete(entry.rawItem as CustomerPayment)}
+                                              className="p-1.5 text-rose-500 hover:text-rose-700 rounded-lg hover:bg-rose-50 cursor-pointer"
+                                              title="এই পেমেন্ট জমা বাতিল/মুছুন"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
                                         </>
                                       ) : (
                                         <>
@@ -1486,14 +1491,16 @@ export default function CustomerLedger({
                                           >
                                             <Printer className="w-3.5 h-3.5" />
                                           </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => setSaleToDelete(entry.rawItem as CounterSale)}
-                                            className="p-1.5 text-rose-500 hover:text-rose-700 rounded-lg hover:bg-rose-50 cursor-pointer"
-                                            title="এই সেল বিলটি ডিলিট করুন (Delete Sale)"
-                                          >
-                                            <Trash2 className="w-3.5 h-3.5" />
-                                          </button>
+                                          {isSuperAdmin && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setSaleToDelete(entry.rawItem as CounterSale)}
+                                              className="p-1.5 text-rose-500 hover:text-rose-700 rounded-lg hover:bg-rose-50 cursor-pointer"
+                                              title="এই সেল বিলটি ডিলিট করুন (Delete Sale)"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
                                         </>
                                       )}
                                     </div>
@@ -1583,14 +1590,16 @@ export default function CustomerLedger({
                                   >
                                     <Printer className="w-3.5 h-3.5" />
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setSaleToDelete(sale)}
-                                    className="p-1.5 text-rose-500 hover:text-rose-700 rounded-lg hover:bg-rose-50 cursor-pointer"
-                                    title="এই সেল বিলটি ডিলিট করুন (Delete Sale)"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
+                                  {isSuperAdmin && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setSaleToDelete(sale)}
+                                      className="p-1.5 text-rose-500 hover:text-rose-700 rounded-lg hover:bg-rose-50 cursor-pointer"
+                                      title="এই সেল বিলটি ডিলিট করুন (Delete Sale)"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -1663,14 +1672,16 @@ export default function CustomerLedger({
                                   >
                                     <Printer className="w-3.5 h-3.5" />
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setPaymentToDelete(p)}
-                                    className="p-1.5 text-rose-500 hover:text-rose-700 rounded-lg hover:bg-rose-50 cursor-pointer"
-                                    title="এই পেমেন্ট জমা বাতিল/মুছুন (Delete Payment)"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
+                                  {isSuperAdmin && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPaymentToDelete(p)}
+                                      className="p-1.5 text-rose-500 hover:text-rose-700 rounded-lg hover:bg-rose-50 cursor-pointer"
+                                      title="এই পেমেন্ট জমা বাতিল/মুছুন (Delete Payment)"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                             </tr>

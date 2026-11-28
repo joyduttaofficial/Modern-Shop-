@@ -46,6 +46,7 @@ import {
 import { motion, AnimatePresence } from "motion/react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, LineChart, Line } from "recharts";
 import SectionSalesComparisonReport from "./SectionSalesComparisonReport";
+import { isSuperAdminUser } from "@/src/lib/activityLogger";
 
 type ReportTab = "daily" | "bank" | "salary" | "supplier" | "purchase" | "attendance" | "transactions" | "inventory" | "unified" | "sales" | "sectionSales";
 
@@ -213,8 +214,25 @@ export interface PurchaseModel {
   createdAt: string;
 }
 
-export default function Reports({ user, role }: { user: User; role: UserRole }) {
+export default function Reports({
+  user,
+  role,
+  allowedReports
+}: {
+  user: User;
+  role: UserRole;
+  allowedReports?: string[];
+}) {
   const { language, t, formatCurrency, formatDate, formatNumber, translateValue } = useLanguage();
+  const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
+  const visibleReportTabs = React.useMemo(() => {
+    if (isSuperAdmin) return REPORT_TABS_CONFIG;
+    if (Array.isArray(allowedReports)) {
+      return REPORT_TABS_CONFIG.filter(tab => allowedReports.includes(tab.id));
+    }
+    return REPORT_TABS_CONFIG;
+  }, [isSuperAdmin, allowedReports]);
+
   const [activeTab, setActiveTab] = useState<ReportTab>(() => {
     if (typeof window !== "undefined") {
       try {
@@ -229,6 +247,12 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
     }
     return "daily";
   });
+
+  useEffect(() => {
+    if (visibleReportTabs.length > 0 && !visibleReportTabs.some(tab => tab.id === activeTab)) {
+      setActiveTab(visibleReportTabs[0].id);
+    }
+  }, [visibleReportTabs, activeTab]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -312,12 +336,12 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
     }
   };
 
-  const currentTabIdx = REPORT_TABS_CONFIG.findIndex(t => t.id === activeTab);
-  const currentTabConfig = REPORT_TABS_CONFIG[currentTabIdx] || REPORT_TABS_CONFIG[0];
+  const currentTabIdx = visibleReportTabs.findIndex(t => t.id === activeTab);
+  const currentTabConfig = visibleReportTabs[currentTabIdx] || visibleReportTabs[0];
 
   const selectPrevTab = () => {
     if (currentTabIdx > 0) {
-      const prev = REPORT_TABS_CONFIG[currentTabIdx - 1].id;
+      const prev = visibleReportTabs[currentTabIdx - 1].id;
       setActiveTab(prev);
       const el = document.getElementById(`report-tab-btn-${prev}`);
       el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -325,8 +349,8 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
   };
 
   const selectNextTab = () => {
-    if (currentTabIdx < REPORT_TABS_CONFIG.length - 1) {
-      const next = REPORT_TABS_CONFIG[currentTabIdx + 1].id;
+    if (currentTabIdx >= 0 && currentTabIdx < visibleReportTabs.length - 1) {
+      const next = visibleReportTabs[currentTabIdx + 1].id;
       setActiveTab(next);
       const el = document.getElementById(`report-tab-btn-${next}`);
       el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -984,15 +1008,17 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
         
         <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center shrink-0">
           {/* Active Tab Chip Indicator - Pure Black & White */}
-          <div className="flex items-center gap-2 px-3 py-2 bg-white dark:bg-zinc-900 rounded-xl border border-slate-300 dark:border-zinc-700 text-xs font-bold text-black dark:text-white shadow-2xs">
-            {React.createElement(currentTabConfig?.icon || FileText, { className: "w-4 h-4 text-black dark:text-white shrink-0" })}
-            <span className="truncate max-w-[140px] sm:max-w-[190px]">
-              {language === "bn" ? currentTabConfig?.labelBn : currentTabConfig?.labelEn}
-            </span>
-            <span className="text-[10px] bg-black text-white dark:bg-white dark:text-black font-mono px-1.5 py-0.5 rounded-full font-black">
-              {currentTabIdx + 1}/{REPORT_TABS_CONFIG.length}
-            </span>
-          </div>
+          {visibleReportTabs.length > 0 && (
+            <div className="flex items-center gap-2 px-3 py-2 bg-white dark:bg-zinc-900 rounded-xl border border-slate-300 dark:border-zinc-700 text-xs font-bold text-black dark:text-white shadow-2xs">
+              {React.createElement(currentTabConfig?.icon || FileText, { className: "w-4 h-4 text-black dark:text-white shrink-0" })}
+              <span className="truncate max-w-[140px] sm:max-w-[190px]">
+                {language === "bn" ? currentTabConfig?.labelBn : currentTabConfig?.labelEn}
+              </span>
+              <span className="text-[10px] bg-black text-white dark:bg-white dark:text-black font-mono px-1.5 py-0.5 rounded-full font-black">
+                {Math.max(1, currentTabIdx + 1)}/{visibleReportTabs.length}
+              </span>
+            </div>
+          )}
 
           {/* Quick Position Switcher in Header - Pure Black & White */}
           <button
@@ -1014,25 +1040,40 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
             )}
           </button>
           
-          <button 
-            type="button"
-            onClick={() => {
-              const localExporter = exportersRef.current[activeTab];
-              if (localExporter) {
-                localExporter();
-              } else {
-                exportToCSV(activeTab);
-              }
-            }}
-            className="flex items-center justify-center gap-2 px-4 py-2 bg-black hover:bg-slate-800 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all shadow-sm active:scale-97 cursor-pointer border border-black"
-          >
-            <Download className="w-4 h-4 text-white" /> 
-            <span>CSV</span>
-          </button>
+          {visibleReportTabs.length > 0 && (
+            <button 
+              type="button"
+              onClick={() => {
+                const localExporter = exportersRef.current[activeTab];
+                if (localExporter) {
+                  localExporter();
+                } else {
+                  exportToCSV(activeTab);
+                }
+              }}
+              className="flex items-center justify-center gap-2 px-4 py-2 bg-black hover:bg-slate-800 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all shadow-sm active:scale-97 cursor-pointer border border-black"
+            >
+              <Download className="w-4 h-4 text-white" /> 
+              <span>CSV</span>
+            </button>
+          )}
         </div>
       </header>
 
-      {/* Two-Column Responsive Layout: Vertical Side Rail on Left or Right + Main Report Content */}
+      {visibleReportTabs.length === 0 ? (
+        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-12 text-center space-y-3 shadow-sm">
+          <FileText className="w-10 h-10 text-slate-400 mx-auto" />
+          <h3 className="text-lg font-black text-slate-900 dark:text-white">
+            {language === "bn" ? "কোনো রিপোর্ট অ্যাক্সেস দেওয়া হয়নি" : "No Reports Assigned"}
+          </h3>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            {language === "bn"
+              ? "আপনার অ্যাকাউন্টের জন্য এখনো কোনো রিপোর্ট অনুমোদন করা হয়নি। অনুগ্রহ করে সুপার এডমিনের সাথে যোগাযোগ করুন।"
+              : "No individual reports have been assigned to your role or user account. Please contact your Super Administrator."}
+          </p>
+        </div>
+      ) : (
+      /* Two-Column Responsive Layout: Vertical Side Rail on Left or Right + Main Report Content */
       <div className={cn(
         "flex flex-col gap-5 items-start",
         navPosition === "left" ? "lg:flex-row" : "lg:flex-row-reverse"
@@ -1101,7 +1142,7 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
                   {React.createElement(currentTabConfig?.icon || FileText, { className: "w-4 h-4" })}
                 </button>
                 <span className="text-[9px] font-mono text-slate-500 dark:text-neutral-400 font-bold">
-                  {currentTabIdx + 1}/{REPORT_TABS_CONFIG.length}
+                  {Math.max(1, currentTabIdx + 1)}/{visibleReportTabs.length}
                 </span>
               </div>
             ) : (
@@ -1122,7 +1163,7 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
                   className="max-h-[460px] overflow-y-auto space-y-1.5 p-0.5 scroll-smooth focus:outline-none w-full flex flex-col items-center"
                   style={{ scrollbarWidth: "thin" }}
                 >
-                  {REPORT_TABS_CONFIG.map((tab) => {
+                  {visibleReportTabs.map((tab) => {
                     const IconComponent = tab.icon;
                     const isSelected = activeTab === tab.id;
                     const label = language === "bn" ? tab.labelBn : tab.labelEn;
@@ -1184,7 +1225,7 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
         <main className="flex-1 w-full min-w-0 space-y-8">
 
       {/* RENDER ACTIVE TABS */}
-      {activeTab === "daily" && (
+      {activeTab === "daily" && visibleReportTabs.some(t => t.id === "daily") && (
         <div className="space-y-8">
           <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="flex items-center gap-3">
@@ -1366,23 +1407,23 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
         </div>
       )}
 
-      {activeTab === "bank" && (
+      {activeTab === "bank" && visibleReportTabs.some(t => t.id === "bank") && (
         <BankStatementReport banks={banks} transactions={transactions} companyName={companyName} companyAddress={companyAddress} companyPhone={companyPhone} companyEmail={companyEmail} formatCurrency={formatCurrency} globalLedgerTotals={globalLedgerTotals} onRegisterExporter={(exportFn) => registerExporter("bank", exportFn)} />
       )}
 
-      {activeTab === "salary" && (
+      {activeTab === "salary" && visibleReportTabs.some(t => t.id === "salary") && (
         <SalaryFilterWiseReport employees={employees} transactions={transactions} companyName={companyName} companyAddress={companyAddress} companyPhone={companyPhone} companyEmail={companyEmail} formatCurrency={formatCurrency} globalLedgerTotals={globalLedgerTotals} onRegisterExporter={(exportFn) => registerExporter("salary", exportFn)} />
       )}
 
-      {activeTab === "supplier" && (
+      {activeTab === "supplier" && visibleReportTabs.some(t => t.id === "supplier") && (
         <SupplierPaymentsReport suppliers={suppliers} supplierTransactions={supplierTransactions} companyName={companyName} companyAddress={companyAddress} companyPhone={companyPhone} companyEmail={companyEmail} formatCurrency={formatCurrency} globalLedgerTotals={globalLedgerTotals} onRegisterExporter={(exportFn) => registerExporter("supplier", exportFn)} />
       )}
 
-      {activeTab === "purchase" && (
+      {activeTab === "purchase" && visibleReportTabs.some(t => t.id === "purchase") && (
         <PurchaseReportSection suppliers={suppliers} purchases={purchases} supplierTransactions={supplierTransactions} companyName={companyName} companyAddress={companyAddress} companyPhone={companyPhone} companyEmail={companyEmail} formatCurrency={formatCurrency} globalLedgerTotals={globalLedgerTotals} onRegisterExporter={(exportFn) => registerExporter("purchase", exportFn)} />
       )}
 
-      {activeTab === "attendance" && (
+      {activeTab === "attendance" && visibleReportTabs.some(t => t.id === "attendance") && (
         <AttendanceReport 
           employees={employees} 
           attendance={attendance} 
@@ -1396,7 +1437,7 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
         />
       )}
 
-      {activeTab === "transactions" && (
+      {activeTab === "transactions" && visibleReportTabs.some(t => t.id === "transactions") && (
         <TransactionsReport 
           transactions={transactions} 
           companyName={companyName}
@@ -1409,7 +1450,7 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
         />
       )}
 
-      {activeTab === "inventory" && (
+      {activeTab === "inventory" && visibleReportTabs.some(t => t.id === "inventory") && (
         <InventoryReportSection
           products={products}
           stockLedger={stockLedger}
@@ -1423,7 +1464,7 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
         />
       )}
 
-      {activeTab === "unified" && (
+      {activeTab === "unified" && visibleReportTabs.some(t => t.id === "unified") && (
         <UnifiedFinancialReport
           transactions={transactions}
           supplierTransactions={supplierTransactions}
@@ -1438,7 +1479,7 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
         />
       )}
 
-      {activeTab === "sales" && (
+      {activeTab === "sales" && visibleReportTabs.some(t => t.id === "sales") && (
         <SalesReportSection
           transactions={transactions}
           employees={employees}
@@ -1450,11 +1491,11 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
           formatCurrency={formatCurrency}
           globalLedgerTotals={globalLedgerTotals}
           onRegisterExporter={(exportFn) => registerExporter("sales", exportFn)}
-          onSwitchToSectionSales={() => setActiveTab("sectionSales")}
+          onSwitchToSectionSales={visibleReportTabs.some(t => t.id === "sectionSales") ? () => setActiveTab("sectionSales") : undefined}
         />
       )}
 
-      {activeTab === "sectionSales" && (
+      {activeTab === "sectionSales" && visibleReportTabs.some(t => t.id === "sectionSales") && (
         <SectionSalesComparisonReport
           transactions={transactions}
           employees={employees}
@@ -1470,6 +1511,7 @@ export default function Reports({ user, role }: { user: User; role: UserRole }) 
       )}
         </main>
       </div>
+      )}
     </div>
   );
 }

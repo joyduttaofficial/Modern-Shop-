@@ -28,67 +28,24 @@ import {
   FileText, ArrowLeft, Camera, LayoutGrid, Award, CheckSquare, Square
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { logUserActivity } from "@/src/lib/activityLogger";
-
-const SYSTEM_MENUS = [
-  {
-    category: "General",
-    items: [
-      { id: "dashboard", name: "Dashboard", description: "Main stats & overview pane" },
-      { id: "transactions", name: "Transactions Ledger", description: "Manage cash & bank transaction flows" },
-      { id: "reports", name: "Reports & PDFs", description: "Generate daily statements and PDF reports" },
-      { id: "settings", name: "Settings Pane", description: "Global shop setting adjustments" }
-    ]
-  },
-  {
-    category: "Sales Hub",
-    items: [
-      { id: "newSale", name: "New Sale Entry", description: "Create customer invoice & POS entry" },
-      { id: "salesList", name: "Sales List / Ledger", description: "View of all invoices & bills" }
-    ]
-  },
-  {
-    category: "采购部 Procurement",
-    items: [
-      { id: "newPurchase", name: "New Procurement", description: "Enter raw materials/goods purchase" },
-      { id: "purchaseList", name: "Bills & Purchase List", description: "View purchasing register & suppliers dues" }
-    ]
-  },
-  {
-    category: "Suppliers",
-    items: [
-      { id: "newSupplier", name: "New Supplier Info", description: "Onboard new wholesale entities" },
-      { id: "suppliersList", name: "Suppliers Ledger", description: "Manage balances, dues & histories" }
-    ]
-  },
-  {
-    category: "Employees",
-    items: [
-      { id: "newEmployee", name: "Add New Employee", description: "Register staff & salary settings" },
-      { id: "employeesList", name: "Registered Staff", description: "Employee roster and profiles" },
-      { id: "salaryEntry", name: "Disburse Salary", description: "Record salary payments & advance payments" },
-      { id: "salarySheet", name: "Monthly Ledger", description: "Summary payroll sheets" }
-    ]
-  },
-  {
-    category: "Attendance Tracker",
-    items: [
-      { id: "addAttendance", name: "Daily Input", description: "Record daily clock-in/check-ins" },
-      { id: "attendanceList", name: "Attendance Book", description: "Staff attendance history register" }
-    ]
-  },
-  {
-    category: "User Management (Admin Only)",
-    items: [
-      { id: "newUser", name: "New User Provisioning", description: "Pre-register and invite users" },
-      { id: "usersList", name: "Users Directory", description: "Manage system access and status" },
-      { id: "rolesList", name: "Roles & Permissions", description: "Access level & custom permission designer" }
-    ]
-  }
-];
-
-// Flat menus for convenient lookup
-const ALL_MENU_IDS = SYSTEM_MENUS.flatMap(cat => cat.items.map(item => item.id));
+import { logUserActivity, isSuperAdminUser } from "@/src/lib/activityLogger";
+import {
+  SYSTEM_MENUS,
+  ALL_MENU_IDS,
+  NON_ADMIN_MENU_IDS,
+  ADMIN_ONLY_VIEWS,
+  ALL_REPORT_DEFINITIONS,
+  ALL_REPORT_IDS,
+  resolveUserAllowedMenus,
+  resolveUserAllowedReports,
+  findMatchedCustomRole,
+  DEFAULT_ACCOUNTANT_MENUS,
+  DEFAULT_ACCOUNTANT_REPORTS,
+  DEFAULT_SALES_MENUS,
+  DEFAULT_SALES_REPORTS
+} from "@/src/lib/permissions";
+import { isSupabaseConfigured } from "@/src/lib/supabase";
+import { saveRoleToSupabase, deleteRoleFromSupabase } from "@/src/lib/supabaseDb";
 
 export default function UsersManager({
   user,
@@ -103,6 +60,7 @@ export default function UsersManager({
   onSelectView?: (view: string) => void;
   onProfileUpdated?: () => void;
 }) {
+  const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
   const cleanEmailDisplay = (email: string) => {
     if (!email) return "";
@@ -130,6 +88,9 @@ export default function UsersManager({
   const [userDepartment, setUserDepartment] = useState("");
   const [userBio, setUserBio] = useState("");
   const [userStatus, setUserStatus] = useState<"active" | "inactive">("active");
+  const [userUseCustomPermissions, setUserUseCustomPermissions] = useState(false);
+  const [userAllowedMenus, setUserAllowedMenus] = useState<string[]>([]);
+  const [userAllowedReports, setUserAllowedReports] = useState<string[]>([]);
 
   // Form states for Roles Creators
   const [roleFormOpen, setRoleFormOpen] = useState(false);
@@ -137,6 +98,7 @@ export default function UsersManager({
   const [roleName, setRoleName] = useState("");
   const [roleDescription, setRoleDescription] = useState("");
   const [roleAllowedMenus, setRoleAllowedMenus] = useState<string[]>([]);
+  const [roleAllowedReports, setRoleAllowedReports] = useState<string[]>([]);
 
   // Search filter
   const [searchTerm, setSearchTerm] = useState("");
@@ -205,6 +167,9 @@ export default function UsersManager({
     setUserDepartment("");
     setUserBio("");
     setUserStatus("active");
+    setUserUseCustomPermissions(false);
+    setUserAllowedMenus([]);
+    setUserAllowedReports([]);
     setEditingUser(null);
     setErrorMsg("");
   };
@@ -213,8 +178,31 @@ export default function UsersManager({
     setRoleName("");
     setRoleDescription("");
     setRoleAllowedMenus([]);
+    setRoleAllowedReports([]);
     setEditingRole(null);
     setErrorMsg("");
+  };
+
+  const getTemplatePermissionsForRole = (roleKey: string): { menus: string[]; reports: string[] } => {
+    if (isSuperAdminUser(roleKey)) {
+      return { menus: [...NON_ADMIN_MENU_IDS], reports: [...ALL_REPORT_IDS] };
+    }
+    const matched = findMatchedCustomRole(roleKey, roles);
+    if (matched) {
+      const mMenus = (matched.allowedMenus || []).filter(id => !ADMIN_ONLY_VIEWS.includes(id));
+      const mReports = mMenus.includes("reports")
+        ? (Array.isArray(matched.allowedReports) ? matched.allowedReports : [...ALL_REPORT_IDS])
+        : [];
+      return { menus: mMenus, reports: mReports };
+    }
+    const norm = (roleKey || "").toLowerCase().trim();
+    if (norm === "accountant") {
+      return { menus: [...DEFAULT_ACCOUNTANT_MENUS], reports: [...DEFAULT_ACCOUNTANT_REPORTS] };
+    }
+    if (norm === "sales") {
+      return { menus: [...DEFAULT_SALES_MENUS], reports: [...DEFAULT_SALES_REPORTS] };
+    }
+    return { menus: [], reports: [] };
   };
 
   const handleCreateOrUpdateUser = async (e: React.FormEvent) => {
@@ -292,6 +280,11 @@ export default function UsersManager({
         await deleteApp(tempApp);
       }
 
+      const sanitizedUserMenus = userAllowedMenus.filter(id => !ADMIN_ONLY_VIEWS.includes(id));
+      const sanitizedUserReports = sanitizedUserMenus.includes("reports")
+        ? userAllowedReports.filter(id => ALL_REPORT_IDS.includes(id))
+        : [];
+
       const profilePayload: UserProfile = {
         email: finalEmail,
         username: cleanUsername,
@@ -304,6 +297,9 @@ export default function UsersManager({
         bio: userBio.trim(),
         status: finalEmail === "modern@admin.com" ? "active" : userStatus,
         createdAt: editingUser?.createdAt || new Date().toISOString(),
+        useCustomPermissions: finalEmail === "modern@admin.com" || isSuperAdminUser(userRole) ? false : userUseCustomPermissions,
+        allowedMenus: finalEmail === "modern@admin.com" || isSuperAdminUser(userRole) || !userUseCustomPermissions ? [] : sanitizedUserMenus,
+        allowedReports: finalEmail === "modern@admin.com" || isSuperAdminUser(userRole) || !userUseCustomPermissions ? [] : sanitizedUserReports,
         ...(userPassword.trim() ? { password: userPassword.trim() } : (editingUser?.password ? { password: editingUser.password } : {})),
         ...(editingUser?.uid ? { uid: editingUser.uid } : {})
       };
@@ -351,16 +347,24 @@ export default function UsersManager({
     }
 
     const cleanRoleId = editingRole?.id || roleName.toLowerCase().replace(/[^a-z0-9]/g, "-");
+    const sanitizedRoleMenus = roleAllowedMenus.filter(id => !ADMIN_ONLY_VIEWS.includes(id));
+    const sanitizedRoleReports = sanitizedRoleMenus.includes("reports")
+      ? roleAllowedReports.filter(id => ALL_REPORT_IDS.includes(id))
+      : [];
 
     try {
       const rolePayload: RolePermission = {
         name: roleName.trim(),
         description: roleDescription.trim(),
-        allowedMenus: roleAllowedMenus,
+        allowedMenus: sanitizedRoleMenus,
+        allowedReports: sanitizedRoleReports,
         createdAt: editingRole?.createdAt || new Date().toISOString()
       };
 
       await setDoc(doc(db, "roles", cleanRoleId), rolePayload);
+      if (isSupabaseConfigured()) {
+        saveRoleToSupabase({ id: cleanRoleId, ...rolePayload }).catch(() => {});
+      }
       setSuccessMsg(`Role configuration for "${roleName}" saved successfully!`);
       
       // Log activity for Super Admin
@@ -373,7 +377,7 @@ export default function UsersManager({
         menuLabel: "রোল পারমিশন (Custom Roles)",
         action: editingRole ? "edit" : "create",
         title: `কাস্টম রোল পারমিশন ${editingRole ? "আপডেট" : "তৈরি"} করা হয়েছে (${roleName.trim()})`,
-        note: `রোল নাম: ${roleName.trim()} | অনুমোদিত মেনু: ${roleAllowedMenus.length}টি | বিবরণ: ${roleDescription.trim() || "নেই"}`
+        note: `রোল নাম: ${roleName.trim()} | অনুমোদিত মেনু: ${sanitizedRoleMenus.length}টি | রিপোর্ট: ${sanitizedRoleReports.length}টি`
       });
 
       setTimeout(() => {
@@ -388,10 +392,11 @@ export default function UsersManager({
   };
 
   const handleDeleteUser = async (profileId: string) => {
+    if (!isSuperAdmin) return;
     // Check if user is the main administrator
     const targetUser = usersList.find(u => u.id === profileId || u.uid === profileId);
-    if (targetUser && targetUser.email?.toLowerCase() === "modern@admin.com") {
-      setErrorMsg("The main system Administrator (modern@admin.com) cannot be deleted under any circumstances.");
+    if (targetUser && (targetUser.email?.toLowerCase() === "modern@admin.com" || targetUser.email?.toLowerCase() === "joydutta398878@gmail.com")) {
+      setErrorMsg("The main Super Administrator cannot be deleted under any circumstances.");
       setDeleteConfirmUserId(null);
       setTimeout(() => setErrorMsg(""), 3000);
       return;
@@ -425,7 +430,8 @@ export default function UsersManager({
   };
 
   const handleDeleteRole = async (roleId: string) => {
-    if (roleId === "admin" || roleId === "accountant" || roleId === "sales") {
+    if (!isSuperAdmin) return;
+    if (roleId === "admin" || roleId === "super_admin" || roleId === "accountant" || roleId === "sales") {
       setErrorMsg("Built-in roles (admin, accountant, sales) cannot be deleted as they serve as system infrastructure keys.");
       setTimeout(() => setErrorMsg(""), 4000);
       return;
@@ -433,6 +439,9 @@ export default function UsersManager({
     const targetRole = roles.find(r => r.id === roleId);
     try {
       await deleteDoc(doc(db, "roles", roleId));
+      if (isSupabaseConfigured()) {
+        deleteRoleFromSupabase(roleId).catch(() => {});
+      }
       setSuccessMsg("Role configuration deleted.");
       
       // Log activity for Super Admin
@@ -456,11 +465,14 @@ export default function UsersManager({
   };
 
   const toggleMenuPermissions = (menuId: string) => {
-    setRoleAllowedMenus(prev => 
-      prev.includes(menuId) 
-        ? prev.filter(id => id !== menuId)
-        : [...prev, menuId]
-    );
+    setRoleAllowedMenus(prev => {
+      const exists = prev.includes(menuId);
+      const next = exists ? prev.filter(id => id !== menuId) : [...prev, menuId];
+      if (menuId === "reports" && exists) {
+        setRoleAllowedReports([]);
+      }
+      return next;
+    });
   };
 
   const toggleAllCategoryMenus = (menuIds: string[], checked: boolean) => {
@@ -468,7 +480,54 @@ export default function UsersManager({
       setRoleAllowedMenus(prev => Array.from(new Set([...prev, ...menuIds])));
     } else {
       setRoleAllowedMenus(prev => prev.filter(id => !menuIds.includes(id)));
+      if (menuIds.includes("reports")) {
+        setRoleAllowedReports([]);
+      }
     }
+  };
+
+  const toggleRoleReportPermission = (reportId: string) => {
+    setRoleAllowedReports(prev => {
+      const exists = prev.includes(reportId);
+      const next = exists ? prev.filter(id => id !== reportId) : [...prev, reportId];
+      if (!exists) {
+        setRoleAllowedMenus(menus => menus.includes("reports") ? menus : [...menus, "reports"]);
+      }
+      return next;
+    });
+  };
+
+  const toggleUserMenuPermission = (menuId: string) => {
+    setUserAllowedMenus(prev => {
+      const exists = prev.includes(menuId);
+      const next = exists ? prev.filter(id => id !== menuId) : [...prev, menuId];
+      if (menuId === "reports" && exists) {
+        setUserAllowedReports([]);
+      }
+      return next;
+    });
+  };
+
+  const toggleAllUserCategoryMenus = (menuIds: string[], checked: boolean) => {
+    if (checked) {
+      setUserAllowedMenus(prev => Array.from(new Set([...prev, ...menuIds])));
+    } else {
+      setUserAllowedMenus(prev => prev.filter(id => !menuIds.includes(id)));
+      if (menuIds.includes("reports")) {
+        setUserAllowedReports([]);
+      }
+    }
+  };
+
+  const toggleUserReportPermission = (reportId: string) => {
+    setUserAllowedReports(prev => {
+      const exists = prev.includes(reportId);
+      const next = exists ? prev.filter(id => id !== reportId) : [...prev, reportId];
+      if (!exists) {
+        setUserAllowedMenus(menus => menus.includes("reports") ? menus : [...menus, "reports"]);
+      }
+      return next;
+    });
   };
 
   // Helper to resolve custom role details
@@ -505,7 +564,7 @@ export default function UsersManager({
         </div>
 
         {/* Action button inside users list */}
-        {activeSubView === "usersList" && role === "admin" && (
+        {activeSubView === "usersList" && isSuperAdmin && (
           <button
             onClick={() => {
               clearUserForm();
@@ -518,7 +577,7 @@ export default function UsersManager({
         )}
 
         {/* Action button inside roles list */}
-        {activeSubView === "rolesList" && role === "admin" && (
+        {activeSubView === "rolesList" && isSuperAdmin && (
           <button
             onClick={() => {
               clearRoleForm();
@@ -768,6 +827,204 @@ export default function UsersManager({
                   />
                 </div>
 
+                {/* Per-User Direct Menu & Report Access Override (for non-Super Admin roles) */}
+                {!isSuperAdminUser(userRole) && (
+                  <div className="bg-indigo-50/40 border border-indigo-100 rounded-2xl p-5 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-xs font-black uppercase tracking-wider text-indigo-950 flex items-center gap-2">
+                          <Shield className="w-4 h-4 text-indigo-600" />
+                          Custom User Menu & Report Access (ইউজার-ভিত্তিক মেনু ও রিপোর্ট অ্যাক্সেস)
+                        </h3>
+                        <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+                          Enable to directly pick exact menus and individual reports for this specific user (Delete actions remain Super Admin only).
+                        </p>
+                      </div>
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none bg-white px-3.5 py-2 rounded-xl border border-indigo-200 shadow-2xs shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={userUseCustomPermissions}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setUserUseCustomPermissions(checked);
+                            if (checked && userAllowedMenus.length === 0) {
+                              const tpl = getTemplatePermissionsForRole(userRole);
+                              setUserAllowedMenus(tpl.menus);
+                              setUserAllowedReports(tpl.reports);
+                            }
+                          }}
+                          className="w-4 h-4 text-indigo-600 rounded border-slate-300 cursor-pointer"
+                        />
+                        <span className="text-xs font-extrabold text-indigo-900">
+                          {userUseCustomPermissions ? "Custom Access Active" : "Use Role Defaults"}
+                        </span>
+                      </label>
+                    </div>
+
+                    {userUseCustomPermissions && (
+                      <div className="space-y-5 pt-2 border-t border-indigo-100">
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-3 rounded-xl border border-slate-200">
+                          <span className="text-[11px] font-bold text-slate-600">
+                            Selected: <strong className="text-indigo-700">{userAllowedMenus.length} Menus</strong> • <strong className="text-emerald-700">{userAllowedReports.length} Reports</strong>
+                          </span>
+                          <div className="flex items-center gap-3 text-[11px] font-bold">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const tpl = getTemplatePermissionsForRole(userRole);
+                                setUserAllowedMenus(tpl.menus);
+                                setUserAllowedReports(tpl.reports);
+                              }}
+                              className="text-slate-700 hover:underline cursor-pointer"
+                            >
+                              Load From Role
+                            </button>
+                            <span className="text-slate-300">|</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUserAllowedMenus([...NON_ADMIN_MENU_IDS]);
+                                setUserAllowedReports([...ALL_REPORT_IDS]);
+                              }}
+                              className="text-indigo-600 hover:underline cursor-pointer"
+                            >
+                              Select All Menus & Reports
+                            </button>
+                            <span className="text-slate-300">|</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUserAllowedMenus([]);
+                                setUserAllowedReports([]);
+                              }}
+                              className="text-rose-600 hover:underline cursor-pointer"
+                            >
+                              Clear All
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Sidebar-Order Menus */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                          {SYSTEM_MENUS.filter(cat => !cat.adminOnly).map(cat => {
+                            const catMenuIds = cat.items.filter(i => !i.adminOnly).map(i => i.id);
+                            const isAllChecked = catMenuIds.every(id => userAllowedMenus.includes(id));
+                            const isSomeChecked = catMenuIds.some(id => userAllowedMenus.includes(id)) && !isAllChecked;
+                            return (
+                              <div key={cat.category} className="bg-white border border-slate-200 rounded-2xl p-3.5">
+                                <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
+                                  <span className="text-[11px] font-black uppercase text-slate-800 tracking-wide">{cat.category}</span>
+                                  <input
+                                    type="checkbox"
+                                    checked={isAllChecked}
+                                    ref={(el) => { if (el) el.indeterminate = isSomeChecked; }}
+                                    onChange={(e) => toggleAllUserCategoryMenus(catMenuIds, e.target.checked)}
+                                    className="w-4 h-4 text-indigo-600 border-slate-300 rounded cursor-pointer"
+                                  />
+                                </div>
+                                <div className="space-y-1.5">
+                                  {cat.items.filter(i => !i.adminOnly).map(item => {
+                                    const permitted = userAllowedMenus.includes(item.id);
+                                    return (
+                                      <div
+                                        key={item.id}
+                                        onClick={() => toggleUserMenuPermission(item.id)}
+                                        className={cn(
+                                          "flex items-start gap-2 p-2 rounded-xl cursor-pointer select-none transition-all",
+                                          permitted ? "bg-indigo-50/70 border border-indigo-200" : "hover:bg-slate-50 border border-transparent"
+                                        )}
+                                      >
+                                        <div className="pt-0.5">
+                                          {permitted ? (
+                                            <CheckSquare className="w-4 h-4 text-indigo-600" />
+                                          ) : (
+                                            <Square className="w-4 h-4 text-slate-300" />
+                                          )}
+                                        </div>
+                                        <div>
+                                          <p className="text-xs font-bold text-slate-800 leading-tight">{item.name}</p>
+                                          <p className="text-[10px] text-slate-400 leading-tight mt-0.5">{item.description}</p>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Granular Individual Report Selection for User */}
+                        <div className="bg-white border border-emerald-200 rounded-2xl p-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-emerald-100">
+                            <div>
+                              <h4 className="text-xs font-black uppercase tracking-wider text-emerald-900 flex items-center gap-1.5">
+                                <FileText className="w-4 h-4 text-emerald-600" />
+                                Individual Report Access (কোন কোন রিপোর্ট দেখতে পারবে)
+                              </h4>
+                              <p className="text-[10px] text-slate-500 mt-0.5">
+                                Select exact report tabs visible inside Reports & PDFs for this user.
+                              </p>
+                            </div>
+                            <div className="flex gap-2 text-[10px] font-bold">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUserAllowedReports([...ALL_REPORT_IDS]);
+                                  setUserAllowedMenus(prev => prev.includes("reports") ? prev : [...prev, "reports"]);
+                                }}
+                                className="text-emerald-700 hover:underline cursor-pointer"
+                              >
+                                Select All Reports
+                              </button>
+                              <span className="text-slate-300">|</span>
+                              <button
+                                type="button"
+                                onClick={() => setUserAllowedReports([])}
+                                className="text-rose-600 hover:underline cursor-pointer"
+                              >
+                                Clear Reports
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                            {ALL_REPORT_DEFINITIONS.map(rep => {
+                              const isRepPermitted = userAllowedReports.includes(rep.id);
+                              return (
+                                <div
+                                  key={rep.id}
+                                  onClick={() => toggleUserReportPermission(rep.id)}
+                                  className={cn(
+                                    "flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer select-none transition-all",
+                                    isRepPermitted
+                                      ? "bg-emerald-50/70 border-emerald-300 text-emerald-950"
+                                      : "bg-slate-50/50 border-slate-100 hover:bg-slate-100"
+                                  )}
+                                >
+                                  <div className="pt-0.5">
+                                    {isRepPermitted ? (
+                                      <CheckSquare className="w-4 h-4 text-emerald-600" />
+                                    ) : (
+                                      <Square className="w-4 h-4 text-slate-300" />
+                                    )}
+                                  </div>
+                                  <div>
+                                    <p className="text-xs font-extrabold text-slate-800 leading-tight">
+                                      {rep.labelBn} ({rep.labelEn})
+                                    </p>
+                                    <p className="text-[10px] text-slate-400 font-medium mt-0.5">{rep.badgeBn}</p>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
                   <button
                     type="button"
@@ -850,16 +1107,19 @@ export default function UsersManager({
                   </div>
                 </div>
 
-                {/* Grid of Menus */}
+                {/* Grid of Menus in Exact Sidebar Order */}
                 <div className="space-y-4">
-                  <div className="flex justify-between items-center bg-slate-50 p-3 rounded-xl border border-slate-100">
+                  <div className="flex flex-wrap justify-between items-center gap-2 bg-slate-50 p-3 rounded-xl border border-slate-100">
                     <span className="text-xs font-bold text-slate-600 uppercase tracking-widest flex items-center gap-1.5 leading-none">
-                      <LayoutGrid className="w-4 h-4 text-indigo-600" /> Choose Allowed Component View permissions
+                      <LayoutGrid className="w-4 h-4 text-indigo-600" /> Choose Allowed Menus (মেনু অনুযায়ী সিরিয়াল)
                     </span>
                     <div className="flex gap-2">
                       <button
                         type="button"
-                        onClick={() => setRoleAllowedMenus(ALL_MENU_IDS)}
+                        onClick={() => {
+                          setRoleAllowedMenus([...NON_ADMIN_MENU_IDS]);
+                          setRoleAllowedReports([...ALL_REPORT_IDS]);
+                        }}
                         className="text-[10px] font-bold text-indigo-600 hover:underline cursor-pointer"
                       >
                         Grant Full Workspace
@@ -867,7 +1127,10 @@ export default function UsersManager({
                       <span className="text-slate-300">|</span>
                       <button
                         type="button"
-                        onClick={() => setRoleAllowedMenus([])}
+                        onClick={() => {
+                          setRoleAllowedMenus([]);
+                          setRoleAllowedReports([]);
+                        }}
                         className="text-[10px] font-bold text-rose-500 hover:underline cursor-pointer"
                       >
                         Clear All
@@ -875,17 +1138,17 @@ export default function UsersManager({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                    {SYSTEM_MENUS.map((cat) => {
-                      const catMenuIds = cat.items.map(item => item.id);
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                    {SYSTEM_MENUS.filter(cat => !cat.adminOnly).map((cat) => {
+                      const catMenuIds = cat.items.filter(i => !i.adminOnly).map(item => item.id);
                       const isAllChecked = catMenuIds.every(id => roleAllowedMenus.includes(id));
                       const isSomeChecked = catMenuIds.some(id => roleAllowedMenus.includes(id)) && !isAllChecked;
 
                       return (
-                        <div key={cat.category} className="bg-slate-50 border border-slate-150/80 rounded-2xl p-4 flex flex-col justify-between">
+                        <div key={cat.category} className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 flex flex-col justify-between">
                           <div>
                             <div className="flex items-center justify-between pb-2 mb-3 border-b border-slate-200/60">
-                              <span className="text-xs font-black uppercase text-indigo-905 tracking-wider">{cat.category}</span>
+                              <span className="text-xs font-black uppercase text-indigo-950 tracking-wider">{cat.category}</span>
                               <input
                                 type="checkbox"
                                 checked={isAllChecked}
@@ -893,11 +1156,11 @@ export default function UsersManager({
                                   if (el) el.indeterminate = isSomeChecked;
                                 }}
                                 onChange={(e) => toggleAllCategoryMenus(catMenuIds, e.target.checked)}
-                                className="w-4 h-4 text-indigo-600 border-slate-300 rounded focus:ring-indigo-505 shrink-0 cursor-pointer"
+                                className="w-4 h-4 text-indigo-600 border-slate-300 rounded focus:ring-indigo-500 shrink-0 cursor-pointer"
                               />
                             </div>
-                            <div className="space-y-2.5">
-                              {cat.items.map(item => {
+                            <div className="space-y-2">
+                              {cat.items.filter(i => !i.adminOnly).map(item => {
                                 const isPermitted = roleAllowedMenus.includes(item.id);
                                 return (
                                   <div 
@@ -905,19 +1168,19 @@ export default function UsersManager({
                                     onClick={() => toggleMenuPermissions(item.id)}
                                     className={cn(
                                       "flex items-start gap-2.5 p-2 rounded-xl transition-all cursor-pointer select-none",
-                                      isPermitted ? "bg-white border border-indigo-100" : "hover:bg-slate-100 border border-transparent"
+                                      isPermitted ? "bg-white border border-indigo-200 shadow-2xs" : "hover:bg-slate-100 border border-transparent"
                                     )}
                                   >
                                     <div className="pt-0.5">
                                       {isPermitted ? (
-                                        <CheckSquare className="w-4 h-4 text-indigo-650" />
+                                        <CheckSquare className="w-4 h-4 text-indigo-600" />
                                       ) : (
-                                        <Square className="w-4 h-4 text-slate-350" />
+                                        <Square className="w-4 h-4 text-slate-300" />
                                       )}
                                     </div>
                                     <div>
                                       <p className="text-xs font-extrabold text-slate-800 leading-tight">{item.name}</p>
-                                      <p className="text-[10px] text-slate-400 font-medium leading-none mt-0.5">{item.description}</p>
+                                      <p className="text-[10px] text-slate-400 font-medium leading-tight mt-0.5">{item.description}</p>
                                     </div>
                                   </div>
                                 );
@@ -928,6 +1191,77 @@ export default function UsersManager({
                       );
                     })}
                   </div>
+
+                  {/* Granular Individual Report Permissions Section */}
+                  <div className="bg-emerald-50/40 border border-emerald-200 rounded-2xl p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-emerald-200/70">
+                      <div>
+                        <h3 className="text-xs font-black uppercase tracking-widest text-emerald-950 flex items-center gap-1.5">
+                          <FileText className="w-4 h-4 text-emerald-600" />
+                          Report Permissions (রিপোর্ট রোল — কোন কোন রিপোর্ট দেখতে পারবে)
+                        </h3>
+                        <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+                          Select individual report tabs for this role. Selecting any report automatically enables Reports & PDFs access.
+                        </p>
+                      </div>
+                      <div className="flex gap-2 text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRoleAllowedReports([...ALL_REPORT_IDS]);
+                            setRoleAllowedMenus(prev => prev.includes("reports") ? prev : [...prev, "reports"]);
+                          }}
+                          className="text-emerald-700 hover:underline cursor-pointer"
+                        >
+                          Select All Reports
+                        </button>
+                        <span className="text-slate-300">|</span>
+                        <button
+                          type="button"
+                          onClick={() => setRoleAllowedReports([])}
+                          className="text-rose-500 hover:underline cursor-pointer"
+                        >
+                          Clear Reports
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {ALL_REPORT_DEFINITIONS.map(rep => {
+                        const isPermitted = roleAllowedReports.includes(rep.id);
+                        return (
+                          <div
+                            key={rep.id}
+                            onClick={() => toggleRoleReportPermission(rep.id)}
+                            className={cn(
+                              "flex items-start gap-2.5 p-3 rounded-xl border transition-all cursor-pointer select-none",
+                              isPermitted
+                                ? "bg-white border-emerald-300 shadow-2xs"
+                                : "bg-white/60 border-slate-200/70 hover:bg-white"
+                            )}
+                          >
+                            <div className="pt-0.5">
+                              {isPermitted ? (
+                                <CheckSquare className="w-4 h-4 text-emerald-600" />
+                              ) : (
+                                <Square className="w-4 h-4 text-slate-300" />
+                              )}
+                            </div>
+                            <div>
+                              <p className="text-xs font-extrabold text-slate-800 leading-tight">
+                                {rep.labelBn} ({rep.labelEn})
+                              </p>
+                              <p className="text-[10px] text-slate-400 font-medium mt-0.5">{rep.badgeBn} • {rep.badgeEn}</p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-3.5 py-2.5 rounded-xl font-semibold">
+                    Security Policy: Delete buttons across all modules plus Settings, Users, Roles & Audit Trail are strictly restricted to Super Admin only.
+                  </p>
                 </div>
 
                 <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
@@ -1028,7 +1362,7 @@ export default function UsersManager({
 
                 {/* Back or actions */}
                 <div className="w-full md:w-auto flex md:flex-col gap-2 shrink-0">
-                  {role === "admin" && (selectedProfile.email?.toLowerCase() !== "modern@admin.com" || user?.email?.toLowerCase() === "modern@admin.com") && (
+                  {isSuperAdmin && (selectedProfile.email?.toLowerCase() !== "modern@admin.com" || user?.email?.toLowerCase() === "modern@admin.com") && (
                     <button
                       onClick={() => {
                         setEditingUser(selectedProfile);
@@ -1043,6 +1377,17 @@ export default function UsersManager({
                         setUserDepartment(selectedProfile.department || "");
                         setUserBio(selectedProfile.bio || "");
                         setUserStatus(selectedProfile.status || "active");
+                        setUserUseCustomPermissions(!!selectedProfile.useCustomPermissions);
+                        setUserAllowedMenus(
+                          selectedProfile.useCustomPermissions && Array.isArray(selectedProfile.allowedMenus)
+                            ? selectedProfile.allowedMenus
+                            : resolveUserAllowedMenus(selectedProfile, roles, selectedProfile.email).filter(id => !ADMIN_ONLY_VIEWS.includes(id))
+                        );
+                        setUserAllowedReports(
+                          selectedProfile.useCustomPermissions && Array.isArray(selectedProfile.allowedReports)
+                            ? selectedProfile.allowedReports
+                            : resolveUserAllowedReports(selectedProfile, roles, selectedProfile.email)
+                        );
                         setUserFormOpen(true);
                       }}
                       className="flex-1 md:flex-none px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
@@ -1061,68 +1406,92 @@ export default function UsersManager({
                 </div>
               </div>
 
-              {/* Authorized Menus Grid */}
-              <div className="mt-10 pt-8 border-t border-slate-100">
-                <div className="flex items-center gap-2 mb-4">
+              {/* Authorized Menus & Reports Grid */}
+              <div className="mt-10 pt-8 border-t border-slate-100 space-y-6">
+                <div className="flex items-center gap-2">
                   <BadgeCheck className="w-5 h-5 text-teal-500" />
                   <h3 className="text-sm font-black uppercase text-slate-800 tracking-wider">
                     Assigned Workspace Permissions Dashboard
                   </h3>
                 </div>
                 
-                <div className="bg-slate-50/50 p-5 rounded-2xl border border-slate-100">
-                  <p className="text-xs text-slate-500 font-medium mb-4">
-                    Based on user role <span className="font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md">{selectedProfile.role}</span>, this account has safe authorization clearance to access:
+                <div className="bg-slate-50/50 p-5 rounded-2xl border border-slate-100 space-y-5">
+                  <p className="text-xs text-slate-500 font-medium">
+                    Based on user role <span className="font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md">{selectedProfile.role}</span>
+                    {selectedProfile.useCustomPermissions && (
+                      <span className="ml-2 text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-md">
+                        + Custom Per-User Access Override
+                      </span>
+                    )}
+                    , this account has access to:
                   </p>
 
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-                    {(() => {
-                      // Resolve which menus are allowed
-                      let allowed: string[] = [];
-                      if (selectedProfile.role === "admin") {
-                        allowed = ALL_MENU_IDS;
-                      } else {
-                        const customRole = roles.find(r => r.id === selectedProfile.role);
-                        if (customRole) {
-                          allowed = customRole.allowedMenus;
-                        } else {
-                          // Standard defaults fallback
-                          if (selectedProfile.role === "accountant") {
-                            allowed = ALL_MENU_IDS.filter(id => id !== "newUser" && id !== "usersList" && id !== "rolesList" && id !== "settings");
-                          } else {
-                            allowed = ["dashboard", "newSale", "salesList", "transactions"];
-                          }
-                        }
+                  {(() => {
+                    const profileIsSuperAdmin = isSuperAdminUser(selectedProfile.role, selectedProfile.email);
+                    const allowedMenus = resolveUserAllowedMenus(selectedProfile, roles, selectedProfile.email);
+                    const allowedReports = resolveUserAllowedReports(selectedProfile, roles, selectedProfile.email);
+                    const visibleMenuIds = ALL_MENU_IDS.filter(menuId => {
+                      if (ADMIN_ONLY_VIEWS.includes(menuId) && !profileIsSuperAdmin) {
+                        return false;
                       }
+                      return true;
+                    });
 
-                      const adminOnlyViews = ["newUser", "usersList", "rolesList"];
-                      const visibleMenuIds = ALL_MENU_IDS.filter(menuId => {
-                        if (adminOnlyViews.includes(menuId) && selectedProfile.role !== "admin") {
-                          return false;
-                        }
-                        return true;
-                      });
-
-                      return visibleMenuIds.map(menuId => {
-                        const hasMenu = allowed.includes(menuId);
-                        const menuLabel = SYSTEM_MENUS.flatMap(cat => cat.items).find(item => item.id === menuId)?.name || menuId;
-                        return (
-                          <div 
-                            key={menuId} 
-                            className={cn(
-                              "px-3 py-2.5 rounded-xl border flex items-center gap-2 text-xs font-semibold",
-                              hasMenu 
-                                ? "bg-white border-teal-150 text-teal-850 shadow-sm shadow-teal-50/20" 
-                                : "bg-slate-100/50 border-slate-150 text-slate-350 line-through select-none"
-                            )}
-                          >
-                            <Check className={cn("w-3.5 h-3.5 shrink-0", hasMenu ? "text-teal-600" : "text-slate-300")} />
-                            <span className="truncate">{menuLabel}</span>
+                    return (
+                      <>
+                        <div>
+                          <p className="text-[11px] font-black uppercase text-slate-500 tracking-wider mb-2.5">
+                            Allowed Menus ({allowedMenus.length})
+                          </p>
+                          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                            {visibleMenuIds.map(menuId => {
+                              const hasMenu = allowedMenus.includes(menuId);
+                              const menuLabel = SYSTEM_MENUS.flatMap(cat => cat.items).find(item => item.id === menuId)?.name || menuId;
+                              return (
+                                <div 
+                                  key={menuId} 
+                                  className={cn(
+                                    "px-3 py-2.5 rounded-xl border flex items-center gap-2 text-xs font-semibold",
+                                    hasMenu 
+                                      ? "bg-white border-teal-200 text-teal-900 shadow-2xs" 
+                                      : "bg-slate-100/50 border-slate-200/70 text-slate-400 line-through select-none"
+                                  )}
+                                >
+                                  <Check className={cn("w-3.5 h-3.5 shrink-0", hasMenu ? "text-teal-600" : "text-slate-300")} />
+                                  <span className="truncate">{menuLabel}</span>
+                                </div>
+                              );
+                            })}
                           </div>
-                        );
-                      });
-                    })()}
-                  </div>
+                        </div>
+
+                        <div className="pt-4 border-t border-slate-200/70">
+                          <p className="text-[11px] font-black uppercase text-slate-500 tracking-wider mb-2.5">
+                            Allowed Reports ({allowedReports.length}/{ALL_REPORT_IDS.length})
+                          </p>
+                          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                            {ALL_REPORT_DEFINITIONS.map(rep => {
+                              const hasRep = allowedReports.includes(rep.id);
+                              return (
+                                <div
+                                  key={rep.id}
+                                  className={cn(
+                                    "px-3 py-2.5 rounded-xl border flex items-center gap-2 text-xs font-semibold",
+                                    hasRep
+                                      ? "bg-white border-emerald-200 text-emerald-900 shadow-2xs"
+                                      : "bg-slate-100/50 border-slate-200/70 text-slate-400 line-through select-none"
+                                  )}
+                                >
+                                  <Check className={cn("w-3.5 h-3.5 shrink-0", hasRep ? "text-emerald-600" : "text-slate-300")} />
+                                  <span className="truncate">{rep.labelBn} ({rep.labelEn})</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             </motion.div>
@@ -1197,15 +1566,22 @@ export default function UsersManager({
                               {profileItem.mobile && <p className="text-[10px] text-slate-400 leading-none mt-0.5">{profileItem.mobile}</p>}
                             </td>
                             <td className="p-4">
-                              <span className={cn(
-                                "px-2.5 py-1 text-[9px] font-black uppercase tracking-widest rounded-full border shadow-sm",
-                                profileItem.role === "admin" ? "bg-slate-950 text-white border-transparent" :
-                                profileItem.role === "accountant" ? "bg-blue-50 text-blue-800 border-blue-100" :
-                                profileItem.role === "sales" ? "bg-teal-50 text-teal-800 border-teal-100" :
-                                "bg-indigo-50 text-indigo-800 border-indigo-100"
-                              )}>
-                                {getRoleDisplayName(profileItem.role)}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className={cn(
+                                  "px-2.5 py-1 text-[9px] font-black uppercase tracking-widest rounded-full border shadow-sm",
+                                  isSuperAdminUser(profileItem.role, profileItem.email) ? "bg-slate-950 text-white border-transparent" :
+                                  profileItem.role === "accountant" ? "bg-blue-50 text-blue-800 border-blue-100" :
+                                  profileItem.role === "sales" ? "bg-teal-50 text-teal-800 border-teal-100" :
+                                  "bg-indigo-50 text-indigo-800 border-indigo-100"
+                                )}>
+                                  {getRoleDisplayName(profileItem.role)}
+                                </span>
+                                {profileItem.useCustomPermissions && (
+                                  <span className="px-2 py-0.5 text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full">
+                                    Custom
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="p-4 col-status">
                               <span className={cn(
@@ -1229,7 +1605,7 @@ export default function UsersManager({
                                   <ChevronRight className="w-4 h-4" />
                                 </button>
                                 
-                                {role === "admin" && !isSelf && profileItem.email?.toLowerCase() !== "modern@admin.com" && (
+                                {isSuperAdmin && !isSelf && profileItem.email?.toLowerCase() !== "modern@admin.com" && profileItem.email?.toLowerCase() !== "joydutta398878@gmail.com" && (
                                   deleteConfirmUserId === profileItem.id ? (
                                     <div className="flex items-center gap-1 shrink-0 animate-in fade-in duration-100">
                                       <button 
@@ -1334,23 +1710,33 @@ export default function UsersManager({
                         >
                           <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 mb-3 pb-3 border-b border-slate-100">
                             <div>
-                              <h4 className="font-extrabold text-slate-900 text-sm flex items-center gap-2">
+                              <h4 className="font-extrabold text-slate-900 text-sm flex flex-wrap items-center gap-2">
                                 {r.name}
                                 <span className="text-[9px] bg-indigo-50 text-indigo-700 font-bold px-1.5 py-0.5 rounded-full border border-indigo-100">
                                   {r.allowedMenus.length} Allowed Menus
                                 </span>
+                                {r.allowedMenus.includes("reports") && (
+                                  <span className="text-[9px] bg-emerald-50 text-emerald-700 font-bold px-1.5 py-0.5 rounded-full border border-emerald-100">
+                                    {Array.isArray(r.allowedReports) ? r.allowedReports.length : ALL_REPORT_IDS.length} Reports
+                                  </span>
+                                )}
                               </h4>
                               {r.description && <p className="text-[11px] text-slate-400 font-semibold mt-0.5">{r.description}</p>}
                             </div>
 
-                            {role === "admin" && (
+                            {isSuperAdmin && (
                               <div className="flex gap-2">
                                 <button
                                   onClick={() => {
                                     setEditingRole(r);
                                     setRoleName(r.name);
                                     setRoleDescription(r.description || "");
-                                    setRoleAllowedMenus(r.allowedMenus);
+                                    setRoleAllowedMenus(r.allowedMenus || []);
+                                    setRoleAllowedReports(
+                                      Array.isArray(r.allowedReports)
+                                        ? r.allowedReports
+                                        : (r.allowedMenus?.includes("reports") ? [...ALL_REPORT_IDS] : [])
+                                    );
                                     setRoleFormOpen(true);
                                   }}
                                   className="px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-[10px] uppercase rounded-lg border border-slate-200 transition-colors cursor-pointer"
@@ -1385,20 +1771,38 @@ export default function UsersManager({
                             )}
                           </div>
 
-                          <div className="flex flex-wrap gap-1.5">
-                            {r.allowedMenus.map(menuId => {
-                              const menuLabel = ALL_MENU_IDS.includes(menuId) 
-                                ? (SYSTEM_MENUS.flatMap(cat => cat.items).find(item => item.id === menuId)?.name || menuId)
-                                : menuId;
-                              return (
-                                <span 
-                                  key={menuId} 
-                                  className="px-2 py-0.5 bg-slate-50 text-slate-600 font-bold text-[9px] rounded-md border border-slate-100 uppercase tracking-tight"
-                                >
-                                  {menuLabel}
-                                </span>
-                              );
-                            })}
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap gap-1.5">
+                              {r.allowedMenus.map(menuId => {
+                                const menuLabel = ALL_MENU_IDS.includes(menuId) 
+                                  ? (SYSTEM_MENUS.flatMap(cat => cat.items).find(item => item.id === menuId)?.name || menuId)
+                                  : menuId;
+                                return (
+                                  <span 
+                                    key={menuId} 
+                                    className="px-2 py-0.5 bg-slate-50 text-slate-600 font-bold text-[9px] rounded-md border border-slate-100 uppercase tracking-tight"
+                                  >
+                                    {menuLabel}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                            {r.allowedMenus.includes("reports") && (
+                              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-100">
+                                <span className="text-[9px] font-black text-emerald-800 uppercase tracking-wider mr-1">Reports:</span>
+                                {(Array.isArray(r.allowedReports) ? r.allowedReports : ALL_REPORT_IDS).map(repId => {
+                                  const repLabel = ALL_REPORT_DEFINITIONS.find(d => d.id === repId)?.labelBn || repId;
+                                  return (
+                                    <span
+                                      key={repId}
+                                      className="px-2 py-0.5 bg-emerald-50 text-emerald-700 font-bold text-[9px] rounded-md border border-emerald-100"
+                                    >
+                                      {repLabel}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </div>
                         </div>
                       ))}

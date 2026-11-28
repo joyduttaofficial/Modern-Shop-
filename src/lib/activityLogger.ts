@@ -23,6 +23,9 @@ export function isSuperAdminUser(userRole?: string, userEmail?: string): boolean
     role === "admin" ||
     role === "superadmin" ||
     role === "super_admin" ||
+    role === "super admin" ||
+    role === "super administrator" ||
+    role === "administrator" ||
     email === "joydutta398878@gmail.com" ||
     email === "modern@admin.com"
   );

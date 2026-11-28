@@ -18,6 +18,7 @@ import { db, OperationType, handleFirestoreError } from "@/src/lib/firebase";
 import { Product, StockLedgerEntry, UserRole } from "@/src/types";
 import { cn } from "@/src/lib/utils";
 import { useLanguage } from "../contexts/LanguageContext";
+import { isSuperAdminUser } from "@/src/lib/activityLogger";
 import { 
   Plus, Search, Edit2, Trash2, Calendar, FileText, ClipboardList, Wallet, Landmark, 
   X, Check, AlertCircle, ShoppingBag, Sparkles, Loader2, ArrowUpRight, ArrowDownRight, 
@@ -33,6 +34,7 @@ export default function Inventory({
   role: UserRole;
 }) {
   const { language, t, formatCurrency } = useLanguage();
+  const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
   
   // Primary Tabs
   const [activeSubTab, setActiveSubTab] = useState<"catalog" | "stockout" | "calculator">("catalog");
@@ -228,7 +230,7 @@ export default function Inventory({
   };
 
   const handleDeleteProduct = async (pId: string, pName: string) => {
-    if (!pId) return;
+    if (!isSuperAdmin || !pId) return;
     if (!window.confirm(`Are you absolutely sure you want to delete ${pName}? This destroys catalog indexes.`)) return;
     
     try {
@@ -662,13 +664,15 @@ export default function Inventory({
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              onClick={() => handleDeleteProduct(p.id!, p.name)}
-                              className="p-1 px-1.5 hover:bg-red-50 text-red-500 hover:text-red-700 rounded-lg border border-transparent hover:border-red-100 transition-all cursor-pointer"
-                              title="Erase SKU entry completely"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {isSuperAdmin && (
+                              <button
+                                onClick={() => handleDeleteProduct(p.id!, p.name)}
+                                className="p-1 px-1.5 hover:bg-red-50 text-red-500 hover:text-red-700 rounded-lg border border-transparent hover:border-red-100 transition-all cursor-pointer"
+                                title="Erase SKU entry completely"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
 

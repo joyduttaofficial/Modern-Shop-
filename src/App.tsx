@@ -76,6 +76,7 @@ import CustomerLedger from "./components/CustomerLedger";
 import AdminNotificationCenter from "./components/AdminNotificationCenter";
 import AuditTrail from "./components/AuditTrail";
 import { logUserActivity, isSuperAdminUser } from "@/src/lib/activityLogger";
+import { hasMenuAccess, resolveUserAllowedReports } from "@/src/lib/permissions";
 import { isSupabaseConfigured } from "@/src/lib/supabase";
 import { 
   fetchCompanySettingsFromSupabase, 
@@ -402,15 +403,31 @@ export default function App() {
     return () => unsubBranding();
   }, []);
 
-  // Load custom roles from Supabase
+  // Load custom roles directly from Firestore (with Supabase fallback)
   useEffect(() => {
     if (!user) {
       setCustomRoles([]);
       return;
     }
-    const unsubRoles = subscribeToSupabaseTable<RolePermission>("roles", (parsedRoles) => {
-      setCustomRoles(parsedRoles);
-    });
+    const unsubRoles = onSnapshot(
+      collection(db, "roles"),
+      (snap) => {
+        const parsedRoles: RolePermission[] = [];
+        snap.forEach((docSnap) => {
+          parsedRoles.push({ id: docSnap.id, ...docSnap.data() } as RolePermission);
+        });
+        setCustomRoles(parsedRoles);
+      },
+      async (err) => {
+        console.warn("Firestore roles listener fallback:", err);
+        try {
+          const sbRoles = await fetchRolesFromSupabase();
+          if (sbRoles && sbRoles.length > 0) {
+            setCustomRoles(sbRoles as RolePermission[]);
+          }
+        } catch {}
+      }
+    );
     return () => unsubRoles();
   }, [user]);
 
@@ -636,36 +653,31 @@ export default function App() {
   ];
 
   const hasAccessToView = (viewId: string) => {
-    if (!profile) return false;
-    
-    // Admins always have full, unrestricted access to all menus
-    if (profile.role === "admin") return true;
-
-    // Strict Admin-only views - Settings, Users, Roles and Audit Trail are strictly locked to admin role
-    const absoluteAdminOnly = ["settings", "newUser", "usersList", "rolesList", "auditTrail"];
-    if (absoluteAdminOnly.includes(viewId)) {
-      return false;
-    }
-
-    // Direct match check on user's assigned role from custom roles collection first
-    const matchedRole = customRoles.find(r => r.id === profile.role);
-    if (matchedRole) {
-      return matchedRole.allowedMenus.includes(viewId);
-    }
-
-    // Default built-in fallback permissions if no custom roles are matched
-    if (profile.role === "accountant") {
-      const restrictedForAccountant = ["newUser", "usersList", "rolesList", "settings"];
-      return !restrictedForAccountant.includes(viewId);
-    }
-
-    if (profile.role === "sales") {
-      const allowedForSales = ["dashboard", "sales", "counterSale", "counterSalesLedger", "newSale", "salesList", "transactions", "profileView"];
-      return allowedForSales.includes(viewId);
-    }
-
-    return false;
+    return hasMenuAccess(viewId, profile, customRoles, user?.email || undefined);
   };
+
+  // Enforce menu access guard: redirect away from unauthorized views (e.g. initial "dashboard" or restricted routes)
+  useEffect(() => {
+    if (loading || !user || !profile) return;
+    if (!hasAccessToView(activeView)) {
+      let fallbackView: View = "profileView";
+      for (const item of navItems) {
+        if ("children" in item && Array.isArray((item as any).children)) {
+          const firstChild = (item as any).children.find((c: any) => hasAccessToView(c.id));
+          if (firstChild) {
+            fallbackView = firstChild.id as View;
+            break;
+          }
+        } else if (hasAccessToView(item.id)) {
+          fallbackView = item.id as View;
+          break;
+        }
+      }
+      if (fallbackView !== activeView) {
+        setActiveView(fallbackView);
+      }
+    }
+  }, [loading, user, profile, customRoles, activeView]);
 
   useEffect(() => {
     // Automatically close other menus and expand only the active view's parent folder
@@ -1120,7 +1132,16 @@ export default function App() {
               exit={{ opacity: 0, y: -12 }}
               transition={{ duration: 0.15, ease: "easeOut" }}
             >
-               {activeView === "dashboard" && (
+               {!hasAccessToView(activeView) && (
+                 <div className="bg-white border border-rose-200 rounded-3xl p-10 text-center space-y-3 shadow-sm">
+                   <ShieldCheck className="w-10 h-10 text-rose-500 mx-auto" />
+                   <h3 className="text-lg font-black text-slate-900">Access Restricted</h3>
+                   <p className="text-xs text-slate-500 max-w-md mx-auto">
+                     You do not have permission to view this section. Please contact your Super Administrator.
+                   </p>
+                 </div>
+               )}
+               {activeView === "dashboard" && hasAccessToView("dashboard") && (
                 <Dashboard 
                   user={user} 
                   role={profile.role} 
@@ -1135,7 +1156,7 @@ export default function App() {
                   }}
                 />
               )}
-              {activeView === "transactions" && (
+              {activeView === "transactions" && hasAccessToView("transactions") && (
                 <Transactions 
                   user={user} 
                   role={profile.role} 
@@ -1143,14 +1164,14 @@ export default function App() {
                   onClearInitialActiveTab={() => setInitialActiveTab("income")}
                 />
               )}
-              {activeView === "customerLedger" && (
+              {activeView === "customerLedger" && hasAccessToView("customerLedger") && (
                 <CustomerLedger 
                   user={user} 
                   role={profile.role} 
                   onNavigateToCounterSale={() => setActiveView("counterSale")}
                 />
               )}
-              {activeView === "counterSale" && (
+              {activeView === "counterSale" && hasAccessToView("counterSale") && (
                 <CounterSaleView 
                   user={user} 
                   role={profile.role} 
@@ -1160,7 +1181,7 @@ export default function App() {
                   onNavigateToCustomerLedger={() => setActiveView("customerLedger")}
                 />
               )}
-              {activeView === "counterSalesLedger" && (
+              {activeView === "counterSalesLedger" && hasAccessToView("counterSalesLedger") && (
                 <CounterSaleView 
                   user={user} 
                   role={profile.role} 
@@ -1170,7 +1191,7 @@ export default function App() {
                   onNavigateToCustomerLedger={() => setActiveView("customerLedger")}
                 />
               )}
-              {activeView === "newSale" && (
+              {activeView === "newSale" && hasAccessToView("newSale") && (
                 <NewSale 
                   user={user} 
                   role={profile.role} 
@@ -1179,7 +1200,7 @@ export default function App() {
                   onSaveSuccess={() => setActiveView("salesList")}
                 />
               )}
-              {activeView === "salesList" && (
+              {activeView === "salesList" && hasAccessToView("salesList") && (
                 <SalesList 
                   user={user} 
                   role={profile.role} 
@@ -1193,7 +1214,7 @@ export default function App() {
                   }}
                 />
               )}
-              {activeView === "newEmployee" && (
+              {activeView === "newEmployee" && hasAccessToView("newEmployee") && (
                 <div key="new-employee">
                   <Employees 
                     user={user} 
@@ -1203,7 +1224,7 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "employeesList" && (
+              {activeView === "employeesList" && hasAccessToView("employeesList") && (
                 <div key="employees-list">
                   <Employees 
                     user={user} 
@@ -1212,7 +1233,7 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "employees" && (
+              {activeView === "employees" && hasAccessToView("employees") && (
                 <div key="employees-fallback">
                   <Employees 
                     user={user} 
@@ -1221,19 +1242,19 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "salaryEntry" && (
+              {activeView === "salaryEntry" && hasAccessToView("salaryEntry") && (
                 <SalaryEntry 
                   user={user} 
                   role={profile.role} 
                 />
               )}
-              {activeView === "salarySheet" && (
+              {activeView === "salarySheet" && hasAccessToView("salarySheet") && (
                 <SalarySheet 
                   user={user} 
                   role={profile.role} 
                 />
               )}
-              {activeView === "addAttendance" && (
+              {activeView === "addAttendance" && hasAccessToView("addAttendance") && (
                 <div key="add-attendance">
                   <Attendance 
                     user={user} 
@@ -1243,7 +1264,7 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "breakfastBoard" && (
+              {activeView === "breakfastBoard" && hasAccessToView("breakfastBoard") && (
                 <div key="attendance-breakfast-board">
                   <Attendance 
                     user={user} 
@@ -1253,7 +1274,7 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "attendanceList" && (
+              {activeView === "attendanceList" && hasAccessToView("attendanceList") && (
                 <div key="attendance-list">
                   <Attendance 
                     user={user} 
@@ -1262,7 +1283,7 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "attendance" && (
+              {activeView === "attendance" && hasAccessToView("attendance") && (
                 <div key="attendance-fallback">
                   <Attendance 
                     user={user} 
@@ -1271,7 +1292,7 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "newSupplier" && (
+              {activeView === "newSupplier" && hasAccessToView("newSupplier") && (
                 <div key="new-supplier">
                   <Suppliers 
                     user={user} 
@@ -1281,7 +1302,7 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "suppliersList" && (
+              {activeView === "suppliersList" && hasAccessToView("suppliersList") && (
                 <div key="suppliers-list">
                   <Suppliers 
                     user={user} 
@@ -1290,7 +1311,7 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "suppliers" && (
+              {activeView === "suppliers" && hasAccessToView("suppliers") && (
                 <div key="suppliers-fallback">
                   <Suppliers 
                     user={user} 
@@ -1299,7 +1320,7 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "newPurchase" && (
+              {activeView === "newPurchase" && hasAccessToView("newPurchase") && (
                 <div key="new-purchase">
                   <Purchase 
                     user={user} 
@@ -1309,7 +1330,7 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "purchaseList" && (
+              {activeView === "purchaseList" && hasAccessToView("purchaseList") && (
                 <div key="purchase-list">
                   <Purchase 
                     user={user} 
@@ -1318,7 +1339,7 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "paySupplierDue" && (
+              {activeView === "paySupplierDue" && hasAccessToView("paySupplierDue") && (
                 <div key="pay-supplier-due">
                   <Purchase 
                     user={user} 
@@ -1328,10 +1349,16 @@ export default function App() {
                   />
                 </div>
               )}
-              {activeView === "inventory" && <Inventory user={user} role={profile.role} />}
-              {activeView === "reports" && <Reports user={user} role={profile.role} />}
-              {activeView === "settings" && <Settings user={user} role={profile.role} />}
-              {activeView === "auditTrail" && (
+              {activeView === "inventory" && hasAccessToView("inventory") && <Inventory user={user} role={profile.role} />}
+              {activeView === "reports" && hasAccessToView("reports") && (
+                <Reports 
+                  user={user} 
+                  role={profile.role} 
+                  allowedReports={resolveUserAllowedReports(profile, customRoles, user?.email || undefined)}
+                />
+              )}
+              {activeView === "settings" && hasAccessToView("settings") && <Settings user={user} role={profile.role} />}
+              {activeView === "auditTrail" && hasAccessToView("auditTrail") && (
                 <AuditTrail 
                   currentUserId={user.uid} 
                   userRole={profile.role} 
@@ -1342,7 +1369,7 @@ export default function App() {
                   }}
                 />
               )}
-              {(activeView === "newUser" || activeView === "usersList" || activeView === "rolesList" || activeView === "profileView") && (
+              {(activeView === "newUser" || activeView === "usersList" || activeView === "rolesList" || activeView === "profileView") && hasAccessToView(activeView) && (
                 <UsersManager 
                   user={user} 
                   role={profile.role} 

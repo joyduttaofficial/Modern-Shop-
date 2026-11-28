@@ -25,17 +25,10 @@ import {
 } from "lucide-react";
 import { format, startOfMonth, endOfMonth, isWithinInterval, parseISO } from "date-fns";
 import { exportHtmlToPdf } from "@/src/lib/pdfExport";
+import { isSuperAdminUser } from "@/src/lib/activityLogger";
 
 export default function SalarySheet({ user, role }: { user: User; role: UserRole }) {
-  const normalizedRole = (role || "").toLowerCase().trim();
-  const isSuperAdmin = 
-    normalizedRole === "super_admin" ||
-    normalizedRole === "superadmin" ||
-    normalizedRole === "super admin" ||
-    normalizedRole.includes("super") ||
-    normalizedRole === "admin" ||
-    normalizedRole.includes("administrator") ||
-    user?.email?.toLowerCase() === "modern@admin.com";
+  const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
 
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -109,7 +102,7 @@ export default function SalarySheet({ user, role }: { user: User; role: UserRole
   }, []);
 
   const confirmDeletePayout = async () => {
-    if (!payoutToDelete) return;
+    if (!isSuperAdmin || !payoutToDelete) return;
     const tx = payoutToDelete;
     setPayoutToDelete(null);
     try {
@@ -703,19 +696,21 @@ export default function SalarySheet({ user, role }: { user: User; role: UserRole
                         {tx.paymentMethod}
                       </td>
                       <td className="px-6 py-4 font-mono font-bold text-gray-950 text-sm">
-                        {role === "admin" ? formatCurrency(tx.amount) : "***"}
+                        {isSuperAdmin ? formatCurrency(tx.amount) : "***"}
                       </td>
                       <td className="px-6 py-4 text-xs text-gray-400 max-w-xs truncate" title={tx.notes}>
                         {tx.notes || "-"}
                       </td>
                       <td className="px-6 py-4 text-right">
-                        <button
-                          onClick={() => setPayoutToDelete(tx)}
-                          className="p-2 hover:bg-red-50 text-gray-400 hover:text-red-600 rounded-xl transition-all border border-transparent hover:border-red-100 inline-flex items-center justify-center cursor-pointer"
-                          title="Delete and revert bank ledger balance"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {isSuperAdmin && (
+                          <button
+                            onClick={() => setPayoutToDelete(tx)}
+                            className="p-2 hover:bg-red-50 text-gray-400 hover:text-red-600 rounded-xl transition-all border border-transparent hover:border-red-100 inline-flex items-center justify-center cursor-pointer"
+                            title="Delete and revert bank ledger balance"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))

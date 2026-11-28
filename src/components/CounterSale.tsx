@@ -57,7 +57,7 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 import { motion, AnimatePresence } from "motion/react";
-import { logUserActivity } from "@/src/lib/activityLogger";
+import { logUserActivity, isSuperAdminUser } from "@/src/lib/activityLogger";
 import { saveCounterSaleToSupabase, deleteCounterSaleFromSupabase } from "@/src/lib/supabaseDb";
 
 interface CounterSaleProps {
@@ -78,6 +78,7 @@ export default function CounterSaleView({
   initialTab = "entry"
 }: CounterSaleProps) {
   const { language, t, formatDate, formatNumber } = useLanguage();
+  const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
 
   // Branding parameters
   const [companyName, setCompanyName] = useState("Modern Cloth Store");
@@ -1124,7 +1125,7 @@ export default function CounterSaleView({
 
   // Delete Customer Payment Record
   const handleDeleteCustomerPayment = async (payment: CustomerPayment) => {
-    if (!payment || !payment.id) return;
+    if (!isSuperAdmin || !payment || !payment.id) return;
     const confirmDelete = window.confirm(`আপনি কি নিশ্চিত যে ৳${payment.amount.toLocaleString()} এর বাকি আদায় হিসাবটি মুছে ফেলতে চান? এটি মুছে দিলে কাস্টমারের বকেয়া পুনরায় বৃদ্ধি পাবে।`);
     if (!confirmDelete) return;
 
@@ -1445,11 +1446,12 @@ export default function CounterSaleView({
 
   // Delete counter sale handler (prompt with in-app modal to avoid iframe confirm blocking)
   const promptDeleteSale = (sale: CounterSale) => {
+    if (!isSuperAdmin) return;
     setSaleToDelete(sale);
   };
 
   const executeDeleteSale = async (sale: CounterSale) => {
-    if (!sale || !sale.id) return;
+    if (!isSuperAdmin || !sale || !sale.id) return;
     setIsDeletingSale(true);
 
     try {
@@ -1568,11 +1570,12 @@ export default function CounterSaleView({
 
   // Delete customer profile handler
   const promptDeleteCustomer = (cust: CustomerProfile) => {
+    if (!isSuperAdmin) return;
     setCustomerToDelete(cust);
   };
 
   const executeDeleteCustomer = async (cust: CustomerProfile) => {
-    if (!cust || !cust.id) return;
+    if (!isSuperAdmin || !cust || !cust.id) return;
     setIsDeletingCustomer(true);
     try {
       await deleteDoc(doc(db, "customers", cust.id));
@@ -2957,14 +2960,16 @@ export default function CounterSaleView({
                             >
                               <Eye className="w-4 h-4" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => promptDeleteSale(sale)}
-                              className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-rose-200"
-                              title="সেল ডিলিট করুন (Delete Sale)"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {isSuperAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => promptDeleteSale(sale)}
+                                className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-rose-200"
+                                title="সেল ডিলিট করুন (Delete Sale)"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -3228,14 +3233,16 @@ export default function CounterSaleView({
                                 <Download className="w-4 h-4" />
                               </button>
 
-                              <button
-                                type="button"
-                                onClick={() => promptDeleteCustomer(cust)}
-                                className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer border border-transparent hover:border-rose-200"
-                                title="কাস্টমার প্রোফাইল মুছুন (Delete Customer Profile)"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                              {isSuperAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => promptDeleteCustomer(cust)}
+                                  className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer border border-transparent hover:border-rose-200"
+                                  title="কাস্টমার প্রোফাইল মুছুন (Delete Customer Profile)"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -3302,14 +3309,16 @@ export default function CounterSaleView({
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => promptDeleteCustomer(selectedCustomerForView)}
-                  className="p-2 text-rose-500 hover:text-rose-700 rounded-xl hover:bg-rose-50 cursor-pointer border border-transparent hover:border-rose-200 transition-colors"
-                  title="এই কাস্টমার প্রোফাইলটি মুছে ফেলুন (Delete Profile)"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => promptDeleteCustomer(selectedCustomerForView)}
+                    className="p-2 text-rose-500 hover:text-rose-700 rounded-xl hover:bg-rose-50 cursor-pointer border border-transparent hover:border-rose-200 transition-colors"
+                    title="এই কাস্টমার প্রোফাইলটি মুছে ফেলুন (Delete Profile)"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -3437,14 +3446,16 @@ export default function CounterSaleView({
                                 >
                                   <Download className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => promptDeleteSale(sale)}
-                                  className="p-1 text-rose-500 hover:text-rose-700 rounded hover:bg-rose-50 cursor-pointer"
-                                  title="এই সেলটি ডিলিট করুন (Delete Sale)"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                {isSuperAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => promptDeleteSale(sale)}
+                                    className="p-1 text-rose-500 hover:text-rose-700 rounded hover:bg-rose-50 cursor-pointer"
+                                    title="এই সেলটি ডিলিট করুন (Delete Sale)"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -3527,14 +3538,16 @@ export default function CounterSaleView({
                                 >
                                   <Download className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteCustomerPayment(p)}
-                                  className="p-1 text-rose-500 hover:text-rose-700 rounded hover:bg-rose-50 cursor-pointer"
-                                  title="পেমেন্ট এন্ট্রি বাতিল/মুছুন"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                {isSuperAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteCustomerPayment(p)}
+                                    className="p-1 text-rose-500 hover:text-rose-700 rounded hover:bg-rose-50 cursor-pointer"
+                                    title="পেমেন্ট এন্ট্রি বাতিল/মুছুন"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -4007,17 +4020,19 @@ export default function CounterSaleView({
                 <Download className="w-3.5 h-3.5" />
                 <span>ভাউচার PDF</span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  promptDeleteSale(selectedSaleForView);
-                }}
-                className="px-3.5 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
-                title="এই সেলটি ডিলিট করুন"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>ডিলিট</span>
-              </button>
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    promptDeleteSale(selectedSaleForView);
+                  }}
+                  className="px-3.5 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+                  title="এই সেলটি ডিলিট করুন"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>ডিলিট</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedSaleForView(null)}

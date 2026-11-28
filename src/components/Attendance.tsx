@@ -48,6 +48,7 @@ import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, startOf
 import { motion, AnimatePresence } from "motion/react";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
+import { isSuperAdminUser } from "@/src/lib/activityLogger";
 
 const STATUS_CONFIG: Record<AttendanceStatus, { label: string; icon: any; color: string; bg: string; dot: string }> = {
   present: { label: "Present", icon: CheckCircle2, color: "text-emerald-600 border-emerald-100", bg: "bg-emerald-50", dot: "bg-emerald-500" },
@@ -69,6 +70,7 @@ export default function AttendancePage({
   mode?: "add" | "list" | "breakfastBoard";
   onSuccess?: () => void;
 }) {
+  const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [attendance, setAttendance] = useState<Attendance[]>([]);
   const [loading, setLoading] = useState(true);
@@ -624,7 +626,7 @@ export default function AttendancePage({
 
   // Helper to remove an attendance entry by staging in modal trigger
   const handleDeleteAttendanceLog = (id: string, empName: string, dateStr: string) => {
-    if (!id) return;
+    if (!isSuperAdmin || !id) return;
     let prettyDate = dateStr;
     try {
       prettyDate = format(parseISO(dateStr), "dd MMMM yyyy");
@@ -639,7 +641,7 @@ export default function AttendancePage({
   };
 
   const executeDeleteAttendance = async () => {
-    if (!attendanceToDelete) return;
+    if (!isSuperAdmin || !attendanceToDelete) return;
     const { id } = attendanceToDelete;
     setAttendanceToDelete(null);
     try {
@@ -1490,7 +1492,7 @@ export default function AttendancePage({
                           ))}
 
                           {/* Action Button to clear and delete any daily attendance log */}
-                          {record && (
+                          {isSuperAdmin && record && (
                             <button
                               onClick={() => handleDeleteAttendanceLog(record.id!, emp.name, record.date)}
                               title="Delete/Clear today's attendance log"
@@ -3034,13 +3036,17 @@ export default function AttendancePage({
                             {record.notes || "-"}
                           </td>
                           <td className="px-6 py-4 text-right">
-                            <button
-                              onClick={() => handleDeleteAttendanceLog(record.id!, targetEmp?.name || "staff", record.date)}
-                              className="p-2 hover:bg-red-50 text-gray-400 hover:text-red-650 rounded-xl transition-all border border-transparent hover:border-red-100 inline-flex items-center justify-center cursor-pointer"
-                              title="Delete Attendance Log"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {isSuperAdmin ? (
+                              <button
+                                onClick={() => handleDeleteAttendanceLog(record.id!, targetEmp?.name || "staff", record.date)}
+                                className="p-2 hover:bg-red-50 text-gray-400 hover:text-red-650 rounded-xl transition-all border border-transparent hover:border-red-100 inline-flex items-center justify-center cursor-pointer"
+                                title="Delete Attendance Log"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            ) : (
+                              <span className="text-xs text-gray-300">—</span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -3118,13 +3124,17 @@ export default function AttendancePage({
                           <td className="px-6 py-4 font-mono text-sm font-extrabold text-amber-700">{totalTaken} mins</td>
                           <td className="px-6 py-4 font-mono text-sm font-extrabold text-red-650">+{excess} mins policy breach</td>
                           <td className="px-6 py-4 text-right">
-                            <button
-                              onClick={() => handleDeleteAttendanceLog(record.id!, targetEmp?.name || "staff", record.date)}
-                              className="p-2 hover:bg-red-50 text-gray-450 hover:text-red-650 rounded-xl transition-all border border-transparent hover:border-red-100 inline-flex items-center justify-center cursor-pointer"
-                              title="Delete Attendance Log"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {isSuperAdmin ? (
+                              <button
+                                onClick={() => handleDeleteAttendanceLog(record.id!, targetEmp?.name || "staff", record.date)}
+                                className="p-2 hover:bg-red-50 text-gray-450 hover:text-red-650 rounded-xl transition-all border border-transparent hover:border-red-100 inline-flex items-center justify-center cursor-pointer"
+                                title="Delete Attendance Log"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            ) : (
+                              <span className="text-xs text-gray-300">—</span>
+                            )}
                           </td>
                         </tr>
                       );

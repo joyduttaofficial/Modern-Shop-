@@ -76,7 +76,7 @@ import CustomerLedger from "./components/CustomerLedger";
 import AdminNotificationCenter from "./components/AdminNotificationCenter";
 import AuditTrail from "./components/AuditTrail";
 import { logUserActivity, isSuperAdminUser } from "@/src/lib/activityLogger";
-import { hasMenuAccess, resolveUserAllowedReports } from "@/src/lib/permissions";
+import { hasMenuAccess, resolveUserAllowedReports, canProfileViewAllAmounts } from "@/src/lib/permissions";
 import { isSupabaseConfigured } from "@/src/lib/supabase";
 import { 
   fetchCompanySettingsFromSupabase, 
@@ -1141,10 +1141,11 @@ export default function App() {
                    </p>
                  </div>
                )}
-               {activeView === "dashboard" && hasAccessToView("dashboard") && (
+              {activeView === "dashboard" && hasAccessToView("dashboard") && (
                 <Dashboard 
                   user={user} 
-                  role={profile.role} 
+                  role={profile.role}
+                  canViewAmounts={canProfileViewAllAmounts(profile, customRoles, user?.email || undefined)}
                   onNavigate={(view, extra) => {
                     if (view === "transactions" && extra?.activeTab) {
                       setInitialActiveTab(extra.activeTab);
@@ -1159,7 +1160,8 @@ export default function App() {
               {activeView === "transactions" && hasAccessToView("transactions") && (
                 <Transactions 
                   user={user} 
-                  role={profile.role} 
+                  role={profile.role}
+                  canViewAmounts={canProfileViewAllAmounts(profile, customRoles, user?.email || undefined)}
                   initialActiveTab={initialActiveTab}
                   onClearInitialActiveTab={() => setInitialActiveTab("income")}
                 />
@@ -1218,7 +1220,8 @@ export default function App() {
                 <div key="new-employee">
                   <Employees 
                     user={user} 
-                    role={profile.role} 
+                    role={profile.role}
+                    canViewAmounts={canProfileViewAllAmounts(profile, customRoles, user?.email || undefined)}
                     mode="new"
                     onSuccess={() => setActiveView("employeesList")}
                   />
@@ -1228,7 +1231,8 @@ export default function App() {
                 <div key="employees-list">
                   <Employees 
                     user={user} 
-                    role={profile.role} 
+                    role={profile.role}
+                    canViewAmounts={canProfileViewAllAmounts(profile, customRoles, user?.email || undefined)}
                     mode="list"
                   />
                 </div>
@@ -1237,7 +1241,8 @@ export default function App() {
                 <div key="employees-fallback">
                   <Employees 
                     user={user} 
-                    role={profile.role} 
+                    role={profile.role}
+                    canViewAmounts={canProfileViewAllAmounts(profile, customRoles, user?.email || undefined)}
                     mode="list"
                   />
                 </div>
@@ -1245,13 +1250,15 @@ export default function App() {
               {activeView === "salaryEntry" && hasAccessToView("salaryEntry") && (
                 <SalaryEntry 
                   user={user} 
-                  role={profile.role} 
+                  role={profile.role}
+                  canViewAmounts={canProfileViewAllAmounts(profile, customRoles, user?.email || undefined)}
                 />
               )}
               {activeView === "salarySheet" && hasAccessToView("salarySheet") && (
                 <SalarySheet 
                   user={user} 
-                  role={profile.role} 
+                  role={profile.role}
+                  canViewAmounts={canProfileViewAllAmounts(profile, customRoles, user?.email || undefined)}
                 />
               )}
               {activeView === "addAttendance" && hasAccessToView("addAttendance") && (

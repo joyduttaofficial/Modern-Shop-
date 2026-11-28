@@ -23,23 +23,24 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 import { motion } from "motion/react";
-import { logUserActivity } from "@/src/lib/activityLogger";
+import { logUserActivity, isSuperAdminUser, canViewAllAmounts } from "@/src/lib/activityLogger";
 
 interface RowState {
   amount: string; // Unified paid salary / advance amount
   notes: string;
 }
 
-export default function SalaryEntry({ user, role }: { user: User; role: UserRole }) {
-  const normalizedRole = (role || "").toLowerCase().trim();
-  const isSuperAdmin = 
-    normalizedRole === "super_admin" ||
-    normalizedRole === "superadmin" ||
-    normalizedRole === "super admin" ||
-    normalizedRole.includes("super") ||
-    normalizedRole === "admin" ||
-    normalizedRole.includes("administrator") ||
-    user?.email?.toLowerCase() === "modern@admin.com";
+export default function SalaryEntry({
+  user,
+  role,
+  canViewAmounts
+}: {
+  user: User;
+  role: UserRole;
+  canViewAmounts?: boolean;
+}) {
+  const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
+  const canSeeAmounts = canViewAmounts ?? canViewAllAmounts(role, user?.email || undefined);
 
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [banks, setBanks] = useState<Bank[]>([]);
@@ -312,7 +313,7 @@ export default function SalaryEntry({ user, role }: { user: User; role: UserRole
         <div className="bg-white p-4 rounded-3xl border border-slate-200/80 shadow-xs space-y-1">
           <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">মাসিক মূল পে-রোল</span>
           <div className="text-xl font-black text-slate-900 font-mono">
-            {isSuperAdmin ? `৳${totalBasePayroll.toLocaleString()}` : "***"}
+            {canSeeAmounts ? `৳${totalBasePayroll.toLocaleString()}` : "***"}
           </div>
           <p className="text-[10px] text-slate-400 font-bold">{monthDisplayName}</p>
         </div>
@@ -324,7 +325,7 @@ export default function SalaryEntry({ user, role }: { user: User; role: UserRole
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
           </div>
           <div className="text-xl font-black text-emerald-700 font-mono">
-            {isSuperAdmin ? `৳${totalAlreadyPaidMonth.toLocaleString()}` : "***"}
+            {canSeeAmounts ? `৳${totalAlreadyPaidMonth.toLocaleString()}` : "***"}
           </div>
           <p className="text-[10px] text-slate-400 font-bold">বেতন ও অগ্রিম সমন্বিত</p>
         </div>
@@ -350,7 +351,7 @@ export default function SalaryEntry({ user, role }: { user: User; role: UserRole
             <Clock className="w-3.5 h-3.5 text-amber-400" />
           </div>
           <div className="text-xl font-black text-amber-400 font-mono">
-            {isSuperAdmin ? `৳${netRemainingDue.toLocaleString()}` : "***"}
+            {canSeeAmounts ? `৳${netRemainingDue.toLocaleString()}` : "***"}
           </div>
           <p className="text-[10px] text-slate-400 font-bold">মাসিক ব্যালেন্স</p>
         </div>
@@ -484,7 +485,7 @@ export default function SalaryEntry({ user, role }: { user: User; role: UserRole
                             {(emp.otherAdvance && emp.otherAdvance > 0) ? (
                               <div className="mt-1 flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md w-fit">
                                 <Coins className="w-3 h-3 text-amber-600 shrink-0" />
-                                <span>অন্যান্য অগ্রিম: {isSuperAdmin ? formatCurrency(emp.otherAdvance) : "***"}</span>
+                                <span>অন্যান্য অগ্রিম: {canSeeAmounts ? formatCurrency(emp.otherAdvance) : "***"}</span>
                               </div>
                             ) : null}
                           </div>
@@ -495,7 +496,7 @@ export default function SalaryEntry({ user, role }: { user: User; role: UserRole
                       <td className="px-5 py-5 text-center">
                         <div className="inline-flex flex-col items-center">
                           <span className="font-mono font-black text-slate-900 text-base">
-                            {isSuperAdmin ? formatCurrency(baseSalary) : "***"}
+                            {canSeeAmounts ? formatCurrency(baseSalary) : "***"}
                           </span>
                           <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                             মাসিক চুক্তি
@@ -510,7 +511,7 @@ export default function SalaryEntry({ user, role }: { user: User; role: UserRole
                             "font-mono font-black text-sm",
                             alreadyPaid > 0 ? "text-emerald-700" : "text-slate-400"
                           )}>
-                            {isSuperAdmin ? formatCurrency(alreadyPaid) : "***"}
+                            {canSeeAmounts ? formatCurrency(alreadyPaid) : "***"}
                           </span>
                           {baseSalary > 0 && (
                             <span className="text-[10px] font-bold text-slate-400 mt-0.5">
@@ -590,7 +591,7 @@ export default function SalaryEntry({ user, role }: { user: User; role: UserRole
                           ) : afterPaymentRemaining > 0 ? (
                             <div className="text-center">
                               <span className="font-mono font-black text-amber-700 text-sm block">
-                                {isSuperAdmin ? formatCurrency(afterPaymentRemaining) : "***"}
+                                {canSeeAmounts ? formatCurrency(afterPaymentRemaining) : "***"}
                               </span>
                               <span className="text-[10px] font-bold text-amber-600 uppercase">
                                 বাকি থাকবে

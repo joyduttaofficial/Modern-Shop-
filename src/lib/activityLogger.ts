@@ -31,6 +31,30 @@ export function isSuperAdminUser(userRole?: string, userEmail?: string): boolean
   );
 }
 
+/**
+ * Checks if a user has a Manager role (either built-in "manager" or custom role named with "manager").
+ * Managers can see all financial amounts (salaries, advances, totals, balances) across the app,
+ * without gaining Super Admin delete or admin-only system permissions.
+ */
+export function isManagerRole(userRole?: string, matchedRoleName?: string): boolean {
+  const managerPattern = /(?:^|[\s_-])manager(?:$|[\s_-])/i;
+  const roleStr = (userRole || "").trim();
+  const customNameStr = (matchedRoleName || "").trim();
+  return managerPattern.test(roleStr) || managerPattern.test(customNameStr);
+}
+
+/**
+ * Checks whether a user is allowed to see all sensitive financial amounts
+ * (employee salaries, advances, remaining dues, payroll totals, cash/bank balances, and dashboard metrics).
+ */
+export function canViewAllAmounts(
+  userRole?: string,
+  userEmail?: string,
+  matchedRoleName?: string
+): boolean {
+  return isSuperAdminUser(userRole, userEmail) || isManagerRole(userRole, matchedRoleName);
+}
+
 export interface LogActivityParams {
   userId?: string;
   userName?: string;

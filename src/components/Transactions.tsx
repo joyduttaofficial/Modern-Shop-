@@ -18,24 +18,27 @@ import {
 } from "lucide-react";
 import { motion } from "motion/react";
 import { format } from "date-fns";
-import { logUserActivity, isSuperAdminUser } from "@/src/lib/activityLogger";
+import { logUserActivity, isSuperAdminUser, canViewAllAmounts } from "@/src/lib/activityLogger";
 import { saveTransactionToSupabase, deleteTransactionFromSupabase } from "@/src/lib/supabaseDb";
 
 export default function Transactions({ 
   user, 
   role,
+  canViewAmounts,
   initialActiveTab,
   onClearInitialActiveTab
 }: { 
   user: User; 
   role: UserRole;
+  canViewAmounts?: boolean;
   initialActiveTab?: "income" | "expense";
   onClearInitialActiveTab?: () => void;
 }) {
   const isAdmin = isSuperAdminUser(role, user?.email || undefined);
+  const canSeeAmounts = canViewAmounts ?? canViewAllAmounts(role, user?.email || undefined);
 
   const [workspaceTab, setWorkspaceTab] = useState<"inputDesk" | "inout" | "opening" | "banks" | "loans" | "ledgers">(() => {
-    if (!isAdmin) return "inputDesk";
+    if (!canSeeAmounts) return "inputDesk";
     if (typeof window !== "undefined") {
       try {
         const saved = localStorage.getItem("transactions_workspaceTab") as any;
@@ -50,14 +53,14 @@ export default function Transactions({
   });
 
   useEffect(() => {
-    if (typeof window !== "undefined" && isAdmin) {
+    if (typeof window !== "undefined" && canSeeAmounts) {
       try {
         localStorage.setItem("transactions_workspaceTab", workspaceTab);
       } catch (e) {
         console.warn("Could not save transactions_workspaceTab:", e);
       }
     }
-  }, [workspaceTab, isAdmin]);
+  }, [workspaceTab, canSeeAmounts]);
 
   const [activeTab, setActiveTab] = useState<TransactionType>(initialActiveTab || "income");
 
@@ -96,7 +99,7 @@ export default function Transactions({
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const canManage = isAdmin || role === "accountant";
+  const canManage = canSeeAmounts || role === "accountant";
   const canDelete = isAdmin;
 
   const [transactionToDelete, setTransactionToDelete] = useState<Transaction | null>(null);
@@ -862,7 +865,7 @@ export default function Transactions({
 
   const myRecentTransactions = transactions
     .filter(tx => {
-      if (isAdmin) return true;
+      if (canSeeAmounts) return true;
       if (tx.createdBy && (tx.createdBy === user.uid || (user.email && tx.createdBy.toLowerCase() === user.email.toLowerCase()))) {
         return true;
       }
@@ -1216,7 +1219,7 @@ export default function Transactions({
                   >
                     {banks.map(b => (
                       <option key={b.id} value={b.name}>
-                        {b.name}{isAdmin ? ` (৳${b.balance.toFixed(2)})` : ""}
+                        {b.name}{canSeeAmounts ? ` (৳${b.balance.toFixed(2)})` : ""}
                       </option>
                     ))}
                   </select>
@@ -1441,7 +1444,7 @@ export default function Transactions({
                     <option value="Cash">Cash Drawer</option>
                     {banks.map(b => (
                       <option key={b.id} value={b.name}>
-                        {b.name}{isAdmin ? ` (৳${b.balance.toFixed(2)})` : ""}
+                        {b.name}{canSeeAmounts ? ` (৳${b.balance.toFixed(2)})` : ""}
                       </option>
                     ))}
                   </select>
@@ -1492,7 +1495,7 @@ export default function Transactions({
                   <option value="">Select Target Bank...</option>
                   {banks.map(b => (
                     <option key={b.id} value={b.name}>
-                      {b.name}{isAdmin ? ` (Current: ৳${b.balance.toLocaleString()})` : ""}
+                      {b.name}{canSeeAmounts ? ` (Current: ৳${b.balance.toLocaleString()})` : ""}
                     </option>
                   ))}
                 </select>
@@ -1556,7 +1559,7 @@ export default function Transactions({
                   <option value="">Select Source Bank...</option>
                   {banks.map(b => (
                     <option key={b.id} value={b.name}>
-                      {b.name}{isAdmin ? ` (Current: ৳${b.balance.toLocaleString()})` : ""}
+                      {b.name}{canSeeAmounts ? ` (Current: ৳${b.balance.toLocaleString()})` : ""}
                     </option>
                   ))}
                 </select>
@@ -1888,10 +1891,12 @@ export default function Transactions({
             )}
           </div>
 
-          <div className="pt-2 border-t border-slate-100 flex items-center gap-2 text-[10px] text-slate-400 font-semibold">
-            <Info className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <span>Store lifetime total amounts are confidential and locked.</span>
-          </div>
+          {!canSeeAmounts && (
+            <div className="pt-2 border-t border-slate-100 flex items-center gap-2 text-[10px] text-slate-400 font-semibold">
+              <Info className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span>Store lifetime total amounts are confidential and locked.</span>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -1900,8 +1905,8 @@ export default function Transactions({
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
       
-      {/* Dynamic Bento metrics panel - ONLY shown for Admin / Super Admin (Accountant cannot show total amount) */}
-      {isAdmin && (
+      {/* Dynamic Bento metrics panel - shown for Super Admin & Managers */}
+      {canSeeAmounts && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 animate-in fade-in duration-300">
           {/* Cash in Hand */}
           <div id="drawer-cash-metric" className="bg-gradient-to-br from-emerald-500 to-teal-600 p-5 rounded-3xl text-white shadow-lg border border-emerald-400/20 relative overflow-hidden">
@@ -1973,13 +1978,13 @@ export default function Transactions({
       )}
 
       {/* Primary Workspace Navigation & Area */}
-      {!isAdmin ? (
-        /* Standalone User-Friendly Transaction Input Page for Accountant & Non-Admin Staff */
+      {!canSeeAmounts ? (
+        /* Standalone User-Friendly Transaction Input Page for Accountant & Restricted Staff */
         <div className="bg-white rounded-3xl border border-slate-200/60 shadow-xl shadow-slate-100/40 p-5 sm:p-7 space-y-6">
           {renderInputDesk()}
         </div>
       ) : (
-        /* Multi-Tab Workspace for Administrator */
+        /* Multi-Tab Workspace for Administrator & Manager */
         <div className="bg-white rounded-3xl border border-slate-200/60 shadow-xl shadow-slate-100/40 overflow-hidden min-h-[580px] grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-100">
           
           {/* High-fidelity Sidebar Control Rail */}
@@ -2339,7 +2344,7 @@ export default function Transactions({
                         className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-sm outline-none"
                       >
                         {banks.map(b => (
-                          <option key={b.id} value={b.name}>{b.name}{isAdmin ? ` (৳${b.balance.toFixed(2)})` : ""}</option>
+                          <option key={b.id} value={b.name}>{b.name}{canSeeAmounts ? ` (৳${b.balance.toFixed(2)})` : ""}</option>
                         ))}
                       </select>
                     )}
@@ -2592,22 +2597,24 @@ export default function Transactions({
                                   <X className="w-3.5 h-3.5" />
                                 </button>
                               </form>
-                            ) : isAdmin ? (
+                            ) : canSeeAmounts ? (
                               <div className="flex items-center gap-2">
                                 <span className="font-mono font-black text-xs text-slate-900 bg-white px-3 py-1 bg-white border rounded-xl shadow-sm">
                                   ৳{b.balance.toLocaleString()}
                                 </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingBankId(b.id || null);
-                                    setEditingBankBalance(b.balance.toString());
-                                  }}
-                                  className="opacity-0 group-hover:opacity-100 p-1.5 text-slate-400 hover:text-amber-600 hover:bg-white rounded-lg border border-transparent hover:border-slate-200 transition-all cursor-pointer"
-                                  title="Edit Amount"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
+                                {isAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingBankId(b.id || null);
+                                      setEditingBankBalance(b.balance.toString());
+                                    }}
+                                    className="opacity-0 group-hover:opacity-100 p-1.5 text-slate-400 hover:text-amber-600 hover:bg-white rounded-lg border border-transparent hover:border-slate-200 transition-all cursor-pointer"
+                                    title="Edit Amount"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
                             ) : (
                               <span className="text-[10px] text-slate-400 font-bold bg-slate-100 px-2.5 py-1 rounded-lg">
@@ -2678,7 +2685,7 @@ export default function Transactions({
                             >
                               <option value="">Select Target Bank...</option>
                               {banks.map(b => (
-                                <option key={b.id} value={b.name}>{b.name}{isAdmin ? ` (Current: ৳${b.balance.toLocaleString()})` : ""}</option>
+                                <option key={b.id} value={b.name}>{b.name}{canSeeAmounts ? ` (Current: ৳${b.balance.toLocaleString()})` : ""}</option>
                               ))}
                             </select>
                           </div>
@@ -2739,7 +2746,7 @@ export default function Transactions({
                             >
                               <option value="">Select Source Bank...</option>
                               {banks.map(b => (
-                                <option key={b.id} value={b.name}>{b.name}{isAdmin ? ` (Current: ৳${b.balance.toLocaleString()})` : ""}</option>
+                                <option key={b.id} value={b.name}>{b.name}{canSeeAmounts ? ` (Current: ৳${b.balance.toLocaleString()})` : ""}</option>
                               ))}
                             </select>
                           </div>

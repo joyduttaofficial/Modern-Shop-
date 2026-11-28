@@ -6,7 +6,7 @@ import { Transaction, Bank, UserRole, Product, CounterSale } from "@/src/types";
 import { PurchaseModel } from "./Purchase";
 import { cn } from "@/src/lib/utils";
 import { getTransactionsFromIndexedDB } from "@/src/lib/indexedDbFallback";
-import { isSuperAdminUser } from "@/src/lib/activityLogger";
+import { isSuperAdminUser, canViewAllAmounts } from "@/src/lib/activityLogger";
 import { 
   TrendingUp, 
   TrendingDown, 
@@ -62,18 +62,21 @@ import { useLanguage } from "../contexts/LanguageContext";
 export default function Dashboard({ 
   user, 
   role,
+  canViewAmounts,
   onNavigate
 }: { 
   user: User; 
   role: UserRole;
+  canViewAmounts?: boolean;
   onNavigate?: (view: string, extra?: any) => void;
 }) {
   const { language, t, formatCurrency, formatDate, formatNumber, translateValue } = useLanguage();
   const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
+  const canSeeAmounts = canViewAmounts ?? canViewAllAmounts(role, user?.email || undefined);
 
-  // Mode for Users: Super Admin sees total calculations. Accountants and other non-admin staff are strictly in inputOnly mode (cannot show total amounts)
+  // Mode for Users: Super Admin & Managers see total calculations. Accountants and other restricted staff are strictly in inputOnly mode (cannot show total amounts)
   const [viewMode, setViewMode] = useState<"calculation" | "inputOnly">(() => {
-    if (!isSuperAdmin) return "inputOnly";
+    if (!canSeeAmounts) return "inputOnly";
     if (typeof window !== "undefined") {
       try {
         const saved = localStorage.getItem("dashboard_view_mode");
@@ -82,6 +85,21 @@ export default function Dashboard({
     }
     return "calculation";
   });
+
+  useEffect(() => {
+    if (!canSeeAmounts) {
+      setViewMode("inputOnly");
+    } else if (typeof window !== "undefined") {
+      try {
+        const saved = localStorage.getItem("dashboard_view_mode");
+        setViewMode(saved === "inputOnly" ? "inputOnly" : "calculation");
+      } catch {
+        setViewMode("calculation");
+      }
+    } else {
+      setViewMode("calculation");
+    }
+  }, [canSeeAmounts]);
 
   const [rawTransactions, setRawTransactions] = useState<Transaction[]>([]);
   const [rawPurchases, setRawPurchases] = useState<any[]>([]);
@@ -1336,7 +1354,7 @@ export default function Dashboard({
       )}
 
       {/* Input-Only Mode Notice for Operational Staff & Accountants */}
-      {viewMode === "inputOnly" && !isSuperAdmin && (
+      {viewMode === "inputOnly" && !canSeeAmounts && (
         <div className="bg-slate-50 border border-slate-200 rounded-2xl p-6 text-center space-y-3">
           <div className="w-12 h-12 mx-auto rounded-full bg-slate-200 text-slate-800 flex items-center justify-center">
             <ShoppingCart className="w-6 h-6" />
@@ -1350,7 +1368,7 @@ export default function Dashboard({
         </div>
       )}
 
-      {isSuperAdmin && viewMode === "calculation" && (
+      {canSeeAmounts && viewMode === "calculation" && (
         <>
           {/* Daily Performance Section (Today) */}
           <div className="space-y-4">

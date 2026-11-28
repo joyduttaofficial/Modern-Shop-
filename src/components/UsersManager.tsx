@@ -39,6 +39,8 @@ import {
   resolveUserAllowedMenus,
   resolveUserAllowedReports,
   findMatchedCustomRole,
+  DEFAULT_MANAGER_MENUS,
+  DEFAULT_MANAGER_REPORTS,
   DEFAULT_ACCOUNTANT_MENUS,
   DEFAULT_ACCOUNTANT_REPORTS,
   DEFAULT_SALES_MENUS,
@@ -196,6 +198,9 @@ export default function UsersManager({
       return { menus: mMenus, reports: mReports };
     }
     const norm = (roleKey || "").toLowerCase().trim();
+    if (norm === "manager") {
+      return { menus: [...DEFAULT_MANAGER_MENUS], reports: [...DEFAULT_MANAGER_REPORTS] };
+    }
     if (norm === "accountant") {
       return { menus: [...DEFAULT_ACCOUNTANT_MENUS], reports: [...DEFAULT_ACCOUNTANT_REPORTS] };
     }
@@ -431,8 +436,8 @@ export default function UsersManager({
 
   const handleDeleteRole = async (roleId: string) => {
     if (!isSuperAdmin) return;
-    if (roleId === "admin" || roleId === "super_admin" || roleId === "accountant" || roleId === "sales") {
-      setErrorMsg("Built-in roles (admin, accountant, sales) cannot be deleted as they serve as system infrastructure keys.");
+    if (roleId === "admin" || roleId === "super_admin" || roleId === "manager" || roleId === "accountant" || roleId === "sales") {
+      setErrorMsg("Built-in roles (admin, manager, accountant, sales) cannot be deleted as they serve as system infrastructure keys.");
       setTimeout(() => setErrorMsg(""), 4000);
       return;
     }
@@ -534,6 +539,7 @@ export default function UsersManager({
   const getRoleDisplayName = (roleId: string) => {
     if (roleId === "super_admin") return "Super Administrator";
     if (roleId === "admin") return "Administrator";
+    if (roleId === "manager") return "Manager";
     if (roleId === "accountant") return "Senior Accountant";
     if (roleId === "sales") return "Sales Agent";
     const customRole = roles.find(r => r.id === roleId);
@@ -693,6 +699,7 @@ export default function UsersManager({
                       <optgroup label="Core Standard Roles">
                         <option value="super_admin">Super Administrator (Master Owner / Full Control)</option>
                         <option value="admin">Administrator (Full Access)</option>
+                        <option value="manager">Manager (View All Amounts & Operations)</option>
                         <option value="accountant">Accountant Ledger Agent</option>
                         <option value="sales">Sales Hub Staff</option>
                       </optgroup>
@@ -1570,6 +1577,7 @@ export default function UsersManager({
                                 <span className={cn(
                                   "px-2.5 py-1 text-[9px] font-black uppercase tracking-widest rounded-full border shadow-sm",
                                   isSuperAdminUser(profileItem.role, profileItem.email) ? "bg-slate-950 text-white border-transparent" :
+                                  profileItem.role === "manager" ? "bg-emerald-50 text-emerald-800 border-emerald-200" :
                                   profileItem.role === "accountant" ? "bg-blue-50 text-blue-800 border-blue-100" :
                                   profileItem.role === "sales" ? "bg-teal-50 text-teal-800 border-teal-100" :
                                   "bg-indigo-50 text-indigo-800 border-indigo-100"
@@ -1664,6 +1672,16 @@ export default function UsersManager({
                       </div>
                       <p className="text-[10px] text-slate-400 font-semibold leading-tight">
                         Ultimate clearance level. Absolute command of configurations, sales, ledgers, staff database, and security maps.
+                      </p>
+                    </div>
+
+                    <div className="p-3.5 bg-emerald-50/50 border border-emerald-200/80 rounded-xl">
+                      <div className="flex justify-between items-center mb-1">
+                        <span className="text-xs font-black uppercase text-emerald-900 tracking-wider">Manager</span>
+                        <span className="text-[9px] bg-emerald-100 text-emerald-800 font-bold px-1.5 py-0.5 rounded uppercase">Preset</span>
+                      </div>
+                      <p className="text-[10px] text-emerald-800/80 font-semibold leading-tight">
+                        Full operational &amp; financial visibility including salaries, advances, bank balances, and store totals without delete privileges.
                       </p>
                     </div>
 

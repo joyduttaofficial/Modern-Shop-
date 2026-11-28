@@ -1,5 +1,5 @@
 import { RolePermission, UserProfile } from "@/src/types";
-import { isSuperAdminUser } from "./activityLogger";
+import { isSuperAdminUser, canViewAllAmounts } from "./activityLogger";
 
 export interface SystemMenuItem {
   id: string;
@@ -128,6 +128,9 @@ export const ALL_REPORT_DEFINITIONS: ReportDefinition[] = [
 
 export const ALL_REPORT_IDS: string[] = ALL_REPORT_DEFINITIONS.map(r => r.id);
 
+export const DEFAULT_MANAGER_MENUS: string[] = NON_ADMIN_MENU_IDS;
+export const DEFAULT_MANAGER_REPORTS: string[] = ALL_REPORT_IDS;
+
 export const DEFAULT_ACCOUNTANT_MENUS: string[] = NON_ADMIN_MENU_IDS;
 export const DEFAULT_ACCOUNTANT_REPORTS: string[] = ALL_REPORT_IDS;
 
@@ -182,6 +185,9 @@ export function resolveUserAllowedMenus(
 
   // Built-in standard roles
   const normalizedRole = (profile.role || "").toLowerCase().trim();
+  if (normalizedRole === "manager") {
+    return [...DEFAULT_MANAGER_MENUS];
+  }
   if (normalizedRole === "accountant") {
     return [...DEFAULT_ACCOUNTANT_MENUS];
   }
@@ -228,6 +234,9 @@ export function resolveUserAllowedReports(
 
   // Built-in standard roles
   const normalizedRole = (profile.role || "").toLowerCase().trim();
+  if (normalizedRole === "manager" && allowedMenus.includes("reports")) {
+    return [...DEFAULT_MANAGER_REPORTS];
+  }
   if (normalizedRole === "accountant" && allowedMenus.includes("reports")) {
     return [...DEFAULT_ACCOUNTANT_REPORTS];
   }
@@ -236,6 +245,19 @@ export function resolveUserAllowedReports(
   }
 
   return [];
+}
+
+/**
+ * Resolves whether a user profile can view all financial amounts (salaries, advances, balances, store totals).
+ */
+export function canProfileViewAllAmounts(
+  profile: UserProfile | null,
+  customRoles: RolePermission[],
+  userEmail?: string
+): boolean {
+  if (!profile) return false;
+  const matchedRole = findMatchedCustomRole(profile.role, customRoles);
+  return canViewAllAmounts(profile.role, userEmail || profile.email, matchedRole?.name);
 }
 
 /**

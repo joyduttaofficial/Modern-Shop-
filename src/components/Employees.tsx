@@ -8,20 +8,23 @@ import { Users, Plus, Trash2, UserPlus, CreditCard, History, Wallet, UserCircle,
 import { format, startOfYear, endOfYear } from "date-fns";
 import { increment, setDoc } from "firebase/firestore";
 import { motion, AnimatePresence } from "motion/react";
-import { logUserActivity, isSuperAdminUser } from "@/src/lib/activityLogger";
+import { logUserActivity, isSuperAdminUser, canViewAllAmounts } from "@/src/lib/activityLogger";
 
 export default function Employees({ 
   user, 
   role,
+  canViewAmounts,
   mode = "list",
   onSuccess
 }: { 
   user: User; 
   role: UserRole; 
+  canViewAmounts?: boolean;
   mode?: "new" | "list";
   onSuccess?: () => void;
 }) {
   const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
+  const canSeeAmounts = canViewAmounts ?? canViewAllAmounts(role, user?.email || undefined);
 
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -1835,7 +1838,7 @@ export default function Employees({
                         </span>
                       )}
                     </div>
-                    <span className="font-black text-gray-900">{isSuperAdmin ? formatCurrency(emp.salary) : "***"}</span>
+                    <span className="font-black text-gray-900">{canSeeAmounts ? formatCurrency(emp.salary) : "***"}</span>
                   </div>
                   
                   {/* Advance Summary Grid: Other Advance & Advance Received */}
@@ -1845,7 +1848,7 @@ export default function Employees({
                         <Coins className="w-3 h-3 text-amber-600" /> অন্যান্য অগ্রিম
                       </span>
                       <span className="font-mono font-black text-sm sm:text-base text-amber-900 mt-1">
-                        {isSuperAdmin ? formatCurrency(stats.totalOtherAdvance) : "***"}
+                        {canSeeAmounts ? formatCurrency(stats.totalOtherAdvance) : "***"}
                       </span>
                     </div>
                     <div className="p-3 bg-teal-50/70 border border-teal-200/80 rounded-2xl flex flex-col justify-between">
@@ -1853,7 +1856,7 @@ export default function Employees({
                         <ArrowDownLeft className="w-3 h-3 text-teal-600" /> রিসিভকৃত অগ্রিম
                       </span>
                       <span className="font-mono font-black text-sm sm:text-base text-teal-900 mt-1">
-                        {isSuperAdmin ? formatCurrency(stats.advanceReceived) : "***"}
+                        {canSeeAmounts ? formatCurrency(stats.advanceReceived) : "***"}
                       </span>
                     </div>
                   </div>
@@ -1863,16 +1866,16 @@ export default function Employees({
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-slate-500 font-bold">মোট প্রদত্ত (বেতন ও অগ্রিম):</span>
                       <span className="font-mono font-black text-slate-800">
-                        {isSuperAdmin ? formatCurrency(stats.totalPaid) : "***"}
+                        {canSeeAmounts ? formatCurrency(stats.totalPaid) : "***"}
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-200/50">
                       <span className="text-rose-700 font-black">বকেয়া মোট অগ্রিম:</span>
                       <span className="font-mono font-black text-rose-700">
-                        {isSuperAdmin ? formatCurrency(stats.netAdvanceBalance) : "***"}
+                        {canSeeAmounts ? formatCurrency(stats.netAdvanceBalance) : "***"}
                       </span>
                     </div>
-                    {emp.salary > 0 && isSuperAdmin && (
+                    {emp.salary > 0 && canSeeAmounts && (
                       <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200/50">
                         <span className="text-slate-500 font-semibold">অবশিষ্ট বেতন:</span>
                         <span className="font-mono font-bold text-slate-700">
@@ -2074,14 +2077,14 @@ export default function Employees({
                     <p className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-2 flex items-center gap-2">
                       <Wallet className="w-4 h-4 text-blue-500" /> Basic Salary
                     </p>
-                    <p className="text-2xl font-black text-gray-900">{isSuperAdmin ? formatCurrency(viewingProfile.salary) : "***"}</p>
+                    <p className="text-2xl font-black text-gray-900">{canSeeAmounts ? formatCurrency(viewingProfile.salary) : "***"}</p>
                     <p className="text-[10px] text-gray-400 font-bold mt-1">Monthly Contract</p>
                   </div>
                   <div className="bg-white p-6 rounded-3xl border border-gray-100 shadow-sm">
                     <p className="text-xs font-bold text-emerald-800 uppercase tracking-widest mb-2 flex items-center gap-2">
                       <CreditCard className="w-4 h-4 text-emerald-600" /> Total Paid / Advance
                     </p>
-                    <p className="text-2xl font-black text-emerald-600">{isSuperAdmin ? formatCurrency(getEmployeeStats(viewingProfile.id!).totalPaid + getEmployeeStats(viewingProfile.id!).totalAdvance) : "***"}</p>
+                    <p className="text-2xl font-black text-emerald-600">{canSeeAmounts ? formatCurrency(getEmployeeStats(viewingProfile.id!).totalPaid + getEmployeeStats(viewingProfile.id!).totalAdvance) : "***"}</p>
                     <p className="text-[10px] text-slate-400 font-bold mt-1">Paid salary is an advance amount</p>
                   </div>
                   <div className="bg-white p-6 rounded-3xl border border-gray-100 shadow-sm">
@@ -2089,7 +2092,7 @@ export default function Employees({
                       <History className="w-4 h-4 text-amber-500" /> Remaining Balance
                     </p>
                     <p className="text-2xl font-black text-amber-600">
-                      {isSuperAdmin ? formatCurrency(Math.max(0, viewingProfile.salary - (getEmployeeStats(viewingProfile.id!).totalPaid + getEmployeeStats(viewingProfile.id!).totalAdvance))) : "***"}
+                      {canSeeAmounts ? formatCurrency(Math.max(0, viewingProfile.salary - (getEmployeeStats(viewingProfile.id!).totalPaid + getEmployeeStats(viewingProfile.id!).totalAdvance))) : "***"}
                     </p>
                     <p className="text-[10px] text-slate-400 font-bold mt-1">Current Due Balance</p>
                   </div>
@@ -2144,7 +2147,7 @@ export default function Employees({
                               <p className="text-xs font-bold text-gray-900">{tx.category} - {tx.subCategory}</p>
                               <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">{format(new Date(tx.date), "MMM dd, yyyy")}</p>
                             </div>
-                            <p className="font-black text-gray-900">-{role === "admin" ? formatCurrency(tx.amount) : "***"}</p>
+                            <p className="font-black text-gray-900">-{canSeeAmounts ? formatCurrency(tx.amount) : "***"}</p>
                           </div>
                         ))}
                       {!transactions.filter(tx => tx.employeeId === viewingProfile.id).length && (
@@ -2441,14 +2444,14 @@ export default function Employees({
                       <p className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-2 flex items-center gap-2">
                         <Wallet className="w-4 h-4 text-blue-500" /> Basic Salary Contract
                       </p>
-                      <p className="text-2xl font-black text-gray-900">{isSuperAdmin ? formatCurrency(viewingProfile.salary) : "***"}</p>
+                      <p className="text-2xl font-black text-gray-900">{canSeeAmounts ? formatCurrency(viewingProfile.salary) : "***"}</p>
                       <p className="text-[10px] text-gray-400 font-bold mt-1">Official Base Rate</p>
                     </div>
                     <div className="bg-white p-6 rounded-3xl border border-gray-100 shadow-sm">
                       <p className="text-xs font-bold text-emerald-800 uppercase tracking-widest mb-2 flex items-center gap-2">
                         <CreditCard className="w-4 h-4 text-emerald-600" /> Total Paid / Advance to Date
                       </p>
-                      <p className="text-2xl font-black text-emerald-600">{isSuperAdmin ? formatCurrency(getEmployeeStats(viewingProfile.id!).totalPaid + getEmployeeStats(viewingProfile.id!).totalAdvance) : "***"}</p>
+                      <p className="text-2xl font-black text-emerald-600">{canSeeAmounts ? formatCurrency(getEmployeeStats(viewingProfile.id!).totalPaid + getEmployeeStats(viewingProfile.id!).totalAdvance) : "***"}</p>
                       <p className="text-[10px] text-slate-400 font-bold mt-1">Paid salary is an advance amount</p>
                     </div>
                     <div className="bg-white p-6 rounded-3xl border border-gray-150 shadow-sm">
@@ -2456,7 +2459,7 @@ export default function Employees({
                         <History className="w-4 h-4 text-amber-500" /> Current Outstanding Due
                       </p>
                       <p className="text-2xl font-black text-amber-600">
-                        {isSuperAdmin ? formatCurrency(Math.max(0, viewingProfile.salary - (getEmployeeStats(viewingProfile.id!).totalPaid + getEmployeeStats(viewingProfile.id!).totalAdvance))) : "***"}
+                        {canSeeAmounts ? formatCurrency(Math.max(0, viewingProfile.salary - (getEmployeeStats(viewingProfile.id!).totalPaid + getEmployeeStats(viewingProfile.id!).totalAdvance))) : "***"}
                       </p>
                       <p className="text-[10px] text-slate-400 font-bold mt-1">Remaining Monthly Due</p>
                     </div>
@@ -2492,7 +2495,7 @@ export default function Employees({
                               {tx.notes && <p className="text-[11px] text-gray-500 italic font-medium">Memo: "{tx.notes}"</p>}
                             </div>
                             <div className="text-right">
-                              <p className="font-black text-base text-gray-900">-{role === "admin" ? formatCurrency(tx.amount) : "***"}</p>
+                              <p className="font-black text-base text-gray-900">-{canSeeAmounts ? formatCurrency(tx.amount) : "***"}</p>
                               <span className="text-[9px] font-black text-gray-400 uppercase tracking-widest">{tx.paymentMethod || "Cash"} • Verified</span>
                             </div>
                           </div>
@@ -2691,25 +2694,25 @@ export default function Employees({
                   <div>
                     <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">মূল বেতন</span>
                     <span className="font-mono font-black text-xs sm:text-sm text-slate-900">
-                      {isSuperAdmin && targetEmp ? formatCurrency(targetEmp.salary || 0) : "***"}
+                      {canSeeAmounts && targetEmp ? formatCurrency(targetEmp.salary || 0) : "***"}
                     </span>
                   </div>
                   <div>
                     <span className="text-[9px] font-bold text-amber-700 uppercase tracking-wider block">অন্যান্য অগ্রিম</span>
                     <span className="font-mono font-black text-xs sm:text-sm text-amber-800">
-                      {isSuperAdmin ? formatCurrency(targetStats.totalOtherAdvance) : "***"}
+                      {canSeeAmounts ? formatCurrency(targetStats.totalOtherAdvance) : "***"}
                     </span>
                   </div>
                   <div>
                     <span className="text-[9px] font-bold text-teal-700 uppercase tracking-wider block">রিসিভকৃত</span>
                     <span className="font-mono font-black text-xs sm:text-sm text-teal-800">
-                      {isSuperAdmin ? formatCurrency(targetStats.advanceReceived) : "***"}
+                      {canSeeAmounts ? formatCurrency(targetStats.advanceReceived) : "***"}
                     </span>
                   </div>
                   <div>
                     <span className="text-[9px] font-bold text-rose-700 uppercase tracking-wider block">বকেয়া অগ্রিম</span>
                     <span className="font-mono font-black text-xs sm:text-sm text-rose-700">
-                      {isSuperAdmin ? formatCurrency(targetStats.netAdvanceBalance) : "***"}
+                      {canSeeAmounts ? formatCurrency(targetStats.netAdvanceBalance) : "***"}
                     </span>
                   </div>
                 </div>

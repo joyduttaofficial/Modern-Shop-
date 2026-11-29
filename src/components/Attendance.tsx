@@ -46,8 +46,7 @@ import {
 } from "lucide-react";
 import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, startOfToday, addDays, subDays, parseISO, startOfDay, endOfDay } from "date-fns";
 import { motion, AnimatePresence } from "motion/react";
-import { jsPDF } from "jspdf";
-import autoTable from "jspdf-autotable";
+import { exportStructuredPdf, PdfTableColumn, PdfCellInput, PdfTableSection } from "@/src/lib/pdfExport";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
 
 const STATUS_CONFIG: Record<AttendanceStatus, { label: string; icon: any; color: string; bg: string; dot: string }> = {
@@ -328,42 +327,15 @@ export default function AttendancePage({
     }
   };
 
-  const handleDownloadBreakfastBoardPdf = () => {
-    const doc = new jsPDF({
-      orientation: "portrait",
-      unit: "mm",
-      format: "a4"
-    });
-
+  const handleDownloadBreakfastBoardPdf = async () => {
     const formattedDate = format(selectedDate, "dd MMMM yyyy, EEEE");
-    
-    // Header background
-    doc.setFillColor(248, 250, 252);
-    doc.rect(0, 0, 210, 42, "F");
 
-    doc.setFontSize(16);
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor(15, 23, 42);
-    doc.text(companyInfo.name || "Modern Pro", 14, 15);
-
-    doc.setFontSize(11);
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor(217, 119, 6);
-    doc.text("Daily Staff Breakfast Allowance & Late Arrival Monitoring Sheet", 14, 22);
-
-    doc.setFontSize(8.5);
-    doc.setFont("helvetica", "normal");
-    doc.setTextColor(71, 85, 105);
-    doc.text(`Date: ${formattedDate} | Generated: ${format(new Date(), "hh:mm a")}`, 14, 28);
-    doc.text(`Rules: Late Cut-off: ${lateThreshold} AM | Breakfast Allowance: Tk. ${breakfastAllowanceAmount} | Grace: ${gracePeriodMinutes} mins`, 14, 34);
-
-    // Summary calculation
     const totalStaff = breakfastBoardEmployees.length;
     let eligibleCount = 0;
     let lateCount = 0;
     let absentCount = 0;
 
-    breakfastBoardEmployees.forEach(emp => {
+    breakfastBoardEmployees.forEach((emp) => {
       const rec = getAttendanceForDay(emp.id!, selectedDate);
       const bStatus = getBreakfastStatus(emp, rec);
       if (bStatus.category === "eligible") eligibleCount++;
@@ -374,102 +346,79 @@ export default function AttendancePage({
     const totalBreakfastPayable = eligibleCount * breakfastAllowanceAmount;
     const totalBreakfastDeducted = lateCount * breakfastAllowanceAmount;
 
-    // Draw KPI Summary Bar
-    doc.setDrawColor(226, 232, 240);
-    doc.setFillColor(255, 255, 255);
-    doc.roundedRect(14, 45, 182, 16, 2, 2, "FD");
+    await exportStructuredPdf({
+      fileName: `Daily_Breakfast_and_Late_Report_${format(selectedDate, "yyyy-MM-dd")}.pdf`,
+      title: "DAILY STAFF BREAKFAST & LATE ARRIVAL SHEET",
+      subtitle: `Rules: Late Cut-off ${lateThreshold} AM • Allowance ৳${breakfastAllowanceAmount} • Grace ${gracePeriodMinutes} mins`,
+      docType: "ATTENDANCE & ALLOWANCE",
+      accentColor: "#d97706",
+      company: {
+        companyName: companyInfo.name,
+        companyAddress: companyInfo.address,
+        companyPhone: companyInfo.phone,
+      },
+      metaRight: [
+        { label: "Date", value: formattedDate },
+        { label: "Generated", value: format(new Date(), "hh:mm a") },
+      ],
+      kpis: [
+        { label: "Total Staff", value: `${totalStaff}`, tone: "slate" },
+        { label: "Eligible (Snack)", value: `${eligibleCount} (৳${totalBreakfastPayable})`, tone: "emerald" },
+        { label: "Late (Deducted)", value: `${lateCount} (৳${totalBreakfastDeducted})`, tone: "rose" },
+        { label: "Absent / Leave", value: `${absentCount}`, tone: "amber" },
+      ],
+      tables: [
+        {
+          title: "Staff Breakfast & Arrival Compliance Roster",
+          columns: [
+            { header: "#", width: "30px", align: "center" },
+            { header: "Staff Name & Role" },
+            { header: "Dept" },
+            { header: "In-Time", align: "center", mono: true },
+            { header: "Late Duration", align: "center" },
+            { header: "Breakfast Status" },
+            { header: "Allowance (৳)", align: "right", mono: true },
+            { header: "Sign", width: "55px", align: "center" },
+          ],
+          rows: breakfastBoardEmployees.map((emp, index) => {
+            const rec = getAttendanceForDay(emp.id!, selectedDate);
+            const bStatus = getBreakfastStatus(emp, rec);
+            const inTime = rec?.checkIn ? formatTime12(rec.checkIn) : "Absent";
+            const lateStr = bStatus.lateInfo.isLate ? `${bStatus.lateInfo.formattedDuration}` : "On-Time";
+            const statusLabel =
+              bStatus.category === "eligible"
+                ? `Granted (৳${breakfastAllowanceAmount})`
+                : bStatus.category === "late_deducted"
+                  ? "Late - DEDUCTED"
+                  : "Absent - No Snack";
+            const amountStr = bStatus.eligible ? `৳${breakfastAllowanceAmount}` : "৳0";
 
-    doc.setFontSize(8.5);
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor(15, 23, 42);
-    doc.text(`Total Staff: ${totalStaff}`, 18, 54);
-    doc.setTextColor(5, 150, 105);
-    doc.text(`Eligible (Snack): ${eligibleCount} (Tk. ${totalBreakfastPayable})`, 58, 54);
-    doc.setTextColor(225, 29, 72);
-    doc.text(`Late (Deducted): ${lateCount} (Tk. ${totalBreakfastDeducted})`, 118, 54);
-    doc.setTextColor(100, 116, 139);
-    doc.text(`Absent/Leave: ${absentCount}`, 168, 54);
-
-    // Table rows
-    const head = [["#", "Staff Name & Role", "Dept", "In-Time", "Late Duration", "Breakfast Status", "Allowance (Tk)", "Sign"]];
-    const body = breakfastBoardEmployees.map((emp, index) => {
-      const rec = getAttendanceForDay(emp.id!, selectedDate);
-      const bStatus = getBreakfastStatus(emp, rec);
-      const inTime = rec?.checkIn ? formatTime12(rec.checkIn) : "Absent";
-      const lateStr = bStatus.lateInfo.isLate ? `${bStatus.lateInfo.formattedDuration}` : "On-Time";
-      const statusLabel = bStatus.category === "eligible" 
-        ? "Granted (Tk. " + breakfastAllowanceAmount + ")" 
-        : bStatus.category === "late_deducted" 
-          ? "Late - DEDUCTED" 
-          : "Absent - No Snack";
-      const amountStr = bStatus.eligible ? `Tk. ${breakfastAllowanceAmount}` : "Tk. 0";
-
-      return [
-        String(index + 1),
-        `${emp.name}\n${emp.role || ""}`,
-        emp.department || "-",
-        inTime,
-        lateStr,
-        statusLabel,
-        amountStr,
-        ""
-      ];
+            return [
+              `${index + 1}`,
+              { text: emp.name, subtext: emp.role || "", bold: true },
+              emp.department || "-",
+              inTime,
+              lateStr,
+              {
+                text: statusLabel,
+                bold: true,
+                color:
+                  bStatus.category === "eligible"
+                    ? "#047857"
+                    : bStatus.category === "late_deducted"
+                      ? "#be123c"
+                      : "#64748b",
+              },
+              { text: amountStr, bold: true },
+              "",
+            ];
+          }),
+        },
+      ],
+      showSignatures: true,
+      signatureLeft: "Prepared by Office Supervisor",
+      signatureRight: "Approved by Management / Accounts",
     });
-
-    autoTable(doc, {
-      startY: 65,
-      head: head,
-      body: body,
-      theme: "grid",
-      headStyles: {
-        fillColor: [30, 41, 59],
-        textColor: [255, 255, 255],
-        fontSize: 8,
-        fontStyle: "bold",
-        halign: "left"
-      },
-      bodyStyles: {
-        fontSize: 7.5,
-        textColor: [30, 41, 59],
-        cellPadding: 2.5
-      },
-      columnStyles: {
-        0: { cellWidth: 8, halign: "center" },
-        1: { cellWidth: 42 },
-        2: { cellWidth: 24 },
-        3: { cellWidth: 22, halign: "center" },
-        4: { cellWidth: 26, halign: "center" },
-        5: { cellWidth: 32 },
-        6: { cellWidth: 18, halign: "right" },
-        7: { cellWidth: 10 }
-      },
-      didParseCell: (data) => {
-        if (data.section === "body" && data.column.index === 5) {
-          const val = String(data.cell.raw);
-          if (val.includes("Granted")) {
-            data.cell.styles.textColor = [5, 150, 105];
-            data.cell.styles.fontStyle = "bold";
-          } else if (val.includes("DEDUCTED")) {
-            data.cell.styles.textColor = [225, 29, 72];
-            data.cell.styles.fontStyle = "bold";
-          }
-        }
-      }
-    });
-
-    const finalY = (doc as any).lastAutoTable.finalY + 16;
-    if (finalY < 270) {
-      doc.setFontSize(8);
-      doc.setFont("helvetica", "normal");
-      doc.setTextColor(100, 116, 139);
-      doc.text("Prepared by Office Supervisor", 20, finalY);
-      doc.line(20, finalY - 4, 70, finalY - 4);
-
-      doc.text("Approved by Management / Accounts", 140, finalY);
-      doc.line(140, finalY - 4, 195, finalY - 4);
-    }
-
-    doc.save(`Daily_Breakfast_and_Late_Report_${format(selectedDate, "yyyy-MM-dd")}.pdf`);
   };
 
   const getLunchDurationMinutes = (lunchOut?: string, lunchIn?: string): number => {
@@ -907,28 +856,7 @@ export default function AttendancePage({
     document.body.removeChild(link);
   };
 
-  const handleDownloadPDF = () => {
-    const doc = new jsPDF("landscape", "mm", "a4");
-    
-    // Title Banner
-    doc.setFillColor(30, 41, 59); // Slate-800
-    doc.rect(14, 15, 269, 18, "F");
-    
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(14);
-    doc.setTextColor(255, 255, 255);
-    doc.text("GLOBAL OPERATIONS ATTENDANCE MODULE - DISCHARGE LEDGER", 20, 26);
-    
-    doc.setFontSize(9);
-    doc.setFont("helvetica", "normal");
-    doc.setTextColor(148, 163, 184);
-    doc.text(`Generated: ${format(new Date(), "yyyy-MM-dd HH:mm")} | Caller: ${user?.email || "Manager"}`, 263, 26, { align: "right" });
-
-    // Section header
-    doc.setFontSize(11);
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor(51, 65, 85);
-    
+  const handleDownloadPDF = async () => {
     let tabLabel = "";
     let subInfo = "";
 
@@ -936,58 +864,66 @@ export default function AttendancePage({
       tabLabel = "PRESENCE HEATMAP MATRIX LEDGER";
       subInfo = `Month Period: ${format(listMonthDate, "MMMM yyyy")} | Active Personnel Checklist (${employees.length} staff)`;
     } else if (listTab === "logs") {
-      tabLabel = "ALL CHECK-IN & CHECK-OUT HISTORY LEDGER (FILTERED)";
-      subInfo = `Active logs dataset. Verified events logged: ${validAttendance.length}`;
+      tabLabel = "ALL CHECK-IN & CHECK-OUT HISTORY LEDGER";
+      subInfo = `Verified events logged: ${validAttendance.length}`;
     } else if (listTab === "lunch") {
       tabLabel = "LUNCH OVERTIME COMPLIANCE EXCEPTION REPORT";
-      subInfo = `Official Limit: ${lunchDurationLimit} minutes. Filtered list identifying long break violations.`;
+      subInfo = `Official Limit: ${lunchDurationLimit} minutes.`;
     } else if (listTab === "days") {
       const focusDateStr = selectedDate.toISOString().split("T")[0];
-      const todayLogs = attendance.filter(a => a.date && a.date.startsWith(focusDateStr));
+      const todayLogs = attendance.filter((a) => a.date && a.date.startsWith(focusDateStr));
       tabLabel = `DAILY OPERATIONS AUDIT STATEMENT - ${format(selectedDate, "EEEE, d MMMM yyyy")}`;
       subInfo = `Marked: ${todayLogs.length} / ${employees.length} employees active today.`;
     } else if (listTab === "timeliness") {
       tabLabel = "MONTHLY TIMELINESS & BREACH AUDIT REPORT";
-      subInfo = `Evaluation Period: ${format(new Date(selectedMonth + "-01"), "MMMM yyyy")} | Compliance ratings index.`;
+      subInfo = `Evaluation Period: ${format(new Date(selectedMonth + "-01"), "MMMM yyyy")}`;
     }
 
-    doc.text(tabLabel, 14, 42);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(9);
-    doc.text(subInfo, 14, 47);
-
-    // Prepare headers and body rows dynamically based on selected ledger tab
-    let headCells: string[][] = [];
-    let bodyRows: any[][] = [];
+    let columns: PdfTableColumn[] = [];
+    let bodyRows: PdfCellInput[][] = [];
 
     if (listTab === "matrix") {
-      headCells = [["Employee Name", "Role", ...daysInMonth.map(d => format(d, "dd")), "Pr/Ab"]];
-      bodyRows = filteredEmployees.map(emp => {
-        const empRecords = validAttendance.filter(a => a.employeeId === emp.id);
-        const presentCnt = empRecords.filter(r => r.status === "present" || r.status === "late" || r.status === "half-day").length;
-        const absentCnt = empRecords.filter(r => r.status === "absent").length;
+      columns = [
+        { header: "Employee Name" },
+        { header: "Role" },
+        ...daysInMonth.map((d) => ({ header: format(d, "dd"), align: "center" as const })),
+        { header: "Pr/Ab", align: "center", mono: true },
+      ];
+      bodyRows = filteredEmployees.map((emp) => {
+        const empRecords = validAttendance.filter((a) => a.employeeId === emp.id);
+        const presentCnt = empRecords.filter((r) => r.status === "present" || r.status === "late" || r.status === "half-day").length;
+        const absentCnt = empRecords.filter((r) => r.status === "absent").length;
         return [
-          emp.name,
+          { text: emp.name, bold: true },
           emp.role,
-          ...daysInMonth.map(day => {
-            const r = empRecords.find(rec => isSameDay(new Date(rec.date), day));
+          ...daysInMonth.map((day) => {
+            const r = empRecords.find((rec) => isSameDay(new Date(rec.date), day));
             if (!r) return "-";
-            if (r.status === "present") return "P";
-            if (r.status === "late") return "L";
-            if (r.status === "half-day") return "HD";
-            if (r.status === "absent") return "A";
-            if (r.status === "leave") return "LV";
-            if (r.status === "holiday") return "H";
+            if (r.status === "present") return { text: "P", color: "#047857", bold: true, align: "center" as const };
+            if (r.status === "late") return { text: "L", color: "#d97706", bold: true, align: "center" as const };
+            if (r.status === "half-day") return { text: "HD", color: "#ca8a04", bold: true, align: "center" as const };
+            if (r.status === "absent") return { text: "A", color: "#be123c", bold: true, align: "center" as const };
+            if (r.status === "leave") return { text: "LV", color: "#4f46e5", bold: true, align: "center" as const };
+            if (r.status === "holiday") return { text: "H", color: "#7c3aed", bold: true, align: "center" as const };
             return "-";
           }),
-          `${presentCnt}/${absentCnt}`
+          { text: `${presentCnt}/${absentCnt}`, bold: true, align: "center" },
         ];
       });
     } else if (listTab === "logs") {
-      headCells = [["Log Date", "Employee Profile", "Recorded Status", "Clock In", "Lunch Out", "Lunch In", "Clock Out", "Remarks / Logs"]];
+      columns = [
+        { header: "Log Date", mono: true },
+        { header: "Employee Profile" },
+        { header: "Recorded Status", align: "center" },
+        { header: "Clock In", align: "center", mono: true },
+        { header: "Lunch Out", align: "center", mono: true },
+        { header: "Lunch In", align: "center", mono: true },
+        { header: "Clock Out", align: "center", mono: true },
+        { header: "Remarks / Logs" },
+      ];
       const searchFilteredLogs = validAttendance
-        .filter(rec => {
-          const emp = employees.find(e => e.id === rec.employeeId);
+        .filter((rec) => {
+          const emp = employees.find((e) => e.id === rec.employeeId);
           if (!emp) return false;
           return (
             emp.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -997,48 +933,60 @@ export default function AttendancePage({
         })
         .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
-      bodyRows = searchFilteredLogs.map(rec => {
-        const emp = employees.find(e => e.id === rec.employeeId);
+      bodyRows = searchFilteredLogs.map((rec) => {
+        const emp = employees.find((e) => e.id === rec.employeeId);
         return [
           rec.date ? format(new Date(rec.date), "yyyy-MM-dd") : "-",
-          emp ? `${emp.name} (${emp.role})` : "Unindexed Employee",
-          rec.status.toUpperCase(),
+          { text: emp ? emp.name : "Unindexed Employee", subtext: emp?.role, bold: true },
+          { text: rec.status.toUpperCase(), bold: true, align: "center" },
           rec.checkIn || "-",
           rec.lunchOut || "-",
           rec.lunchIn || "-",
           rec.checkOut || "-",
-          rec.notes || "-"
+          rec.notes || "-",
         ];
       });
     } else if (listTab === "lunch") {
-      headCells = [["Employee Profile", "Role / Department", "Total Present Days", "Lunch Breach Occurrences", "Average Break Taken", "Breach Ratio"]];
-      bodyRows = filteredEmployees.map(emp => {
-        const empRecords = validAttendance.filter(a => a.employeeId === emp.id);
-        const presentCnt = empRecords.filter(r => r.status === "present" || r.status === "late" || r.status === "half-day").length;
-        const breaches = empRecords.filter(r => {
-          const mins = getLunchDurationMinutes(r.lunchOut, r.lunchIn);
-          return mins > lunchDurationLimit;
-        });
-        const completedLunches = empRecords.filter(r => r.lunchOut && r.lunchIn);
+      columns = [
+        { header: "Employee Profile" },
+        { header: "Role / Department" },
+        { header: "Present Days", align: "center" },
+        { header: "Lunch Breaches", align: "center" },
+        { header: "Avg Break Taken", align: "center" },
+        { header: "Breach Ratio", align: "center" },
+      ];
+      bodyRows = filteredEmployees.map((emp) => {
+        const empRecords = validAttendance.filter((a) => a.employeeId === emp.id);
+        const presentCnt = empRecords.filter((r) => r.status === "present" || r.status === "late" || r.status === "half-day").length;
+        const breaches = empRecords.filter((r) => getLunchDurationMinutes(r.lunchOut, r.lunchIn) > lunchDurationLimit);
+        const completedLunches = empRecords.filter((r) => r.lunchOut && r.lunchIn);
         const totalMins = completedLunches.reduce((sum, r) => sum + getLunchDurationMinutes(r.lunchOut, r.lunchIn), 0);
         const avgLunch = completedLunches.length > 0 ? Math.round(totalMins / completedLunches.length) : 0;
         const rate = presentCnt > 0 ? Math.round((breaches.length / presentCnt) * 100) : 0;
         return [
-          emp.name,
+          { text: emp.name, bold: true },
           emp.role,
           `${presentCnt} Days`,
           `${breaches.length} breaches`,
           `${avgLunch} mins`,
-          `${rate}%`
+          `${rate}%`,
         ];
       });
     } else if (listTab === "days") {
-      headCells = [["Employee Profile", "Role / Dept", "Recorded Status", "Clock In Details", "Lunch Break & Duration", "Clock Out", "Daily Logs / Notes"]];
+      columns = [
+        { header: "Employee Profile" },
+        { header: "Role / Dept" },
+        { header: "Recorded Status", align: "center" },
+        { header: "Clock In Details", align: "center" },
+        { header: "Lunch Break & Duration" },
+        { header: "Clock Out", align: "center" },
+        { header: "Daily Logs / Notes" },
+      ];
       const focusDateStr = selectedDate.toISOString().split("T")[0];
-      const dayAttendance = attendance.filter(a => a.date && a.date.startsWith(focusDateStr));
+      const dayAttendance = attendance.filter((a) => a.date && a.date.startsWith(focusDateStr));
 
-      bodyRows = filteredEmployees.map(emp => {
-        const rec = dayAttendance.find(a => a.employeeId === emp.id);
+      bodyRows = filteredEmployees.map((emp) => {
+        const rec = dayAttendance.find((a) => a.employeeId === emp.id);
         let lunchText = "No lunch break logged";
         if (rec && rec.lunchOut) {
           const duration = getLunchDurationMinutes(rec.lunchOut, rec.lunchIn);
@@ -1046,7 +994,7 @@ export default function AttendancePage({
           if (rec.lunchIn) {
             lunchText += ` (${duration}m)`;
             if (duration > lunchDurationLimit) {
-              lunchText += ` *VIOLATION (+${duration - lunchDurationLimit}m)*`;
+              lunchText += ` VIOLATION (+${duration - lunchDurationLimit}m)`;
             }
           }
         }
@@ -1054,8 +1002,7 @@ export default function AttendancePage({
         let checkInText = "-";
         if (rec && (rec.status === "present" || rec.status === "late" || rec.status === "half-day")) {
           checkInText = rec.checkIn || "09:00 AM";
-          if (rec.status === "late") checkInText += " (LATE)";
-          else checkInText += " (TIMELY)";
+          checkInText += rec.status === "late" ? " (LATE)" : " (TIMELY)";
         }
 
         let checkOutText = "-";
@@ -1065,79 +1012,85 @@ export default function AttendancePage({
         }
 
         return [
-          emp.name,
+          { text: emp.name, bold: true },
           emp.role,
-          rec ? STATUS_CONFIG[rec.status]?.label : "Unmarked",
+          { text: rec ? STATUS_CONFIG[rec.status]?.label : "Unmarked", bold: true, align: "center" },
           checkInText,
           lunchText,
           checkOutText,
-          rec?.notes || "-"
+          rec?.notes || "-",
         ];
       });
     } else if (listTab === "timeliness") {
-      headCells = [["Employee Profile", "Role", "Days Present", "Late Arrivals", "Lunch Breaches", "Average Lunch Break Time", "Operational Rating"]];
-      bodyRows = filteredEmployees.map(emp => {
-        const empRecords = validAttendance.filter(a => a.employeeId === emp.id);
-        const presentCount = empRecords.filter(r => r.status === "present" || r.status === "late" || r.status === "half-day").length;
-        const latesOfEmp = empRecords.filter(r => r.status === "late").length;
-        const breachesCount = empRecords.filter(r => getLunchDurationMinutes(r.lunchOut, r.lunchIn) > lunchDurationLimit).length;
-        const completedLunches = empRecords.filter(r => r.lunchOut && r.lunchIn);
+      columns = [
+        { header: "Employee Profile" },
+        { header: "Role" },
+        { header: "Days Present", align: "center" },
+        { header: "Late Arrivals", align: "center" },
+        { header: "Lunch Breaches", align: "center" },
+        { header: "Avg Lunch Time", align: "center" },
+        { header: "Operational Rating" },
+      ];
+      bodyRows = filteredEmployees.map((emp) => {
+        const empRecords = validAttendance.filter((a) => a.employeeId === emp.id);
+        const presentCount = empRecords.filter((r) => r.status === "present" || r.status === "late" || r.status === "half-day").length;
+        const latesOfEmp = empRecords.filter((r) => r.status === "late").length;
+        const breachesCount = empRecords.filter((r) => getLunchDurationMinutes(r.lunchOut, r.lunchIn) > lunchDurationLimit).length;
+        const completedLunches = empRecords.filter((r) => r.lunchOut && r.lunchIn);
         const totalLunchMins = completedLunches.reduce((sum, r) => sum + getLunchDurationMinutes(r.lunchOut, r.lunchIn), 0);
         const avgLunch = completedLunches.length > 0 ? Math.round(totalLunchMins / completedLunches.length) : 0;
 
-        let ratingLabel = "🌟 Perfect Standard";
+        let ratingLabel = "Perfect Standard";
         if (latesOfEmp > 0 || breachesCount > 0) {
           const totalViolations = latesOfEmp * 1.5 + breachesCount;
-          if (totalViolations <= 2) ratingLabel = "🟢 Highly Compliant";
-          else if (totalViolations <= 5) ratingLabel = "🟡 Minor Violations";
-          else if (totalViolations <= 9) ratingLabel = "🚨 Action Required";
-          else ratingLabel = "💀 Severe Operational Deficit";
+          if (totalViolations <= 2) ratingLabel = "Highly Compliant";
+          else if (totalViolations <= 5) ratingLabel = "Minor Violations";
+          else if (totalViolations <= 9) ratingLabel = "Action Required";
+          else ratingLabel = "Severe Operational Deficit";
         }
         return [
-          emp.name,
+          { text: emp.name, bold: true },
           emp.role,
           `${presentCount} Days`,
           `${latesOfEmp} times`,
           `${breachesCount} times`,
           `${avgLunch} mins`,
-          ratingLabel
+          { text: ratingLabel, bold: true },
         ];
       });
     }
 
-    autoTable(doc, {
-      startY: 53,
-      head: headCells,
-      body: bodyRows,
-      theme: "grid",
-      headStyles: {
-        fillColor: [30, 41, 59],
-        textColor: [255, 255, 255],
-        fontSize: 8,
-        fontStyle: "bold"
+    await exportStructuredPdf({
+      fileName: `Attendance_Report_${listTab}_${format(new Date(), "yyyyMMdd")}.pdf`,
+      title: tabLabel,
+      subtitle: subInfo,
+      docType: "ATTENDANCE LEDGER",
+      accentColor: "#0f172a",
+      orientation: "landscape",
+      company: {
+        companyName: companyInfo.name,
+        companyAddress: companyInfo.address,
+        companyPhone: companyInfo.phone,
       },
-      bodyStyles: {
-        fontSize: 7.5,
-        textColor: [51, 65, 85]
-      },
-      styles: {
-        font: "helvetica",
-        cellPadding: 2.8
-      }
+      metaRight: [
+        { label: "Generated", value: format(new Date(), "yyyy-MM-dd HH:mm") },
+        { label: "Caller", value: user?.email || "Manager" },
+      ],
+      tables: [
+        {
+          title: tabLabel,
+          subtitle: subInfo,
+          columns,
+          rows: bodyRows,
+        },
+      ],
     });
-
-    doc.save(`Attendance_Report_${listTab}_${format(new Date(), "yyyyMMdd")}.pdf`);
   };
 
-  const handleDownloadAllDaysPDF = () => {
-    // Generate a beautiful portrait multi-page PDF document, one page per day
-    const doc = new jsPDF("portrait", "mm", "a4");
-    let isFirstPage = true;
-
-    // Filter dates in month/range that actually have records to generate a clean, condensed ledger
-    const datesWithLogs = daysInMonth.filter(day => {
+  const handleDownloadAllDaysPDF = async () => {
+    const datesWithLogs = daysInMonth.filter((day) => {
       const dayStr = day.toISOString().split("T")[0];
-      return attendance.some(a => a.date && a.date.startsWith(dayStr));
+      return attendance.some((a) => a.date && a.date.startsWith(dayStr));
     });
 
     if (datesWithLogs.length === 0) {
@@ -1145,148 +1098,77 @@ export default function AttendancePage({
       return;
     }
 
-    datesWithLogs.forEach(day => {
-      if (!isFirstPage) {
-        doc.addPage();
-      }
-      isFirstPage = false;
-
-      // Outer border frame
-      doc.setDrawColor(226, 232, 240);
-      doc.setLineWidth(0.4);
-      doc.rect(10, 10, 190, 277);
-
-      // Page Banner Header
-      doc.setFillColor(30, 41, 59);
-      doc.rect(14, 14, 182, 18, "F");
-
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(11);
-      doc.setTextColor(255, 255, 255);
-      doc.text("DAILY COMPLIANCE & ATTENDANCE STATEMENT REPORT", 20, 25);
-
-      doc.setFontSize(8);
-      doc.setFont("helvetica", "normal");
-      doc.setTextColor(148, 163, 184);
-      doc.text("GLOBAL OPERATIONS LEDGER", 190, 25, { align: "right" });
-
-      // Daily Details
-      doc.setFontSize(12);
-      doc.setFont("helvetica", "bold");
-      doc.setTextColor(15, 23, 42);
-      doc.text(format(day, "EEEE, d MMMM yyyy").toUpperCase(), 14, 42);
-
-      // Calculations for summary boxes
+    const dailyTables: PdfTableSection[] = datesWithLogs.map((day) => {
       const focusDateStr = day.toISOString().split("T")[0];
-      const dayAttendance = attendance.filter(a => a.date && a.date.startsWith(focusDateStr));
+      const dayAttendance = attendance.filter((a) => a.date && a.date.startsWith(focusDateStr));
+      const dailyCountPresent = dayAttendance.filter((r) => r.status === "present" || r.status === "late" || r.status === "half-day").length;
+      const dailyCountLate = dayAttendance.filter((r) => r.status === "late").length;
+      const dailyLunchBreaches = dayAttendance.filter((r) => getLunchDurationMinutes(r.lunchOut, r.lunchIn) > lunchDurationLimit).length;
 
-      const totalActiveCount = employees.length;
-      const dailyCountPresent = dayAttendance.filter(r => r.status === "present" || r.status === "late" || r.status === "half-day").length;
-      const dailyCountLate = dayAttendance.filter(r => r.status === "late").length;
-      const dailyCountAbsent = dayAttendance.filter(r => r.status === "absent").length;
-      const dailyCountLeave = dayAttendance.filter(r => r.status === "leave").length;
-      const dailyCountHoliday = dayAttendance.filter(r => r.status === "holiday").length;
-      const dailyLunchBreaches = dayAttendance.filter(r => {
-        const mins = getLunchDurationMinutes(r.lunchOut, r.lunchIn);
-        return mins > lunchDurationLimit;
-      }).length;
-
-      // Print Summary Card Grid in A4 Portrait representation
-      doc.setFillColor(248, 250, 252);
-      doc.rect(14, 48, 182, 14, "F");
-
-      doc.setFontSize(8);
-      doc.setFont("helvetica", "bold");
-      doc.setTextColor(71, 85, 105);
-      doc.text(`Present: ${dailyCountPresent} / ${totalActiveCount}`, 20, 57);
-      doc.text(`Late Arrivals: ${dailyCountLate}`, 65, 57);
-      doc.text(`Lunch Violations: ${dailyLunchBreaches}`, 115, 57);
-      doc.text(`Off-Duty/Abs: ${dailyCountAbsent + dailyCountLeave + dailyCountHoliday}`, 155, 57);
-
-      // Horizontal separator line
-      doc.setDrawColor(203, 213, 225);
-      doc.line(14, 68, 196, 68);
-
-      // Generate the Daily table
-      const headCells = [["Employee Profile", "Recorded Status", "Clock In Detail", "Lunch Break / Breach", "Clock Out", "Daily Remarks"]];
-      const bodyRows = employees.map(emp => {
-        const rec = dayAttendance.find(a => a.employeeId === emp.id);
-        
-        let statusLabel = "Unmarked";
-        if (rec) {
-          statusLabel = STATUS_CONFIG[rec.status]?.label || rec.status.toUpperCase();
-        }
-
-        let checkInVal = "-";
-        if (rec && (rec.status === "present" || rec.status === "late" || rec.status === "half-day")) {
-          checkInVal = rec.checkIn || "09:00 AM";
-          if (rec.status === "late") checkInVal += " (L)";
-        }
-
-        let lunchVal = "-";
-        if (rec && rec.lunchOut) {
-          const duration = getLunchDurationMinutes(rec.lunchOut, rec.lunchIn);
-          lunchVal = `${rec.lunchOut} - ${rec.lunchIn || "Incomplete"}`;
-          if (rec.lunchIn) {
-            lunchVal += ` (${duration}m)`;
-            if (duration > lunchDurationLimit) {
-              lunchVal += ` *BREACH*`;
+      return {
+        title: format(day, "EEEE, d MMMM yyyy").toUpperCase(),
+        subtitle: `Present: ${dailyCountPresent}/${employees.length} • Late: ${dailyCountLate} • Lunch Violations: ${dailyLunchBreaches}`,
+        columns: [
+          { header: "Employee Profile" },
+          { header: "Recorded Status", align: "center" },
+          { header: "Clock In Detail", align: "center", mono: true },
+          { header: "Lunch Break / Breach" },
+          { header: "Clock Out", align: "center", mono: true },
+          { header: "Daily Remarks" },
+        ],
+        rows: employees.map((emp) => {
+          const rec = dayAttendance.find((a) => a.employeeId === emp.id);
+          const statusLabel = rec ? STATUS_CONFIG[rec.status]?.label || rec.status.toUpperCase() : "Unmarked";
+          let checkInVal = "-";
+          if (rec && (rec.status === "present" || rec.status === "late" || rec.status === "half-day")) {
+            checkInVal = rec.checkIn || "09:00 AM";
+            if (rec.status === "late") checkInVal += " (L)";
+          }
+          let lunchVal = "-";
+          if (rec && rec.lunchOut) {
+            const duration = getLunchDurationMinutes(rec.lunchOut, rec.lunchIn);
+            lunchVal = `${rec.lunchOut} - ${rec.lunchIn || "Incomplete"}`;
+            if (rec.lunchIn) {
+              lunchVal += ` (${duration}m)`;
+              if (duration > lunchDurationLimit) lunchVal += " *BREACH*";
             }
           }
-        }
-
-        let checkOutVal = "-";
-        if (rec) {
-          if (rec.checkOut) {
-            checkOutVal = rec.checkOut;
-          } else if (rec.status === "present" || rec.status === "late" || rec.status === "half-day") {
-            checkOutVal = "Active Shift";
+          let checkOutVal = "-";
+          if (rec) {
+            if (rec.checkOut) checkOutVal = rec.checkOut;
+            else if (rec.status === "present" || rec.status === "late" || rec.status === "half-day") checkOutVal = "Active Shift";
           }
-        }
 
-        return [
-          `${emp.name}\n(${emp.role})`,
-          statusLabel,
-          checkInVal,
-          lunchVal,
-          checkOutVal,
-          rec?.notes || "-"
-        ];
-      });
-
-      autoTable(doc, {
-        startY: 72,
-        head: headCells,
-        body: bodyRows,
-        theme: "striped",
-        headStyles: {
-          fillColor: [51, 65, 85],
-          textColor: [255, 255, 255],
-          fontSize: 8,
-          fontStyle: "bold"
-        },
-        bodyStyles: {
-          fontSize: 7.5,
-          textColor: [30, 41, 59]
-        },
-        styles: {
-          font: "helvetica",
-          cellPadding: 2.5
-        },
-        columnStyles: {
-          0: { cellWidth: 42 },
-          3: { cellWidth: 42 }
-        }
-      });
-
-      // Footer notice
-      doc.setFontSize(7);
-      doc.setTextColor(148, 163, 184);
-      doc.text(`Operational Report Page - Period ${format(day, "yyyy-MM")}`, 14, 282);
-      doc.text(`Global Operations Ledger System`, 196, 282, { align: "right" });
+          return [
+            { text: emp.name, subtext: emp.role, bold: true },
+            { text: statusLabel, bold: true, align: "center" },
+            checkInVal,
+            lunchVal,
+            checkOutVal,
+            rec?.notes || "-",
+          ];
+        }),
+      };
     });
 
-    doc.save(`Complete_Daily_Attendance_Ledger_${selectedMonth}.pdf`);
+    await exportStructuredPdf({
+      fileName: `Complete_Daily_Attendance_Ledger_${selectedMonth}.pdf`,
+      title: "DAILY COMPLIANCE & ATTENDANCE STATEMENT LEDGER",
+      subtitle: `Period: ${selectedMonth} • ${datesWithLogs.length} Active Operational Days`,
+      docType: "MONTHLY ATTENDANCE",
+      accentColor: "#1e293b",
+      company: {
+        companyName: companyInfo.name,
+        companyAddress: companyInfo.address,
+        companyPhone: companyInfo.phone,
+      },
+      metaRight: [
+        { label: "Period", value: selectedMonth },
+        { label: "Total Days", value: `${datesWithLogs.length}` },
+      ],
+      tables: dailyTables,
+      showSignatures: true,
+    });
   };
   const generateMonthsDropdown = () => {
     const list = [];
@@ -1520,7 +1402,7 @@ export default function AttendancePage({
                               {record?.checkIn && (
                                 <button
                                   onClick={async () => await handleTimeFieldChange(emp.id!, "checkIn", "")}
-                                  className="text-gray-350 hover:text-red-500 transition-colors p-0.5 cursor-pointer"
+                                  className="text-gray-400 hover:text-red-500 transition-colors p-0.5 cursor-pointer"
                                   title="Clear check-in time"
                                 >
                                   <X className="w-3 h-3" />
@@ -1542,7 +1424,7 @@ export default function AttendancePage({
                               {record?.lunchOut && (
                                 <button
                                   onClick={async () => await handleTimeFieldChange(emp.id!, "lunchOut", "")}
-                                  className="text-gray-350 hover:text-red-500 transition-colors p-0.5 cursor-pointer"
+                                  className="text-gray-400 hover:text-red-500 transition-colors p-0.5 cursor-pointer"
                                   title="Clear lunch out time"
                                 >
                                   <X className="w-3 h-3" />
@@ -1564,7 +1446,7 @@ export default function AttendancePage({
                               {record?.lunchIn && (
                                 <button
                                   onClick={async () => await handleTimeFieldChange(emp.id!, "lunchIn", "")}
-                                  className="text-gray-350 hover:text-red-500 transition-colors p-0.5 cursor-pointer"
+                                  className="text-gray-400 hover:text-red-500 transition-colors p-0.5 cursor-pointer"
                                   title="Clear lunch in time"
                                 >
                                   <X className="w-3 h-3" />
@@ -1586,7 +1468,7 @@ export default function AttendancePage({
                               {record?.checkOut && (
                                 <button
                                   onClick={async () => await handleTimeFieldChange(emp.id!, "checkOut", "")}
-                                  className="text-gray-350 hover:text-red-500 transition-colors p-0.5 cursor-pointer"
+                                  className="text-gray-400 hover:text-red-500 transition-colors p-0.5 cursor-pointer"
                                   title="Clear clock out time"
                                 >
                                   <X className="w-3 h-3" />
@@ -1599,7 +1481,7 @@ export default function AttendancePage({
                           <button
                             onClick={() => handleOpenTimeModal(emp)}
                             title="Open interactive check-in/lunch submit details"
-                            className="p-1 px-1.5 bg-blue-50 text-blue-600 hover:bg-blue-100 font-extrabold text-[10px] uppercase tracking-wider rounded-lg border border-blue-105 transition-all hover:scale-105 active:scale-95 cursor-pointer flex items-center gap-1 inline-flex shrink-0 ml-auto"
+                            className="p-1 px-1.5 bg-blue-50 text-blue-600 hover:bg-blue-100 font-extrabold text-[10px] uppercase tracking-wider rounded-lg border border-blue-100 transition-all hover:scale-105 active:scale-95 cursor-pointer flex items-center gap-1 inline-flex shrink-0 ml-auto"
                           >
                             <Clock className="w-3 h-3" />
                             Submit Options
@@ -1693,14 +1575,14 @@ export default function AttendancePage({
                 </div>
 
                 {/* Direct time selection input fields on mobile */}
-                <div className="bg-gray-50/50 p-3 rounded-xl border border-gray-150 grid grid-cols-4 gap-1.5 text-xs text-gray-500 font-semibold font-mono">
+                <div className="bg-gray-50/50 p-3 rounded-xl border border-gray-200 grid grid-cols-4 gap-1.5 text-xs text-gray-500 font-semibold font-mono">
                   <div>
                     <span className="text-[9px] font-black text-gray-400 block uppercase mb-1">In</span>
                     <input 
                       type="time" 
                       value={record?.checkIn || ""} 
                       onChange={async (e) => await handleTimeFieldChange(emp.id!, "checkIn", e.target.value)}
-                      className="bg-white border border-gray-200 rounded-lg text-xs font-bold p-1 w-full text-center focus:ring-1 focus:ring-blue-105 outline-none cursor-pointer"
+                      className="bg-white border border-gray-200 rounded-lg text-xs font-bold p-1 w-full text-center focus:ring-1 focus:ring-blue-100 outline-none cursor-pointer"
                     />
                   </div>
                   <div>
@@ -1709,7 +1591,7 @@ export default function AttendancePage({
                       type="time" 
                       value={record?.lunchOut || ""} 
                       onChange={async (e) => await handleTimeFieldChange(emp.id!, "lunchOut", e.target.value)}
-                      className="bg-white border border-gray-200 rounded-lg text-xs font-bold p-1 w-full text-center focus:ring-1 focus:ring-blue-105 outline-none cursor-pointer"
+                      className="bg-white border border-gray-200 rounded-lg text-xs font-bold p-1 w-full text-center focus:ring-1 focus:ring-blue-100 outline-none cursor-pointer"
                     />
                   </div>
                   <div>
@@ -1718,7 +1600,7 @@ export default function AttendancePage({
                       type="time" 
                       value={record?.lunchIn || ""} 
                       onChange={async (e) => await handleTimeFieldChange(emp.id!, "lunchIn", e.target.value)}
-                      className="bg-white border border-gray-200 rounded-lg text-xs font-bold p-1 w-full text-center focus:ring-1 focus:ring-blue-105 outline-none cursor-pointer"
+                      className="bg-white border border-gray-200 rounded-lg text-xs font-bold p-1 w-full text-center focus:ring-1 focus:ring-blue-100 outline-none cursor-pointer"
                     />
                   </div>
                   <div>
@@ -1726,8 +1608,8 @@ export default function AttendancePage({
                     <span className={cn(
                       "font-black text-xs block text-center pt-1.5",
                       record?.lunchOut && record?.lunchIn && getLunchDurationMinutes(record.lunchOut, record.lunchIn) > lunchDurationLimit
-                        ? "text-red-650 animate-pulse"
-                        : "text-emerald-650"
+                        ? "text-red-600 animate-pulse"
+                        : "text-emerald-600"
                     )}>
                       {record?.lunchOut && record?.lunchIn 
                         ? `${getLunchDurationMinutes(record.lunchOut, record.lunchIn)}m`
@@ -1808,7 +1690,7 @@ export default function AttendancePage({
               </div>
 
               {/* Employee Header */}
-              <div className="flex items-center gap-3 p-3.5 bg-slate-50 rounded-2xl border border-slate-150/50">
+              <div className="flex items-center gap-3 p-3.5 bg-slate-50 rounded-2xl border border-slate-200/50">
                 <div className="w-11 h-11 bg-slate-200 text-slate-700 rounded-xl flex items-center justify-center font-bold text-sm overflow-hidden shrink-0">
                   {selectedEmpForTime.documents?.find(d => d.type.startsWith('image/')) ? (
                     <img src={selectedEmpForTime.documents.find(d => d.type.startsWith('image/'))?.data} alt="" className="w-full h-full object-cover" />
@@ -1837,7 +1719,7 @@ export default function AttendancePage({
                             "py-2 px-1.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-all cursor-pointer text-center",
                             isSelected 
                               ? cn(cfg.bg, cfg.color, "border-current font-bold scale-[1.02] shadow-xs") 
-                              : "bg-white text-gray-400 border-gray-150 hover:border-gray-200"
+                              : "bg-white text-gray-400 border-gray-200 hover:border-gray-200"
                           )}
                         >
                           <cfg.icon className="w-4 h-4" />
@@ -1867,7 +1749,7 @@ export default function AttendancePage({
                       type="time" 
                       value={modalCheckIn}
                       onChange={(e) => setModalCheckIn(e.target.value)}
-                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs focus:ring-2 focus:ring-blue-105 outline-none cursor-pointer"
+                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs focus:ring-2 focus:ring-blue-100 outline-none cursor-pointer"
                     />
                   </div>
 
@@ -1888,7 +1770,7 @@ export default function AttendancePage({
                       type="time" 
                       value={modalLunchOut}
                       onChange={(e) => setModalLunchOut(e.target.value)}
-                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs focus:ring-2 focus:ring-blue-105 outline-none cursor-pointer"
+                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs focus:ring-2 focus:ring-blue-100 outline-none cursor-pointer"
                     />
                   </div>
 
@@ -1909,7 +1791,7 @@ export default function AttendancePage({
                       type="time" 
                       value={modalLunchIn}
                       onChange={(e) => setModalLunchIn(e.target.value)}
-                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs focus:ring-2 focus:ring-blue-105 outline-none cursor-pointer"
+                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs focus:ring-2 focus:ring-blue-100 outline-none cursor-pointer"
                     />
                   </div>
 
@@ -1930,14 +1812,14 @@ export default function AttendancePage({
                       type="time" 
                       value={modalCheckOut}
                       onChange={(e) => setModalCheckOut(e.target.value)}
-                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs focus:ring-2 focus:ring-blue-105 outline-none cursor-pointer"
+                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs focus:ring-2 focus:ring-blue-100 outline-none cursor-pointer"
                     />
                   </div>
                 </div>
 
                 {/* Clear All Times helper */}
                 <div className="flex justify-between items-center bg-slate-50/50 p-2 rounded-xl border border-dashed border-slate-200">
-                  <span className="text-[10px] font-bold text-slate-450 italic">Need to clear all records?</span>
+                  <span className="text-[10px] font-bold text-slate-400 italic">Need to clear all records?</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -1957,8 +1839,8 @@ export default function AttendancePage({
                   <div className={cn(
                     "p-3 rounded-xl border text-[11px] font-bold font-mono text-center",
                     getLunchDurationMinutes(modalLunchOut, modalLunchIn) > lunchDurationLimit
-                      ? "bg-red-50 border-red-150 text-red-700 animate-pulse"
-                      : "bg-emerald-50 border-emerald-150 text-emerald-800"
+                      ? "bg-red-50 border-red-200 text-red-700 animate-pulse"
+                      : "bg-emerald-50 border-emerald-100 text-emerald-800"
                   )}>
                     Lunch Duration Taken: {getLunchDurationMinutes(modalLunchOut, modalLunchIn)} mins 
                     ({getLunchDurationMinutes(modalLunchOut, modalLunchIn) > lunchDurationLimit ? `Exceeds limit of ${lunchDurationLimit}m` : "Within limits"})
@@ -1973,7 +1855,7 @@ export default function AttendancePage({
                     placeholder="E.g., late due to traffic, extended shift, etc."
                     value={modalNotes}
                     onChange={(e) => setModalNotes(e.target.value)}
-                    className="px-4 py-3 bg-slate-50 border border-slate-250 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-105 outline-none placeholder:text-gray-400"
+                    className="px-4 py-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-100 outline-none placeholder:text-gray-400"
                   />
                 </div>
               </div>
@@ -2052,83 +1934,83 @@ export default function AttendancePage({
           </div>
 
           {/* 5 KPI Stat Summary Cards */}
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+          <div className="grid grid-cols-1 min-[440px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4">
             {/* Card 1: Total Staff */}
-            <div className="bg-white p-5 rounded-3xl border border-gray-100 shadow-xs space-y-2">
-              <div className="flex items-center justify-between">
+            <div className="bg-white p-5 rounded-3xl border border-gray-100 shadow-xs space-y-2 kpi-card">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] font-black text-gray-400 uppercase tracking-wider">মোট কর্মী</span>
-                <span className="p-2 bg-slate-50 text-slate-700 rounded-xl">
+                <span className="p-2 bg-slate-50 text-slate-700 rounded-xl shrink-0">
                   <UserCheck className="w-4 h-4" />
                 </span>
               </div>
-              <div className="text-2xl font-black text-gray-900 font-mono">
+              <div className="kpi-value-dense font-black text-gray-900 font-mono">
                 {breakfastSummaryStats.totalStaff} <span className="text-xs font-bold text-gray-500">জন</span>
               </div>
               <p className="text-[10px] text-gray-400 font-bold">আজকের সক্রিয় তালিকাভুক্ত</p>
             </div>
 
             {/* Card 2: Eligible / On-Time */}
-            <div className="bg-white p-5 rounded-3xl border border-emerald-200 shadow-xs space-y-2 bg-emerald-50/10">
-              <div className="flex items-center justify-between">
+            <div className="bg-white p-5 rounded-3xl border border-emerald-200 shadow-xs space-y-2 bg-emerald-50/10 kpi-card">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] font-black text-emerald-700 uppercase tracking-wider">নাস্তা পাবে (অন-টাইম)</span>
-                <span className="p-2 bg-emerald-100 text-emerald-700 rounded-xl">
+                <span className="p-2 bg-emerald-100 text-emerald-700 rounded-xl shrink-0">
                   <CheckCircle2 className="w-4 h-4" />
                 </span>
               </div>
-              <div className="text-2xl font-black text-emerald-700 font-mono">
+              <div className="kpi-value-dense font-black text-emerald-700 font-mono">
                 {breakfastSummaryStats.eligibleCount} <span className="text-xs font-bold text-emerald-600">জন</span>
               </div>
-              <div className="flex items-center justify-between text-[10px] font-bold text-emerald-700">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-bold text-emerald-700">
                 <span>বরাদ্দ ভাতা:</span>
-                <span className="font-mono font-black">৳{breakfastSummaryStats.totalBreakfastPayable}</span>
+                <span className="font-mono font-black tabular-nums">৳{breakfastSummaryStats.totalBreakfastPayable}</span>
               </div>
             </div>
 
             {/* Card 3: Late / Deducted */}
-            <div className="bg-white p-5 rounded-3xl border border-rose-200 shadow-xs space-y-2 bg-rose-50/10">
-              <div className="flex items-center justify-between">
+            <div className="bg-white p-5 rounded-3xl border border-rose-200 shadow-xs space-y-2 bg-rose-50/10 kpi-card">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] font-black text-rose-700 uppercase tracking-wider">নাস্তা কর্তন (লেট)</span>
-                <span className="p-2 bg-rose-100 text-rose-700 rounded-xl">
+                <span className="p-2 bg-rose-100 text-rose-700 rounded-xl shrink-0">
                   <AlertCircle className="w-4 h-4" />
                 </span>
               </div>
-              <div className="text-2xl font-black text-rose-600 font-mono">
+              <div className="kpi-value-dense font-black text-rose-600 font-mono">
                 {breakfastSummaryStats.lateDeductedCount} <span className="text-xs font-bold text-rose-500">জন</span>
               </div>
-              <div className="flex items-center justify-between text-[10px] font-bold text-rose-700">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-bold text-rose-700">
                 <span>কর্তন/সাশ্রয়:</span>
-                <span className="font-mono font-black">৳{breakfastSummaryStats.lateDeductedCount * breakfastAllowanceAmount}</span>
+                <span className="font-mono font-black tabular-nums">৳{breakfastSummaryStats.lateDeductedCount * breakfastAllowanceAmount}</span>
               </div>
             </div>
 
             {/* Card 4: Absent */}
-            <div className="bg-white p-5 rounded-3xl border border-gray-100 shadow-xs space-y-2">
-              <div className="flex items-center justify-between">
+            <div className="bg-white p-5 rounded-3xl border border-gray-100 shadow-xs space-y-2 kpi-card">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] font-black text-gray-500 uppercase tracking-wider">অনুপস্থিত / ছুটি</span>
-                <span className="p-2 bg-gray-100 text-gray-500 rounded-xl">
+                <span className="p-2 bg-gray-100 text-gray-500 rounded-xl shrink-0">
                   <XCircle className="w-4 h-4" />
                 </span>
               </div>
-              <div className="text-2xl font-black text-gray-700 font-mono">
+              <div className="kpi-value-dense font-black text-gray-700 font-mono">
                 {breakfastSummaryStats.absentCount} <span className="text-xs font-bold text-gray-400">জন</span>
               </div>
               <p className="text-[10px] text-gray-400 font-bold">নাস্তা প্রযোজ্য নয়</p>
             </div>
 
             {/* Card 5: Net Budget */}
-            <div className="bg-white p-5 rounded-3xl border border-amber-200 shadow-xs space-y-2 bg-amber-50/20 col-span-2 md:col-span-1">
-              <div className="flex items-center justify-between">
+            <div className="bg-white p-5 rounded-3xl border border-amber-200 shadow-xs space-y-2 bg-amber-50/20 min-[440px]:col-span-2 md:col-span-1 kpi-card">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] font-black text-amber-800 uppercase tracking-wider">মোট নাস্তার খরচ</span>
-                <span className="p-2 bg-amber-100 text-amber-800 rounded-xl">
+                <span className="p-2 bg-amber-100 text-amber-800 rounded-xl shrink-0">
                   <Coffee className="w-4 h-4" />
                 </span>
               </div>
-              <div className="text-2xl font-black text-amber-900 font-mono">
+              <div className="kpi-value-dense font-black text-amber-900 font-mono">
                 ৳{breakfastSummaryStats.totalBreakfastPayable}
               </div>
-              <div className="flex items-center justify-between text-[10px] font-bold text-amber-800">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-bold text-amber-800">
                 <span>মোট সাশ্রয়:</span>
-                <span className="font-mono font-black">৳{breakfastSummaryStats.totalBreakfastSaved}</span>
+                <span className="font-mono font-black tabular-nums">৳{breakfastSummaryStats.totalBreakfastSaved}</span>
               </div>
             </div>
           </div>
@@ -2648,15 +2530,15 @@ export default function AttendancePage({
         </div>
 
         {/* Filters Panel */}
-        <div className="flex flex-wrap items-center gap-3 bg-white dark:bg-zinc-900 p-2 rounded-[24px] shadow-xs border border-gray-100 dark:border-zinc-805/80 transition-colors">
-          <div className="flex bg-slate-100 dark:bg-zinc-850 p-1 rounded-xl">
+        <div className="flex flex-wrap items-center gap-3 bg-white dark:bg-zinc-900 p-2 rounded-[24px] shadow-xs border border-gray-100 dark:border-zinc-800 transition-colors">
+          <div className="flex bg-slate-100 dark:bg-zinc-800 p-1 rounded-xl">
             <button
               onClick={() => setFilterType("month")}
               style={{ minWidth: "70px" }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border-none cursor-pointer ${
                 filterType === "month" 
                   ? "bg-white dark:bg-zinc-900 text-slate-900 dark:text-white shadow-xs font-extrabold" 
-                  : "text-slate-450 hover:text-slate-700 dark:text-neutral-400 dark:hover:text-white bg-transparent"
+                  : "text-slate-400 hover:text-slate-700 dark:text-neutral-400 dark:hover:text-white bg-transparent"
               }`}
             >
               Month
@@ -2667,7 +2549,7 @@ export default function AttendancePage({
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border-none cursor-pointer ${
                 filterType === "range" 
                   ? "bg-white dark:bg-zinc-900 text-slate-900 dark:text-white shadow-xs font-extrabold" 
-                  : "text-slate-450 hover:text-slate-700 dark:text-neutral-400 dark:hover:text-white bg-transparent"
+                  : "text-slate-400 hover:text-slate-700 dark:text-neutral-400 dark:hover:text-white bg-transparent"
               }`}
             >
               Date-to-Date
@@ -2696,19 +2578,19 @@ export default function AttendancePage({
                 type="date"
                 value={startDate}
                 onChange={e => setStartDate(e.target.value)}
-                className="px-2.5 py-1.5 bg-slate-50 dark:bg-zinc-950 border border-slate-150 dark:border-zinc-850 rounded-xl font-bold text-xs text-gray-950 dark:text-white focus:ring-1 focus:ring-rose-100 outline-none cursor-pointer"
+                className="px-2.5 py-1.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl font-bold text-xs text-gray-950 dark:text-white focus:ring-1 focus:ring-rose-100 outline-none cursor-pointer"
               />
               <span className="text-gray-400 text-xs font-bold">to</span>
               <input
                 type="date"
                 value={endDate}
                 onChange={e => setEndDate(e.target.value)}
-                className="px-2.5 py-1.5 bg-slate-50 dark:bg-zinc-950 border border-slate-150 dark:border-zinc-850 rounded-xl font-bold text-xs text-gray-950 dark:text-white focus:ring-1 focus:ring-rose-100 outline-none cursor-pointer"
+                className="px-2.5 py-1.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl font-bold text-xs text-gray-950 dark:text-white focus:ring-1 focus:ring-rose-100 outline-none cursor-pointer"
               />
             </div>
           )}
 
-          <div className="h-6 w-[1px] bg-gray-150 dark:bg-zinc-800 hidden md:block" />
+          <div className="h-6 w-[1px] bg-gray-200 dark:bg-zinc-800 hidden md:block" />
 
           <button 
             onClick={downloadCSV}
@@ -2721,51 +2603,51 @@ export default function AttendancePage({
       </header>
 
       {/* KPI Stats Block */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 min-[440px]:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Present rate occupancy */}
-        <div className="bg-white p-5 rounded-[22px] border border-gray-100 shadow-xs hover:shadow-xs transition-shadow flex items-center gap-3">
+        <div className="bg-white p-5 rounded-[22px] border border-gray-100 shadow-xs hover:shadow-xs transition-shadow flex items-center gap-3 kpi-card">
           <div className="w-10 h-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center shrink-0">
             <UserCheck className="w-5 h-5" />
           </div>
-          <div>
-            <p className="text-[9px] uppercase font-bold tracking-widest text-gray-400 leading-none mb-1">Presence Weight</p>
-            <h3 className="text-lg font-extrabold text-gray-950 font-mono tracking-tight">{occupancyRate}%</h3>
+          <div className="min-w-0 flex-1">
+            <p className="text-[9px] uppercase font-bold tracking-widest text-gray-400 leading-snug mb-1">Presence Weight</p>
+            <h3 className="kpi-value font-extrabold text-gray-950 font-mono tracking-tight">{occupancyRate}%</h3>
             <span className="text-[8px] text-emerald-600 font-bold">{presentCount} check-ins</span>
           </div>
         </div>
 
         {/* Late Entries counts */}
-        <div className="bg-white p-5 rounded-[22px] border border-gray-100 shadow-xs hover:shadow-xs transition-shadow flex items-center gap-3">
+        <div className="bg-white p-5 rounded-[22px] border border-gray-100 shadow-xs hover:shadow-xs transition-shadow flex items-center gap-3 kpi-card">
           <div className="w-10 h-10 bg-amber-50 text-amber-600 rounded-xl flex items-center justify-center shrink-0">
             <Clock3 className="w-5 h-5" />
           </div>
-          <div>
-            <p className="text-[9px] uppercase font-bold tracking-widest text-gray-400 leading-none mb-1">Late Arrivals</p>
-            <h3 className="text-lg font-extrabold text-gray-950 font-mono tracking-tight">{lateCount}</h3>
+          <div className="min-w-0 flex-1">
+            <p className="text-[9px] uppercase font-bold tracking-widest text-gray-400 leading-snug mb-1">Late Arrivals</p>
+            <h3 className="kpi-value font-extrabold text-gray-950 font-mono tracking-tight">{lateCount}</h3>
             <span className="text-[8px] text-amber-600 font-bold">Past {lateThreshold} AM</span>
           </div>
         </div>
 
         {/* Absent days */}
-        <div className="bg-white p-5 rounded-[22px] border border-gray-100 shadow-xs hover:shadow-xs transition-shadow flex items-center gap-3">
+        <div className="bg-white p-5 rounded-[22px] border border-gray-100 shadow-xs hover:shadow-xs transition-shadow flex items-center gap-3 kpi-card">
           <div className="w-10 h-10 bg-red-50 text-red-600 rounded-xl flex items-center justify-center shrink-0">
             <UserX className="w-5 h-5" />
           </div>
-          <div>
-            <p className="text-[9px] uppercase font-bold tracking-widest text-gray-400 leading-none mb-1">Absences Logged</p>
-            <h3 className="text-lg font-extrabold text-gray-950 font-mono tracking-tight">{absentCount}</h3>
+          <div className="min-w-0 flex-1">
+            <p className="text-[9px] uppercase font-bold tracking-widest text-gray-400 leading-snug mb-1">Absences Logged</p>
+            <h3 className="kpi-value font-extrabold text-gray-950 font-mono tracking-tight">{absentCount}</h3>
             <span className="text-[8px] text-gray-400 font-semibold">Requires followups</span>
           </div>
         </div>
 
         {/* On Leave or Holidays */}
-        <div className="bg-white p-5 rounded-[22px] border border-gray-100 shadow-xs hover:shadow-xs transition-shadow flex items-center gap-3">
+        <div className="bg-white p-5 rounded-[22px] border border-gray-100 shadow-xs hover:shadow-xs transition-shadow flex items-center gap-3 kpi-card">
           <div className="w-10 h-10 bg-purple-50 text-purple-600 rounded-xl flex items-center justify-center shrink-0">
             <Sun className="w-5 h-5" />
           </div>
-          <div>
-            <p className="text-[9px] uppercase font-bold tracking-widest text-gray-400 leading-none mb-1">Holidays & Leaves</p>
-            <h3 className="text-lg font-extrabold text-gray-950 font-mono tracking-tight">{holidayCount + leaveCount}</h3>
+          <div className="min-w-0 flex-1">
+            <p className="text-[9px] uppercase font-bold tracking-widest text-gray-400 leading-snug mb-1">Holidays & Leaves</p>
+            <h3 className="kpi-value font-extrabold text-gray-950 font-mono tracking-tight">{holidayCount + leaveCount}</h3>
             <span className="text-[8px] text-purple-600 font-bold">{leaveCount} leaves, {holidayCount} holidays</span>
           </div>
         </div>
@@ -2791,7 +2673,7 @@ export default function AttendancePage({
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4 border-b border-gray-150 pb-4 flex-wrap">
+        <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4 border-b border-gray-200 pb-4 flex-wrap">
           <div className="flex bg-gray-50 p-1 rounded-xl flex-wrap gap-1">
             <button 
               onClick={() => setListTab("matrix")}
@@ -2855,7 +2737,7 @@ export default function AttendancePage({
             <div className="flex items-center gap-1.5 print:hidden">
               <button
                 onClick={() => window.print()}
-                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-black uppercase tracking-wider cursor-pointer flex items-center justify-center gap-2 shadow-2xs transition-all hover:scale-102 active:scale-98"
+                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-black uppercase tracking-wider cursor-pointer flex items-center justify-center gap-2 shadow-2xs transition-all hover:scale-[1.02] active:scale-[0.98]"
                 title="Print current tab layout using browser print dialog"
               >
                 <Printer className="w-3.5 h-3.5 text-emerald-400" />
@@ -2865,7 +2747,7 @@ export default function AttendancePage({
 
               <button
                 onClick={handleDownloadPDF}
-                className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-gray-200 text-slate-800 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-2xs hover:scale-102 active:scale-98"
+                className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-gray-200 text-slate-800 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-2xs hover:scale-[1.02] active:scale-[0.98]"
                 title="Generate and download a high-fidelity PDF document for the current tab"
               >
                 <Download className="w-3.5 h-3.5 text-[#D12765]" />
@@ -2875,7 +2757,7 @@ export default function AttendancePage({
 
               <button
                 onClick={handleDownloadAllDaysPDF}
-                className="px-3.5 py-2 bg-[#D12765]/10 hover:bg-[#D12765]/20 text-[#D12765] border border-[#D12765]/20 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-2xs hover:scale-102 active:scale-98"
+                className="px-3.5 py-2 bg-[#D12765]/10 hover:bg-[#D12765]/20 text-[#D12765] border border-[#D12765]/20 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-2xs hover:scale-[1.02] active:scale-[0.98]"
                 title="Download full multi-page PDF ledger: one separate page per day for all days of the month"
               >
                 <CalendarDays className="w-3.5 h-3.5" />
@@ -2970,7 +2852,7 @@ export default function AttendancePage({
           <div className="overflow-x-auto -mx-6 font-sans">
             <table className="w-full text-left border-collapse min-w-[800px]">
               <thead>
-                <tr className="bg-gray-50/50 border-b border-gray-150">
+                <tr className="bg-gray-50/50 border-b border-gray-200">
                   <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Entry Date</th>
                   <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Staff Target</th>
                   <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Marked Status</th>
@@ -2997,7 +2879,7 @@ export default function AttendancePage({
                       const targetEmp = employees.find(e => e.id === record.employeeId);
                       return (
                         <tr key={record.id} className="hover:bg-slate-50/40 transition-colors">
-                          <td className="px-6 py-4 font-bold text-xs text-gray-650">
+                          <td className="px-6 py-4 font-bold text-xs text-gray-600">
                             {format(parseISO(record.date), "dd MMM yyyy")}
                           </td>
                           <td className="px-6 py-4">
@@ -3025,7 +2907,7 @@ export default function AttendancePage({
                               {record.checkIn || "09:00 AM"}
                             </span>
                           </td>
-                          <td className="px-6 py-4 text-xs font-semibold text-gray-550 font-mono">
+                          <td className="px-6 py-4 text-xs font-semibold text-gray-500 font-mono">
                             {record.lunchOut && record.lunchIn ? (
                               <span>{record.lunchOut} - {record.lunchIn}</span>
                             ) : (
@@ -3039,7 +2921,7 @@ export default function AttendancePage({
                             {isSuperAdmin ? (
                               <button
                                 onClick={() => handleDeleteAttendanceLog(record.id!, targetEmp?.name || "staff", record.date)}
-                                className="p-2 hover:bg-red-50 text-gray-400 hover:text-red-650 rounded-xl transition-all border border-transparent hover:border-red-100 inline-flex items-center justify-center cursor-pointer"
+                                className="p-2 hover:bg-red-50 text-gray-400 hover:text-red-600 rounded-xl transition-all border border-transparent hover:border-red-100 inline-flex items-center justify-center cursor-pointer"
                                 title="Delete Attendance Log"
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -3066,7 +2948,7 @@ export default function AttendancePage({
             <div className="overflow-x-auto -mx-6">
               <table className="w-full text-left border-collapse min-w-[800px]">
                 <thead>
-                  <tr className="bg-gray-50/50 border-b border-gray-150">
+                  <tr className="bg-gray-50/50 border-b border-gray-200">
                     <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Entry Date</th>
                     <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Employee</th>
                     <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Lunch Out</th>
@@ -3107,7 +2989,7 @@ export default function AttendancePage({
 
                       return (
                         <tr key={record.id} className="hover:bg-amber-50/10 transition-colors">
-                          <td className="px-6 py-4 font-bold text-xs text-gray-650">
+                          <td className="px-6 py-4 font-bold text-xs text-gray-600">
                             {format(parseISO(record.date), "dd MMM yyyy")}
                           </td>
                           <td className="px-6 py-4">
@@ -3122,12 +3004,12 @@ export default function AttendancePage({
                           <td className="px-6 py-4 font-mono font-bold text-slate-700 text-xs">{record.lunchOut || "-"}</td>
                           <td className="px-6 py-4 font-mono font-bold text-slate-700 text-xs">{record.lunchIn || "-"}</td>
                           <td className="px-6 py-4 font-mono text-sm font-extrabold text-amber-700">{totalTaken} mins</td>
-                          <td className="px-6 py-4 font-mono text-sm font-extrabold text-red-650">+{excess} mins policy breach</td>
+                          <td className="px-6 py-4 font-mono text-sm font-extrabold text-red-600">+{excess} mins policy breach</td>
                           <td className="px-6 py-4 text-right">
                             {isSuperAdmin ? (
                               <button
                                 onClick={() => handleDeleteAttendanceLog(record.id!, targetEmp?.name || "staff", record.date)}
-                                className="p-2 hover:bg-red-50 text-gray-450 hover:text-red-650 rounded-xl transition-all border border-transparent hover:border-red-100 inline-flex items-center justify-center cursor-pointer"
+                                className="p-2 hover:bg-red-50 text-gray-400 hover:text-red-600 rounded-xl transition-all border border-transparent hover:border-red-100 inline-flex items-center justify-center cursor-pointer"
                                 title="Delete Attendance Log"
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -3151,7 +3033,7 @@ export default function AttendancePage({
             <div className="bg-slate-50 border border-slate-200/60 p-5 rounded-[24px] flex flex-col sm:flex-row items-center justify-between gap-4">
               <button
                 onClick={() => setSelectedDate(prev => subDays(prev, 1))}
-                className="w-full sm:w-auto px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-black uppercase tracking-wider transition-all border border-slate-200 cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs hover:scale-102 active:scale-98"
+                className="w-full sm:w-auto px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-black uppercase tracking-wider transition-all border border-slate-200 cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs hover:scale-[1.02] active:scale-[0.98]"
               >
                 <ChevronLeft className="w-4 h-4 shrink-0 text-slate-400" />
                 <span>Previous Day</span>
@@ -3169,7 +3051,7 @@ export default function AttendancePage({
 
               <button
                 onClick={() => setSelectedDate(prev => addDays(prev, 1))}
-                className="w-full sm:w-auto px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-black uppercase tracking-wider transition-all border border-slate-200 cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs hover:scale-102 active:scale-98"
+                className="w-full sm:w-auto px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-black uppercase tracking-wider transition-all border border-slate-200 cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs hover:scale-[1.02] active:scale-[0.98]"
               >
                 <span>Next Day</span>
                 <ChevronRight className="w-4 h-4 shrink-0 text-slate-400" />
@@ -3198,11 +3080,11 @@ export default function AttendancePage({
               return (
                 <>
                   {/* Daily Analytics Cards */}
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                    <div className="bg-emerald-50/60 border border-emerald-100/90 p-4 rounded-2xl flex flex-col justify-between space-y-1">
+                  <div className="grid grid-cols-1 min-[440px]:grid-cols-2 xl:grid-cols-4 gap-4">
+                    <div className="bg-emerald-50/60 border border-emerald-100/90 p-4 rounded-2xl flex flex-col justify-between space-y-1 kpi-card">
                       <span className="text-[9px] font-black text-emerald-800 uppercase tracking-wider block">Presence Status</span>
-                      <div className="flex items-baseline gap-2">
-                        <span className="text-xl font-black text-emerald-950 font-mono">{dailyCountPresent}</span>
+                      <div className="flex items-baseline gap-2 flex-wrap">
+                        <span className="kpi-value font-black text-emerald-950 font-mono">{dailyCountPresent}</span>
                         <span className="text-[10px] text-emerald-700 font-bold">/ {totalActiveCount} present</span>
                       </div>
                       <p className="text-[9px] font-medium text-emerald-600/90 leading-normal">
@@ -3210,10 +3092,10 @@ export default function AttendancePage({
                       </p>
                     </div>
 
-                    <div className="bg-amber-50/60 border border-amber-100/90 p-4 rounded-2xl flex flex-col justify-between space-y-1">
+                    <div className="bg-amber-50/60 border border-amber-100/90 p-4 rounded-2xl flex flex-col justify-between space-y-1 kpi-card">
                       <span className="text-[9px] font-black text-amber-800 uppercase tracking-wider block">Timeliness & Delay</span>
-                      <div className="flex items-baseline gap-2">
-                        <span className="text-xl font-black text-amber-950 font-mono">{dailyCountLate}</span>
+                      <div className="flex items-baseline gap-2 flex-wrap">
+                        <span className="kpi-value font-black text-amber-950 font-mono">{dailyCountLate}</span>
                         <span className="text-[10px] text-amber-700 font-bold">late arrivals</span>
                       </div>
                       <p className="text-[9px] font-medium text-amber-600/90 leading-normal">
@@ -3221,22 +3103,22 @@ export default function AttendancePage({
                       </p>
                     </div>
 
-                    <div className="bg-red-50/60 border border-red-100/90 p-4 rounded-2xl flex flex-col justify-between space-y-1">
+                    <div className="bg-red-50/60 border border-red-100/90 p-4 rounded-2xl flex flex-col justify-between space-y-1 kpi-card">
                       <span className="text-[9px] font-black text-red-800 uppercase tracking-wider block">Lunch Overtime Breaches</span>
-                      <div className="flex items-baseline gap-2">
-                        <span className="text-xl font-black text-red-950 font-mono">{dailyLunchBreaches}</span>
+                      <div className="flex items-baseline gap-2 flex-wrap">
+                        <span className="kpi-value font-black text-red-950 font-mono">{dailyLunchBreaches}</span>
                         <span className="text-[10px] text-red-700 font-bold">overtime breaches</span>
                       </div>
-                      <p className="text-[9px] font-medium text-red-650 leading-normal">
+                      <p className="text-[9px] font-medium text-red-600 leading-normal">
                         Exceeded policy limits of {lunchDurationLimit} minutes.
                       </p>
                     </div>
 
-                    <div className="bg-purple-50/60 border border-purple-100/90 p-4 rounded-2xl flex flex-col justify-between space-y-1">
+                    <div className="bg-purple-50/60 border border-purple-100/90 p-4 rounded-2xl flex flex-col justify-between space-y-1 kpi-card">
                       <span className="text-[9px] font-black text-purple-800 uppercase tracking-wider block">Not on Floor</span>
-                      <div className="flex items-baseline gap-2">
-                        <span className="text-xl font-black text-purple-950 font-mono">{dailyCountAbsent + dailyCountLeave + dailyCountHoliday}</span>
-                        <span className="text-[10px] text-purple-750 font-bold">off-duty total</span>
+                      <div className="flex items-baseline gap-2 flex-wrap">
+                        <span className="kpi-value font-black text-purple-950 font-mono">{dailyCountAbsent + dailyCountLeave + dailyCountHoliday}</span>
+                        <span className="text-[10px] text-purple-700 font-bold">off-duty total</span>
                       </div>
                       <p className="text-[9px] font-medium text-purple-600/90 leading-normal">
                         {dailyCountAbsent} Abs | {dailyCountLeave} Leave | {dailyCountHoliday} Hol.
@@ -3245,13 +3127,13 @@ export default function AttendancePage({
                   </div>
 
                   {/* Comprehensive Single Date Table & Detailed Analysis */}
-                  <div className="bg-white rounded-2xl border border-gray-150 shadow-2xs overflow-hidden">
-                    <div className="bg-gray-50 border-b border-gray-150 px-5 py-4 flex flex-col sm:flex-row justify-between sm:items-center gap-2">
+                  <div className="bg-white rounded-2xl border border-gray-200 shadow-2xs overflow-hidden">
+                    <div className="bg-gray-50 border-b border-gray-200 px-5 py-4 flex flex-col sm:flex-row justify-between sm:items-center gap-2">
                       <div>
                         <h4 className="text-xs font-black uppercase text-gray-500 tracking-wider">All-In-One Unified Day Report Ledger</h4>
                         <p className="text-[10px] text-gray-400 font-medium">Shows precise timelines, overtime breaches, and timeliness for all staff in a single dashboard screen.</p>
                       </div>
-                      <div className="text-[10px] font-bold text-slate-500 bg-white border border-gray-150 px-3 py-1 rounded-full uppercase tracking-wider shadow-3xs">
+                      <div className="text-[10px] font-bold text-slate-500 bg-white border border-gray-200 px-3 py-1 rounded-full uppercase tracking-wider shadow-xs">
                         Marked: {markedCount} / {totalActiveCount} Employees
                       </div>
                     </div>
@@ -3300,7 +3182,7 @@ export default function AttendancePage({
                                     </div>
                                     <div>
                                       <span className="font-extrabold text-gray-900 text-sm block">{emp.name}</span>
-                                      <span className="text-[8px] font-bold text-gray-450 uppercase leading-none block mt-0.5">{emp.role}</span>
+                                      <span className="text-[8px] font-bold text-gray-400 uppercase leading-none block mt-0.5">{emp.role}</span>
                                     </div>
                                   </div>
                                 </td>
@@ -3347,7 +3229,7 @@ export default function AttendancePage({
                                 <td className="px-6 py-4">
                                   {rec && rec.lunchOut ? (
                                     <div className="space-y-1">
-                                      <p className="text-[11px] font-mono font-semibold text-gray-650">
+                                      <p className="text-[11px] font-mono font-semibold text-gray-600">
                                         {rec.lunchOut} - {rec.lunchIn || "Incomplete"}
                                       </p>
                                       {rec.lunchIn ? (
@@ -3381,7 +3263,7 @@ export default function AttendancePage({
                                       {rec.checkOut}
                                     </span>
                                   ) : rec && (rec.status === "present" || rec.status === "late" || rec.status === "half-day") ? (
-                                    <span className="text-[9px] font-bold text-indigo-650 bg-indigo-50 px-2 py-0.5 rounded">
+                                    <span className="text-[9px] font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded">
                                       Active Shift
                                     </span>
                                   ) : (
@@ -3431,11 +3313,11 @@ export default function AttendancePage({
             </div>
 
             {/* Monthly Timeliness Grid / Table */}
-            <div className="bg-white rounded-2xl border border-gray-150 shadow-2xs overflow-hidden">
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-2xs overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse min-w-[800px]">
                   <thead>
-                    <tr className="bg-gray-50 border-b border-gray-150">
+                    <tr className="bg-gray-50 border-b border-gray-200">
                       <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Employee Profile</th>
                       <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest text-center">Days Present / Active</th>
                       <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest text-center">Total Late Arrivals</th>
@@ -3483,7 +3365,7 @@ export default function AttendancePage({
                           ratingClass = "bg-rose-50 text-rose-800 border-rose-100";
                         } else {
                           ratingLabel = "💀 Severe Operational Deficit";
-                          ratingClass = "bg-red-100 text-red-900 border-red-250";
+                          ratingClass = "bg-red-100 text-red-900 border-red-200";
                         }
                       }
 
@@ -3496,19 +3378,19 @@ export default function AttendancePage({
                               </div>
                               <div>
                                 <span className="font-extrabold text-gray-900 text-sm block">{emp.name}</span>
-                                <span className="text-[8px] font-bold text-gray-450 uppercase leading-none block mt-0.5">{emp.role}</span>
+                                <span className="text-[8px] font-bold text-gray-400 uppercase leading-none block mt-0.5">{emp.role}</span>
                               </div>
                             </div>
                           </td>
 
-                          <td className="px-6 py-4 text-center font-mono font-bold text-slate-750">
+                          <td className="px-6 py-4 text-center font-mono font-bold text-slate-800">
                             {presentCount} Days
                           </td>
 
                           <td className="px-6 py-4 text-center">
                             {latesOfEmp > 0 ? (
                               <span className="inline-flex flex-col items-center">
-                                <span className="text-sm font-extrabold text-amber-605 font-mono text-amber-600">{latesOfEmp} times</span>
+                                <span className="text-sm font-extrabold text-amber-600 font-mono text-amber-600">{latesOfEmp} times</span>
                                 <span className="text-[8px] text-amber-500 uppercase font-black">Late Arrivals</span>
                               </span>
                             ) : (
@@ -3531,7 +3413,7 @@ export default function AttendancePage({
                             )}
                           </td>
 
-                          <td className="px-6 py-4 text-center font-mono font-bold text-gray-650">
+                          <td className="px-6 py-4 text-center font-mono font-bold text-gray-600">
                             {avgLunch > 0 ? (
                               <span>
                                 {avgLunch} mins <span className="text-[9px] text-gray-400">avg</span>
@@ -3566,12 +3448,12 @@ export default function AttendancePage({
       {attendanceToDelete && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-[32px] max-w-md w-full p-8 shadow-2xl border border-gray-100 animate-in zoom-in-95 duration-200">
-            <div className="w-12 h-12 bg-red-55 border border-red-100 rounded-2xl flex items-center justify-center text-red-600 mb-6">
+            <div className="w-12 h-12 bg-red-50 border border-red-100 rounded-2xl flex items-center justify-center text-red-600 mb-6">
               <Trash2 className="w-5 h-5" />
             </div>
             <h3 className="text-xl font-bold text-gray-900 mb-2">Delete Attendance Log?</h3>
             <p className="text-sm text-gray-500 mb-6">
-              Are you sure you want to delete the attendance log of <strong className="text-slate-805">{attendanceToDelete.empName}</strong> on <span className="font-semibold">{attendanceToDelete.prettyDate}</span>? This action is permanent and cannot be undone.
+              Are you sure you want to delete the attendance log of <strong className="text-slate-800">{attendanceToDelete.empName}</strong> on <span className="font-semibold">{attendanceToDelete.prettyDate}</span>? This action is permanent and cannot be undone.
             </p>
             <div className="flex justify-end gap-3">
               <button

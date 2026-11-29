@@ -5,8 +5,7 @@ import { db, OperationType, handleFirestoreError } from "@/src/lib/firebase";
 import { Transaction, UserRole, Bank, Employee, Supplier, SupplierTransaction, Product, StockLedgerEntry } from "@/src/types";
 import { cn, computeDynamicPurchases, sortSuppliersByCode } from "@/src/lib/utils";
 import { format, startOfDay, endOfDay, subDays, isWithinInterval, isBefore, startOfMonth, endOfMonth, eachMonthOfInterval, startOfYear, parseISO } from "date-fns";
-import { jsPDF } from "jspdf";
-import autoTable from "jspdf-autotable";
+import { exportStructuredPdf, PdfTableSection, PdfCellInput, PdfPartyDetails } from "@/src/lib/pdfExport";
 import { useLanguage } from "../contexts/LanguageContext";
 import { 
   FileText, 
@@ -46,6 +45,7 @@ import {
 import { motion, AnimatePresence } from "motion/react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, LineChart, Line } from "recharts";
 import SectionSalesComparisonReport from "./SectionSalesComparisonReport";
+import AppLogo from "./AppLogo";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
 
 type ReportTab = "daily" | "bank" | "salary" | "supplier" | "purchase" | "attendance" | "transactions" | "inventory" | "unified" | "sales" | "sectionSales";
@@ -150,52 +150,28 @@ const REPORT_TABS_CONFIG: ReportTabConfig[] = [
   }
 ];
 
-export function addPdfGlobalLedgerSummary(
-  doc: jsPDF,
-  totals: {
-    totalSales: number;
-    totalPurchase: number;
-    totalPayment: number;
-    totalBankDeposit: number;
-    totalBankWithdrawal: number;
-  },
-  startY: number
-) {
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9.5);
-  doc.setTextColor(51, 65, 85);
-  doc.text("GLOBAL SYSTEM LEDGER METRIC INDEX (AUDITED)", 14, startY);
-
-  autoTable(doc, {
-    startY: startY + 4,
-    head: [["LEDGER METRIC CATEGORY", "GLOBAL SYSTEM ACCUMULATED VALUES"]],
-    body: [
-      ["Combined Gross Sales (Sales Sum)", `BDT ${(totals?.totalSales || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`],
-      ["Aggregate Supplier Sourcing Volume (Purchases Sum)", `BDT ${(totals?.totalPurchase || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`],
-      ["Combined General & Payroll Payments (Disbursements Sum)", `BDT ${(totals?.totalPayment || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`],
-      ["Aggregate Multi-Channel Bank Deposits (Banks Inflow Sum)", `BDT ${(totals?.totalBankDeposit || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`],
-      ["Aggregate Multi-Channel Bank Withdrawals (Banks Outflow Sum)", `BDT ${(totals?.totalBankWithdrawal || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`],
+export function buildGlobalLedgerSummarySection(totals: {
+  totalSales: number;
+  totalPurchase: number;
+  totalPayment: number;
+  totalBankDeposit: number;
+  totalBankWithdrawal: number;
+}): PdfTableSection {
+  return {
+    title: "GLOBAL SYSTEM LEDGER METRIC INDEX (AUDITED)",
+    accentColor: "#1e293b",
+    columns: [
+      { header: "Ledger Metric Category" },
+      { header: "Global System Accumulated Values", align: "right", mono: true },
     ],
-    theme: "grid",
-    headStyles: {
-      fillColor: [30, 41, 59], // Slate-800
-      textColor: [255, 255, 255],
-      fontSize: 8,
-      fontStyle: "bold",
-      halign: "left"
-    },
-    bodyStyles: {
-      fontSize: 7.5,
-      textColor: [51, 65, 85]
-    },
-    columnStyles: {
-      1: { halign: "right", fontStyle: "bold", textColor: [15, 23, 42] }
-    },
-    styles: {
-      font: "helvetica",
-      cellPadding: 3.5
-    }
-  });
+    rows: [
+      ["Combined Gross Sales (Sales Sum)", { text: `৳${(totals?.totalSales || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true }],
+      ["Aggregate Supplier Sourcing Volume (Purchases Sum)", { text: `৳${(totals?.totalPurchase || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true }],
+      ["Combined General & Payroll Payments (Disbursements Sum)", { text: `৳${(totals?.totalPayment || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true }],
+      ["Aggregate Multi-Channel Bank Deposits (Banks Inflow Sum)", { text: `৳${(totals?.totalBankDeposit || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true }],
+      ["Aggregate Multi-Channel Bank Withdrawals (Banks Outflow Sum)", { text: `৳${(totals?.totalBankWithdrawal || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true }],
+    ],
+  };
 }
 
 export interface PurchaseModel {
@@ -211,6 +187,9 @@ export interface PurchaseModel {
   paymentMethod: string;
   notes?: string;
   invoicePhoto?: string;
+  invoicePhotos?: string[];
+  invoicePdf?: string;
+  invoicePdfName?: string;
   createdAt: string;
 }
 
@@ -264,114 +243,61 @@ export default function Reports({
     }
   }, [activeTab]);
 
-  const [navPosition, setNavPosition] = useState<"left" | "right">(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const saved = localStorage.getItem("reports_nav_position");
-        if (saved === "left" || saved === "right") return saved;
-      } catch (e) {}
-    }
-    return "left";
+  // Dynamic company settings context with instant localStorage fallback + live event sync
+  const [companyName, setCompanyName] = useState(() => {
+    try {
+      const c = localStorage.getItem("mcs_company_settings");
+      if (c) return JSON.parse(c).companyName || "Modern Cloth Store";
+    } catch {}
+    return "Modern Cloth Store";
   });
-
-  const [iconOnlyMode, setIconOnlyMode] = useState<boolean>(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const saved = localStorage.getItem("reports_menu_icon_only");
-        if (saved !== null) return saved === "true";
-      } catch (e) {}
-    }
-    return true; // Default to pure Icon Only as requested
+  const [companyTagline, setCompanyTagline] = useState(() => {
+    try {
+      const c = localStorage.getItem("mcs_company_settings");
+      if (c) return JSON.parse(c).companyTagline || "Since : 1983 - POS & Inventory";
+    } catch {}
+    return "Since : 1983 - POS & Inventory";
   });
-
-  const handleToggleIconOnly = () => {
-    setIconOnlyMode(prev => {
-      const next = !prev;
-      if (typeof window !== "undefined") {
-        try {
-          localStorage.setItem("reports_menu_icon_only", String(next));
-        } catch (e) {}
+  const [companyLogoUrl, setCompanyLogoUrl] = useState(() => {
+    try {
+      const c = localStorage.getItem("mcs_company_settings");
+      if (c) {
+        const parsed = JSON.parse(c);
+        return parsed.companyLogoUrl && parsed.companyLogoUrl !== "/logo.png" ? parsed.companyLogoUrl : "";
       }
-      return next;
-    });
-  };
-
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const saved = localStorage.getItem("reports_sidebar_collapsed");
-        if (saved !== null) return saved === "true";
-      } catch (e) {}
-    }
-    return false;
+    } catch {}
+    return "";
   });
-
-  const handleToggleSidebarCollapse = () => {
-    setIsSidebarCollapsed(prev => {
-      const next = !prev;
-      if (typeof window !== "undefined") {
-        try {
-          localStorage.setItem("reports_sidebar_collapsed", String(next));
-        } catch (e) {}
-      }
-      return next;
-    });
-  };
-
-  const tabsScrollContainerRef = React.useRef<HTMLDivElement>(null);
-
-  const handleSetNavPosition = (pos: "left" | "right") => {
-    setNavPosition(pos);
-    if (typeof window !== "undefined") {
-      try {
-        localStorage.setItem("reports_nav_position", pos);
-      } catch (e) {}
-    }
-  };
-
-  const scrollTabs = (direction: "up" | "down") => {
-    if (tabsScrollContainerRef.current) {
-      const scrollAmount = direction === "up" ? -160 : 160;
-      tabsScrollContainerRef.current.scrollBy({ top: scrollAmount, behavior: "smooth" });
-    }
-  };
-
-  const currentTabIdx = visibleReportTabs.findIndex(t => t.id === activeTab);
-  const currentTabConfig = visibleReportTabs[currentTabIdx] || visibleReportTabs[0];
-
-  const selectPrevTab = () => {
-    if (currentTabIdx > 0) {
-      const prev = visibleReportTabs[currentTabIdx - 1].id;
-      setActiveTab(prev);
-      const el = document.getElementById(`report-tab-btn-${prev}`);
-      el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-  };
-
-  const selectNextTab = () => {
-    if (currentTabIdx >= 0 && currentTabIdx < visibleReportTabs.length - 1) {
-      const next = visibleReportTabs[currentTabIdx + 1].id;
-      setActiveTab(next);
-      const el = document.getElementById(`report-tab-btn-${next}`);
-      el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-  };
-
-  // Dynamic company settings context
-  const [companyName, setCompanyName] = useState("Modern Cloth Store");
-  const [companyTagline, setCompanyTagline] = useState("Since : 1983 - POS & Inventory");
-  const [companyLogoUrl, setCompanyLogoUrl] = useState("");
-  const [companyPhone, setCompanyPhone] = useState("+880 1234 567890");
-  const [companyEmail, setCompanyEmail] = useState("info@modernmanager.com");
-  const [companyAddress, setCompanyAddress] = useState("Dhaka, Bangladesh");
+  const [companyPhone, setCompanyPhone] = useState(() => {
+    try {
+      const c = localStorage.getItem("mcs_company_settings");
+      if (c) return JSON.parse(c).companyPhone || "+880 1234 567890";
+    } catch {}
+    return "+880 1234 567890";
+  });
+  const [companyEmail, setCompanyEmail] = useState(() => {
+    try {
+      const c = localStorage.getItem("mcs_company_settings");
+      if (c) return JSON.parse(c).companyEmail || "info@modernmanager.com";
+    } catch {}
+    return "info@modernmanager.com";
+  });
+  const [companyAddress, setCompanyAddress] = useState(() => {
+    try {
+      const c = localStorage.getItem("mcs_company_settings");
+      if (c) return JSON.parse(c).companyAddress || "Dhaka, Bangladesh";
+    } catch {}
+    return "Dhaka, Bangladesh";
+  });
 
   useEffect(() => {
     const unsubBranding = onSnapshot(doc(db, "settings", "company"), (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data();
+        const nextLogo = typeof data.companyLogoUrl === "string" && data.companyLogoUrl !== "/logo.png" ? data.companyLogoUrl : "";
         setCompanyName(data.companyName || "Modern Cloth Store");
         setCompanyTagline(data.companyTagline || "Since : 1983 - POS & Inventory");
-        setCompanyLogoUrl(data.companyLogoUrl || "");
+        setCompanyLogoUrl(nextLogo);
         setCompanyPhone(data.companyPhone || "+880 1234 567890");
         setCompanyEmail(data.companyEmail || "info@modernmanager.com");
         setCompanyAddress(data.companyAddress || "Dhaka, Bangladesh");
@@ -379,7 +305,25 @@ export default function Reports({
     }, (error) => {
       handleFirestoreError(error, OperationType.GET, "settings/company");
     });
-    return () => unsubBranding();
+
+    const handleBrandingEvent = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (!detail) return;
+      if (detail.companyName) setCompanyName(detail.companyName);
+      if (detail.companyTagline) setCompanyTagline(detail.companyTagline);
+      if (typeof detail.companyLogoUrl === "string") {
+        setCompanyLogoUrl(detail.companyLogoUrl === "/logo.png" ? "" : detail.companyLogoUrl);
+      }
+      if (detail.companyPhone) setCompanyPhone(detail.companyPhone);
+      if (detail.companyEmail) setCompanyEmail(detail.companyEmail);
+      if (detail.companyAddress) setCompanyAddress(detail.companyAddress);
+    };
+    window.addEventListener("mcs-company-branding-updated", handleBrandingEvent);
+
+    return () => {
+      unsubBranding();
+      window.removeEventListener("mcs-company-branding-updated", handleBrandingEvent);
+    };
   }, []);
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -808,80 +752,24 @@ export default function Reports({
   };
 
   const exportDailyPDF = async () => {
-    const doc = new jsPDF();
-    const pageWidth = doc.internal.pageSize.getWidth();
-    
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(20);
-    doc.setTextColor(15, 23, 42); 
-
-    const companyTitleStr = companyName.toUpperCase();
-    const companyTitleWidth = doc.getTextWidth(companyTitleStr);
-    doc.text(companyTitleStr, pageWidth/2 - (companyTitleWidth/2), 16);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    doc.setTextColor(100, 116, 139); 
-    const companyTaglineStr = `${companyTagline} • Phone: ${companyPhone} • Address: ${companyAddress}`;
-    const taglineWidth = doc.getTextWidth(companyTaglineStr);
-    doc.text(companyTaglineStr, pageWidth/2 - (taglineWidth/2), 22);
-    
-    doc.setFillColor(15, 23, 42);
-    doc.rect(0, 26, pageWidth, 1.5, "F");
-
-    const boxY = 32;
-    doc.setFillColor(248, 250, 252);
-    doc.rect(14, boxY, pageWidth - 28, 20, "F");
-    doc.setDrawColor(226, 232, 240);
-    doc.rect(14, boxY, pageWidth - 28, 20);
-    doc.line(pageWidth/2, boxY, pageWidth/2, boxY + 20);
-
-    doc.setFontSize(9);
-    doc.setTextColor(71, 85, 105);
-    doc.text(language === "bn" ? "Previous Cash (পূর্বের ক্যাশ):" : "Previous Cash:", 18, boxY + 7);
-    doc.text(formatCurrency(dayStats.openingBalance), pageWidth/2 - 5, boxY + 7, { align: "right" });
-    
-    doc.text(language === "bn" ? "Today's Sales (আজকের বিক্রি):" : "Today's Total Sales:", 18, boxY + 15);
-    doc.text(formatCurrency(dayStats.todaySales), pageWidth/2 - 5, boxY + 15, { align: "right" });
-
-    doc.text(language === "bn" ? "Report Date (তারিখ):" : "Report Date:", pageWidth/2 + 5, boxY + 7);
-    doc.text(format(new Date(selectedDate), "dd MMM yyyy (EEEE)"), pageWidth - 18, boxY + 7, { align: "right" });
-
-    doc.text(`Issuer: System Administrator`, pageWidth/2 + 5, boxY + 15);
-    doc.text(language === "bn" ? "স্ট্যাটাস: চেক করা হয়েছে" : "Status: Audit Passed", pageWidth - 18, boxY + 15, { align: "right" });
-
-    const colY = 58;
-    const colWidth = (pageWidth - 28 - 4) / 2;
-    
-    doc.setFillColor(15, 23, 42); // slate bg
-    doc.rect(14, colY, colWidth, 8, "F");
-    doc.setTextColor(255);
-    doc.setFontSize(9);
-    doc.text("INCOME ACCOUNTS JOURNAL", 14 + colWidth/2, colY + 5.5, { align: "center" });
-
-    doc.setFillColor(220, 38, 38); // red bg
-    doc.rect(pageWidth - 14 - colWidth, colY, colWidth, 8, "F");
-    doc.setTextColor(255);
-    doc.text("EXPENSE ACCOUNTS JOURNAL", pageWidth - 14 - colWidth/2, colY + 5.5, { align: "center" });
-
-    const todayTxs = transactions.filter(tx => 
-      isWithinInterval(new Date(tx.date), { 
-        start: startOfDay(new Date(selectedDate)), 
-        end: endOfDay(new Date(selectedDate)) 
+    const todayTxs = transactions.filter((tx) =>
+      isWithinInterval(new Date(tx.date), {
+        start: startOfDay(new Date(selectedDate)),
+        end: endOfDay(new Date(selectedDate)),
       })
     );
 
-    const pdfIncomeTxs = todayTxs.filter(tx => {
+    const pdfIncomeTxs = todayTxs.filter((tx) => {
       if (tx.type === "income") {
         return (
-          tx.category !== "Opening Balance" && 
+          tx.category !== "Opening Balance" &&
           tx.category !== "Previous Cash" &&
           tx.category !== "Bank Deposit" &&
           !(
-            tx.category === "Employee Sales" || 
-            tx.category === "Wholesale Sales" || 
+            tx.category === "Employee Sales" ||
+            tx.category === "Wholesale Sales" ||
             tx.category === "Total Deposit" ||
-            tx.category.toLowerCase().includes("sale") || 
+            tx.category.toLowerCase().includes("sale") ||
             tx.category === "Product Sales" ||
             tx.category === "Retail Sales"
           )
@@ -893,7 +781,7 @@ export default function Reports({
       return false;
     });
 
-    const pdfExpenseTxs = todayTxs.filter(tx => {
+    const pdfExpenseTxs = todayTxs.filter((tx) => {
       if (tx.type === "expense") {
         return tx.category !== "Bank Credit";
       }
@@ -902,327 +790,182 @@ export default function Reports({
       }
       return false;
     });
-    
-    const empMap = new Map(employees.map(d => [d.id, d.name]));
 
-    autoTable(doc, {
-      startY: colY + 8,
-      margin: { left: 14, right: pageWidth/2 + 2 },
-      head: [["Description Item", "Inflow Amount"]],
-      body: [
-        ["Combined System Sales", formatCurrency(dayStats.todaySales)],
-        ...pdfIncomeTxs.map(tx => {
-          let nameStr = tx.category;
-          if (tx.category === "Bank Credit" && tx.paymentMethod) {
-            nameStr = `Bank Credit (${tx.paymentMethod})`;
-          } else if (tx.subCategory) {
-            nameStr += ` (${tx.subCategory})`;
-          }
-          return [nameStr, formatCurrency(tx.amount)];
-        }),
-        [{ content: "TOTAL INFLOW", styles: { fontStyle: "bold", fillColor: [241, 245, 249] } }, 
-         { content: formatCurrency(dayStats.totalIncome), styles: { fontStyle: "bold", fillColor: [241, 245, 249] } }]
-      ],
-      theme: "grid",
-      styles: { fontSize: 8 },
-      headStyles: { fillColor: [51, 65, 85] }
+    const empMap = new Map(employees.map((d) => [d.id, d.name]));
+
+    const incomeRows: PdfCellInput[][] = [
+      [{ text: "Combined System Sales (আজকের মোট বিক্রয়)", bold: true }, { text: formatCurrency(dayStats.todaySales), bold: true }],
+      ...pdfIncomeTxs.map((tx): PdfCellInput[] => {
+        let nameStr = tx.category;
+        if (tx.category === "Bank Credit" && tx.paymentMethod) {
+          nameStr = `Bank Credit (${tx.paymentMethod})`;
+        } else if (tx.subCategory) {
+          nameStr += ` (${tx.subCategory})`;
+        }
+        return [
+          { text: nameStr, subtext: tx.notes || undefined },
+          { text: formatCurrency(tx.amount), bold: true, color: "#047857" },
+        ];
+      }),
+    ];
+
+    const expenseRows: PdfCellInput[][] = pdfExpenseTxs.map((tx): PdfCellInput[] => {
+      let nameStr = tx.category;
+      let sub: string | undefined;
+      if (tx.category === "Bank Deposit" && tx.paymentMethod) {
+        nameStr = `Bank Deposit (${tx.paymentMethod})`;
+      } else if (tx.category === "Total Deposit") {
+        nameStr = language === "bn" ? "বাকি বিক্রয় (Due Sales)" : "Due Sales";
+      } else {
+        if (tx.employeeId) {
+          sub = `Staff: ${empMap.get(tx.employeeId) || "Staff"}`;
+        }
+        if (tx.subCategory) {
+          nameStr += ` (${tx.subCategory})`;
+        }
+        if (tx.paymentMethod !== "Cash") {
+          nameStr += " (Bank)";
+        }
+      }
+      return [
+        { text: nameStr, subtext: sub || tx.notes || undefined },
+        { text: formatCurrency(tx.amount), bold: true, color: "#be123c" },
+      ];
     });
 
-    autoTable(doc, {
-      startY: colY + 8,
-      margin: { left: pageWidth/2 + 2, right: 14 },
-      head: [["Category Account", "Outflow Amount"]],
-      body: [
-        ...pdfExpenseTxs.map(tx => {
-          let nameStr = tx.category;
-          if (tx.category === "Bank Deposit" && tx.paymentMethod) {
-            nameStr = `Bank Deposit (${tx.paymentMethod})`;
-          } else if (tx.category === "Total Deposit") {
-            nameStr = language === "bn" ? "বাকি বিক্রয়" : "Due Sales";
-          } else {
-            if (tx.employeeId) {
-              nameStr += ` - ${empMap.get(tx.employeeId) || "Staff"}`;
-            }
-            if (tx.subCategory) {
-              nameStr += ` (${tx.subCategory})`;
-            }
-            if (tx.paymentMethod !== "Cash") {
-              nameStr += " (Bank)";
-            }
-          }
-          return [nameStr, formatCurrency(tx.amount)];
-        }),
-        [{ content: "TOTAL OUTFLOW", styles: { fontStyle: "bold", fillColor: [241, 245, 249] } }, 
-         { content: formatCurrency(dayStats.totalExpense), styles: { fontStyle: "bold", fillColor: [241, 245, 249] } }]
+    await exportStructuredPdf({
+      fileName: `Shop_Daily_Statement_${selectedDate}.pdf`,
+      title: language === "bn" ? "দৈনিক ক্যাশ ও লেনদেন স্টেটমেন্ট" : "DAILY CASH & LEDGER STATEMENT",
+      subtitle: format(new Date(selectedDate), "dd MMM yyyy (EEEE)"),
+      docType: "DAILY STATEMENT",
+      accentColor: "#0f172a",
+      company: {
+        companyName,
+        companyTagline,
+        companyLogoUrl,
+        companyAddress,
+        companyPhone,
+        companyEmail,
+      },
+      metaRight: [
+        { label: "Statement Date", value: format(new Date(selectedDate), "dd MMM yyyy") },
+        { label: "Status", value: "Audit Passed" },
       ],
-      theme: "grid",
-      styles: { fontSize: 8 },
-      headStyles: { fillColor: [185, 28, 28] }
+      kpis: [
+        { label: language === "bn" ? "পূর্বের ক্যাশ (Opening)" : "Opening Cash", value: formatCurrency(dayStats.openingBalance), tone: "slate" },
+        { label: language === "bn" ? "আজকের বিক্রয় (Sales)" : "Today's Sales", value: formatCurrency(dayStats.todaySales), tone: "blue" },
+        { label: language === "bn" ? "মোট জমা (Income)" : "Total Inflow", value: formatCurrency(dayStats.totalIncome), tone: "emerald" },
+        { label: language === "bn" ? "মোট খরচ (Outflow)" : "Total Outflow", value: formatCurrency(dayStats.totalExpense), tone: "rose" },
+      ],
+      tables: [
+        {
+          title: "Income Accounts Journal (জমা হিসাব)",
+          accentColor: "#0f172a",
+          columns: [
+            { header: "Description Item" },
+            { header: "Inflow Amount", align: "right", mono: true },
+          ],
+          rows: incomeRows,
+          totalsRow: ["TOTAL INFLOW", formatCurrency(dayStats.totalIncome)],
+        },
+        {
+          title: "Expense Accounts Journal (খরচ ও প্রদান)",
+          accentColor: "#b91c1c",
+          columns: [
+            { header: "Category Account" },
+            { header: "Outflow Amount", align: "right", mono: true },
+          ],
+          rows: expenseRows,
+          totalsRow: ["TOTAL OUTFLOW", formatCurrency(dayStats.totalExpense)],
+        },
+        buildGlobalLedgerSummarySection(globalLedgerTotals),
+      ],
+      customHtmlBlocks: [
+        `<div style="background:#0f172a;color:#ffffff;border-radius:8px;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:12px;font-weight:800;letter-spacing:0.5px;text-transform:uppercase;">CLOSING LIQUID CASH IN HAND (হাতে নগদ স্থিতি)</span>
+          <span style="font-size:16px;font-weight:900;color:#4ade80;" class="font-mono">${formatCurrency(dayStats.netCash)}</span>
+        </div>`,
+      ],
+      showSignatures: true,
     });
-
-    const finalY = (doc as any).lastAutoTable.finalY + 12;
-    doc.setDrawColor(226, 232, 240);
-    doc.line(14, finalY, pageWidth - 14, finalY);
-    
-    doc.setTextColor(15, 23, 42);
-    doc.setFontSize(10);
-    doc.setFont("helvetica", "bold");
-    doc.text(`Total Generated Deposit: ${formatCurrency(dayStats.totalIncome)}`, 14, finalY + 8);
-    doc.text(`Total Disbursed Expenses: ${formatCurrency(dayStats.totalExpense)}`, pageWidth - 14, finalY + 8, { align: "right" });
-
-    doc.setFillColor(15, 23, 42);
-    doc.rect(14, finalY + 14, pageWidth - 28, 12, "F");
-    doc.setTextColor(255);
-    doc.setFontSize(12);
-    doc.setFont("helvetica", "bold");
-    doc.text(
-      `CLOSING LIQUID CASH AUDIT: ${formatCurrency(dayStats.netCash)}`,
-      pageWidth/2,
-      finalY + 22,
-      { align: "center" }
-    );
-
-    // Call dynamic global overview helper
-    addPdfGlobalLedgerSummary(doc, globalLedgerTotals, finalY + 32);
-
-    const postSummaryY = (doc as any).lastAutoTable.finalY + 10;
-    doc.setFontSize(7.5);
-    doc.setTextColor(148, 163, 184);
-    doc.setFont("helvetica", "normal");
-    doc.text(`Document verified on ${format(new Date(), "dd/MM/yyyy HH:mm:ss")}. System secure ledger.`, 14, postSummaryY);
-
-    doc.save(`Shop_Daily_Statement_${selectedDate}.pdf`);
   };
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
-      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-5 pb-3 border-b border-slate-200 dark:border-zinc-800">
+    <div className="space-y-4 animate-in fade-in duration-200">
+      <header className="report-white-surface bg-white border border-slate-200 rounded-2xl px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
         <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="w-2 h-2 bg-black dark:bg-white rounded-full" />
-            <span className="text-xs font-black text-slate-900 dark:text-neutral-100 uppercase tracking-widest">Enterprise Ledger Console</span>
-          </div>
-          <h2 className="text-3xl sm:text-4xl font-black tracking-tight text-black dark:text-white">{t("Business Intelligence")}</h2>
-          <p className="text-slate-600 dark:text-neutral-400 font-medium text-xs sm:text-sm">{t("Deep dive into your shop's performance, attendance and finance history.")}</p>
+          <h2 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900">{t("Business Intelligence")}</h2>
+          <p className="text-slate-600 font-medium text-xs">{t("Deep dive into your shop's performance, attendance and finance history.")}</p>
         </div>
-        
-        <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center shrink-0">
-          {/* Active Tab Chip Indicator - Pure Black & White */}
-          {visibleReportTabs.length > 0 && (
-            <div className="flex items-center gap-2 px-3 py-2 bg-white dark:bg-zinc-900 rounded-xl border border-slate-300 dark:border-zinc-700 text-xs font-bold text-black dark:text-white shadow-2xs">
-              {React.createElement(currentTabConfig?.icon || FileText, { className: "w-4 h-4 text-black dark:text-white shrink-0" })}
-              <span className="truncate max-w-[140px] sm:max-w-[190px]">
-                {language === "bn" ? currentTabConfig?.labelBn : currentTabConfig?.labelEn}
-              </span>
-              <span className="text-[10px] bg-black text-white dark:bg-white dark:text-black font-mono px-1.5 py-0.5 rounded-full font-black">
-                {Math.max(1, currentTabIdx + 1)}/{visibleReportTabs.length}
-              </span>
-            </div>
-          )}
 
-          {/* Quick Position Switcher in Header - Pure Black & White */}
+        {visibleReportTabs.length > 0 && (
           <button
             type="button"
-            onClick={() => handleSetNavPosition(navPosition === "left" ? "right" : "left")}
-            className="flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 text-black dark:text-white rounded-xl text-xs font-bold transition-all border border-slate-300 dark:border-zinc-700 shadow-2xs cursor-pointer active:scale-95"
-            title={language === "bn" ? `মেনু অবস্থান পরিবর্তন করুন (এখন ${navPosition === "left" ? "বাঁ দিকে" : "ডানদিকে"} আছে)` : `Toggle Sidebar position (Currently on ${navPosition})`}
+            onClick={() => {
+              const localExporter = exportersRef.current[activeTab];
+              if (localExporter) {
+                localExporter();
+              } else {
+                exportToCSV(activeTab);
+              }
+            }}
+            className="flex items-center justify-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all shadow-xs active:scale-[0.98] cursor-pointer whitespace-nowrap"
           >
-            {navPosition === "left" ? (
-              <>
-                <PanelLeft className="w-3.5 h-3.5 text-black dark:text-white" />
-                <span className="text-[11px] font-bold">{language === "bn" ? "ডানদিকে নিন ➔" : "Move to Right ➔"}</span>
-              </>
-            ) : (
-              <>
-                <span className="text-[11px] font-bold">{language === "bn" ? "⬅️ বাঁ দিকে নিন" : "⬅️ Move to Left"}</span>
-                <PanelRight className="w-3.5 h-3.5 text-black dark:text-white" />
-              </>
-            )}
+            <Download className="w-3.5 h-3.5 text-white" />
+            <span>CSV</span>
           </button>
-          
-          {visibleReportTabs.length > 0 && (
-            <button 
-              type="button"
-              onClick={() => {
-                const localExporter = exportersRef.current[activeTab];
-                if (localExporter) {
-                  localExporter();
-                } else {
-                  exportToCSV(activeTab);
-                }
-              }}
-              className="flex items-center justify-center gap-2 px-4 py-2 bg-black hover:bg-slate-800 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all shadow-sm active:scale-97 cursor-pointer border border-black"
-            >
-              <Download className="w-4 h-4 text-white" /> 
-              <span>CSV</span>
-            </button>
-          )}
-        </div>
+        )}
       </header>
 
       {visibleReportTabs.length === 0 ? (
-        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-12 text-center space-y-3 shadow-sm">
-          <FileText className="w-10 h-10 text-slate-400 mx-auto" />
-          <h3 className="text-lg font-black text-slate-900 dark:text-white">
+        <div className="report-white-surface bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-2.5 shadow-xs">
+          <FileText className="w-9 h-9 text-slate-400 mx-auto" />
+          <h3 className="text-base font-black text-slate-900">
             {language === "bn" ? "কোনো রিপোর্ট অ্যাক্সেস দেওয়া হয়নি" : "No Reports Assigned"}
           </h3>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">
+          <p className="text-xs text-slate-600 max-w-md mx-auto">
             {language === "bn"
               ? "আপনার অ্যাকাউন্টের জন্য এখনো কোনো রিপোর্ট অনুমোদন করা হয়নি। অনুগ্রহ করে সুপার এডমিনের সাথে যোগাযোগ করুন।"
               : "No individual reports have been assigned to your role or user account. Please contact your Super Administrator."}
           </p>
         </div>
       ) : (
-      /* Two-Column Responsive Layout: Vertical Side Rail on Left or Right + Main Report Content */
-      <div className={cn(
-        "flex flex-col gap-5 items-start",
-        navPosition === "left" ? "lg:flex-row" : "lg:flex-row-reverse"
-      )}>
-        {/* Simple, Pure White Background Navigation Rail - Monochrome Black & White Only */}
-        <aside className={cn(
-          "shrink-0 sticky top-4 z-20 transition-all duration-200 mx-auto lg:mx-0",
-          iconOnlyMode ? "w-14 sm:w-16" : "w-56 sm:w-64"
-        )}>
-          <div className="bg-white dark:bg-zinc-900 rounded-2xl p-2 border border-slate-300 dark:border-zinc-700 shadow-sm flex flex-col items-center gap-1.5 transition-all">
-            {/* Top Bar with Arrow Up/Down Toggle Button & Controls */}
-            <div className="flex items-center justify-between w-full pb-1 border-b border-slate-200 dark:border-zinc-800 gap-1">
-              {/* Arrow Up/Down Toggle Button to Quickly Collapse or Expand Entire Sidebar Vertically */}
-              <button
-                type="button"
-                onClick={handleToggleSidebarCollapse}
-                className="flex-1 py-1.5 px-1.5 rounded-lg bg-black hover:bg-slate-800 text-white dark:bg-white dark:hover:bg-slate-100 dark:text-black flex items-center justify-center gap-1 text-[10px] font-black transition-all cursor-pointer shadow-xs active:scale-95"
-                title={isSidebarCollapsed 
-                  ? (language === "bn" ? "মেনু সম্পূর্ণ খুলুন (Expand Sidebar)" : "Expand Sidebar Vertically") 
-                  : (language === "bn" ? "মেনু সংকুচিত করুন (Collapse Sidebar)" : "Collapse Sidebar Vertically")}
-              >
-                {isSidebarCollapsed ? (
-                  <>
-                    <ChevronDown className="w-3.5 h-3.5 stroke-[3]" />
-                    {!iconOnlyMode && <span>{language === "bn" ? "খুলুন" : "Expand"}</span>}
-                  </>
-                ) : (
-                  <>
-                    <ChevronUp className="w-3.5 h-3.5 stroke-[3]" />
-                    {!iconOnlyMode && <span>{language === "bn" ? "সংকুচিত" : "Collapse"}</span>}
-                  </>
-                )}
-              </button>
+        <div className="space-y-4">
+          {/* Separate, Simple & Compact White Reports Menu */}
+          <nav
+            aria-label="Reports menu"
+            className="report-white-surface bg-white border border-slate-200 rounded-2xl p-2 shadow-xs"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              {visibleReportTabs.map((tab) => {
+                const IconComponent = tab.icon;
+                const isSelected = activeTab === tab.id;
+                const label = language === "bn" ? tab.labelBn : tab.labelEn;
 
-              {!isSidebarCollapsed && (
-                <>
+                return (
                   <button
+                    key={tab.id}
+                    id={`report-tab-btn-${tab.id}`}
                     type="button"
-                    onClick={() => handleSetNavPosition(navPosition === "left" ? "right" : "left")}
-                    className="p-1.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-zinc-850 dark:hover:bg-zinc-800 text-black dark:text-white border border-slate-250 dark:border-zinc-700 text-[10px] font-bold transition-all cursor-pointer"
-                    title={language === "bn" ? `মেনু অবস্থান পরিবর্তন (এখন ${navPosition === "left" ? "বাঁ দিকে" : "ডানদিকে"} আছে)` : `Move menu to ${navPosition === "left" ? "Right" : "Left"}`}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={cn(
+                      "px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap border",
+                      isSelected
+                        ? "bg-slate-900 text-white border-slate-900 shadow-2xs"
+                        : "bg-slate-50 hover:bg-slate-100 text-slate-700 hover:text-slate-900 border-slate-200"
+                    )}
+                    title={label}
                   >
-                    {navPosition === "left" ? <PanelRight className="w-3.5 h-3.5 text-black dark:text-white" /> : <PanelLeft className="w-3.5 h-3.5 text-black dark:text-white" />}
+                    <IconComponent className={cn("w-3.5 h-3.5 shrink-0", isSelected ? "text-white" : "text-slate-600")} />
+                    <span>{label}</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={handleToggleIconOnly}
-                    className="p-1.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-zinc-850 dark:hover:bg-zinc-800 text-black dark:text-white border border-slate-250 dark:border-zinc-700 text-[10px] font-bold transition-all cursor-pointer"
-                    title={iconOnlyMode ? (language === "bn" ? "নাম সহ বড় মেনু দেখুন" : "Show Full Menu") : (language === "bn" ? "শুধু আইকন দেখুন" : "Icon Only Mode")}
-                  >
-                    <Layout className="w-3.5 h-3.5 text-black dark:text-white" />
-                  </button>
-                </>
-              )}
+                );
+              })}
             </div>
+          </nav>
 
-            {/* When collapsed vertically, show only active tab indicator with quick expand */}
-            {isSidebarCollapsed ? (
-              <div className="py-1 flex flex-col items-center gap-1.5 animate-in fade-in zoom-in-95 duration-150">
-                <button
-                  type="button"
-                  onClick={handleToggleSidebarCollapse}
-                  className="w-10 h-10 rounded-xl bg-black text-white dark:bg-white dark:text-black flex items-center justify-center shadow-xs cursor-pointer hover:scale-105 transition-all"
-                  title={`${language === "bn" ? currentTabConfig?.labelBn : currentTabConfig?.labelEn} - ${language === "bn" ? "ক্লিক করে মেনু খুলুন" : "Click to expand menu"}`}
-                >
-                  {React.createElement(currentTabConfig?.icon || FileText, { className: "w-4 h-4" })}
-                </button>
-                <span className="text-[9px] font-mono text-slate-500 dark:text-neutral-400 font-bold">
-                  {Math.max(1, currentTabIdx + 1)}/{visibleReportTabs.length}
-                </span>
-              </div>
-            ) : (
-              <>
-                {/* UP Button (▲) - Pure Black & White */}
-                <button
-                  type="button"
-                  onClick={() => scrollTabs("up")}
-                  className="w-10 h-8 rounded-xl bg-white hover:bg-slate-100 dark:bg-zinc-850 dark:hover:bg-zinc-800 border border-slate-300 dark:border-zinc-700 hover:border-black dark:hover:border-white text-black dark:text-white flex items-center justify-center transition-all cursor-pointer shadow-2xs active:scale-95 group"
-                  title={language === "bn" ? "উপরে যান (Scroll Up)" : "Scroll Up"}
-                >
-                  <ChevronUp className="w-4 h-4 text-black dark:text-white stroke-[2.5] group-hover:-translate-y-0.5 transition-transform" />
-                </button>
-
-                {/* Scrollable Icon Rail - Pure Black & White */}
-                <div 
-                  ref={tabsScrollContainerRef}
-                  className="max-h-[460px] overflow-y-auto space-y-1.5 p-0.5 scroll-smooth focus:outline-none w-full flex flex-col items-center"
-                  style={{ scrollbarWidth: "thin" }}
-                >
-                  {visibleReportTabs.map((tab) => {
-                    const IconComponent = tab.icon;
-                    const isSelected = activeTab === tab.id;
-                    const label = language === "bn" ? tab.labelBn : tab.labelEn;
-
-                    return (
-                      <div key={tab.id} className="relative group w-full flex justify-center">
-                        <button
-                          id={`report-tab-btn-${tab.id}`}
-                          type="button"
-                          onClick={() => setActiveTab(tab.id)}
-                          className={cn(
-                            "transition-all duration-150 cursor-pointer flex items-center rounded-xl",
-                            iconOnlyMode 
-                              ? "w-10 h-10 justify-center" 
-                              : "w-full p-2.5 gap-2.5 justify-start",
-                            isSelected
-                              ? "bg-black text-white dark:bg-white dark:text-black shadow-md border border-black dark:border-white font-black scale-102"
-                              : "bg-white hover:bg-slate-100 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-slate-800 dark:text-neutral-200 hover:text-black dark:hover:text-white border border-slate-200 dark:border-zinc-800 hover:border-slate-400"
-                          )}
-                          title={label}
-                        >
-                          <IconComponent className={cn("w-4 h-4 shrink-0", isSelected ? "text-white dark:text-black" : "text-black dark:text-white")} />
-                          {!iconOnlyMode && (
-                            <span className={cn("text-xs font-bold truncate", isSelected ? "text-white dark:text-black" : "text-black dark:text-white")}>
-                              {label}
-                            </span>
-                          )}
-                        </button>
-
-                        {/* Floating Hover Tooltip - Pure Black & White */}
-                        {iconOnlyMode && (
-                          <div className={cn(
-                            "absolute z-50 pointer-events-none hidden group-hover:flex items-center px-2.5 py-1 bg-black text-white dark:bg-white dark:text-black text-[11px] font-bold rounded-lg shadow-xl whitespace-nowrap border border-black/40 dark:border-white/40",
-                            navPosition === "left" ? "left-full ml-2" : "right-full mr-2"
-                          )}>
-                            {label}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* DOWN Button (▼) - Pure Black & White */}
-                <button
-                  type="button"
-                  onClick={() => scrollTabs("down")}
-                  className="w-10 h-8 rounded-xl bg-white hover:bg-slate-100 dark:bg-zinc-850 dark:hover:bg-zinc-800 border border-slate-300 dark:border-zinc-700 hover:border-black dark:hover:border-white text-black dark:text-white flex items-center justify-center transition-all cursor-pointer shadow-2xs active:scale-95 group"
-                  title={language === "bn" ? "নিচে যান (Scroll Down)" : "Scroll Down"}
-                >
-                  <ChevronDown className="w-4 h-4 text-black dark:text-white stroke-[2.5] group-hover:translate-y-0.5 transition-transform" />
-                </button>
-              </>
-            )}
-          </div>
-        </aside>
-
-        {/* Main Active Tab Report Content Container */}
-        <main className="flex-1 w-full min-w-0 space-y-8">
+          {/* Clean Crisp White Report Sheet Container */}
+          <section className="report-white-surface bg-white text-slate-900 rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-6">
 
       {/* RENDER ACTIVE TABS */}
       {activeTab === "daily" && visibleReportTabs.some(t => t.id === "daily") && (
@@ -1256,11 +999,13 @@ export default function Reports({
             </div>
           </div>
 
-          <div className="max-w-4xl mx-auto bg-white rounded-3xl shadow-xl border border-slate-100 overflow-hidden font-mono text-slate-800">
-            <div className="p-8 text-center bg-slate-900 text-white relative">
-              <h1 className="text-3xl font-black italic tracking-tighter uppercase">{companyName}</h1>
-              <p className="text-xs text-slate-400 mt-1 uppercase tracking-widest font-bold">{companyTagline}</p>
-              <div className="absolute top-2 right-4 text-[9px] text-slate-500 uppercase tracking-widest font-bold">official statement packet</div>
+          <div className="max-w-4xl mx-auto bg-white rounded-3xl shadow-xs border border-slate-200 overflow-hidden font-mono text-slate-900">
+            <div className="p-6 sm:p-8 text-center bg-white border-b-2 border-slate-900 text-slate-900 relative flex flex-col items-center gap-1.5">
+              <AppLogo src={companyLogoUrl} size="lg" rounded="xl" className="w-14 h-14 p-1 border border-slate-200 shadow-2xs mb-1" />
+              <h1 className="text-2xl sm:text-3xl font-black tracking-tight uppercase text-slate-900">{companyName}</h1>
+              <p className="text-xs text-slate-600 uppercase tracking-widest font-bold">{companyTagline}</p>
+              <p className="text-[11px] text-slate-500 font-sans font-semibold">{companyAddress} • {companyPhone}</p>
+              <div className="sm:absolute sm:top-4 sm:right-5 text-[10px] text-slate-600 uppercase tracking-widest font-bold bg-slate-100 px-2.5 py-0.5 rounded-md border border-slate-200">Official Statement</div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 border-b-2 border-slate-900 divide-y md:divide-y-0 md:divide-x divide-slate-200">
@@ -1388,20 +1133,20 @@ export default function Reports({
               </div>
             </div>
 
-            <div className="bg-slate-100 border-t-2 border-slate-900 p-4 grid grid-cols-2 text-center text-xs font-bold font-mono">
-              <div className="border-r border-slate-400">
+            <div className="bg-slate-100 border-t-2 border-slate-900 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-0 text-center text-xs font-bold font-mono">
+              <div className="sm:border-r sm:border-slate-400 min-w-0 px-2">
                 <div className="text-slate-500 text-[10px] uppercase">aggregate deposit flow</div>
-                <div className="text-sm font-extrabold text-slate-900">{formatCurrency(dayStats.totalIncome)}</div>
+                <div className="kpi-value font-extrabold text-slate-900 mt-0.5">{formatCurrency(dayStats.totalIncome)}</div>
               </div>
-              <div>
+              <div className="min-w-0 px-2">
                 <div className="text-slate-500 text-[10px] uppercase">aggregate disbursement flow</div>
-                <div className="text-sm font-extrabold text-slate-900">{formatCurrency(dayStats.totalExpense)}</div>
+                <div className="kpi-value font-extrabold text-slate-900 mt-0.5">{formatCurrency(dayStats.totalExpense)}</div>
               </div>
             </div>
 
-            <div className="bg-slate-950 text-white p-6 text-center space-y-1">
-              <span className="text-[10px] font-extrabold tracking-widest text-[#d4af37] uppercase block">computed net liquid cache in hand</span>
-              <span className="text-4xl font-black italic tracking-tight">{formatCurrency(dayStats.netCash)}</span>
+            <div className="bg-slate-50 border-t-2 border-slate-900 text-slate-900 p-5 sm:p-6 text-center space-y-1 min-w-0">
+              <span className="text-[10px] font-extrabold tracking-widest text-slate-600 uppercase block">Computed Net Liquid Cash In Hand</span>
+              <span className="text-[clamp(1.35rem,3vw,2.25rem)] leading-tight tabular-nums break-words font-black tracking-tight text-slate-900 block">{formatCurrency(dayStats.netCash)}</span>
             </div>
           </div>
         </div>
@@ -1509,8 +1254,8 @@ export default function Reports({
           onRegisterExporter={(exportFn) => registerExporter("sectionSales", exportFn)}
         />
       )}
-        </main>
-      </div>
+          </section>
+        </div>
       )}
     </div>
   );
@@ -1593,119 +1338,67 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
   const currentBankObj = banks.find(b => b.name === selectedBankName);
   const currentBankBalance = currentBankObj ? currentBankObj.balance : ledgerRows[ledgerRows.length - 1]?.runningBalance || 0;
 
-  const downloadBankStatementPDF = () => {
-    const doc = new jsPDF("p", "mm", "a4");
-    const pageWidth = doc.internal.pageSize.getWidth();
+  const downloadBankStatementPDF = async () => {
+    const periodLabel = `${format(new Date(startDate), "dd MMM yyyy")} to ${format(new Date(endDate), "dd MMM yyyy")}`;
+    const targetLabel = selectedBankName === "all" ? "All Combined Accounts" : selectedBankName;
 
-    // Corp Header banner
-    doc.setFillColor(15, 23, 42); // slate bg
-    doc.rect(0, 0, 210, 40, "F");
-
-    doc.setTextColor(255);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(18);
-    doc.text("BANK STATEMENT LEDGER REPORT", 14, 18);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(203, 213, 225);
-    doc.text(`${companyName.toUpperCase()} • ${companyAddress}`, 14, 25);
-    doc.text(`Email: ${companyEmail} • Phone: ${companyPhone}`, 14, 29);
-    doc.text(`Statement Period: ${format(new Date(startDate), "dd MMM yyyy")} to ${format(new Date(endDate), "dd MMM yyyy")}`, 14, 33);
-
-    doc.setFillColor(14, 165, 233); // sky blue line
-    doc.rect(0, 40, 210, 2.5, "F");
-
-    // Metrics Cards Title
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(51, 65, 85);
-    doc.text("STATEMENT METRIC SUMMARY", 14, 52);
-
-    const cards = [
-      { label: "Target Account", val: selectedBankName === "all" ? "All Combined" : selectedBankName },
-      { label: "Total Deposits (+)", val: `BDT ${totalInflows.toLocaleString()}` },
-      { label: "Total Withdrawals (-)", val: `BDT ${totalOutflows.toLocaleString()}` },
-      { label: "Statement Liquidity", val: `BDT ${currentBankBalance.toLocaleString()}` }
-    ];
-
-    let cardX = 14;
-    cards.forEach(c => {
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(226, 232, 240);
-      doc.rect(cardX, 56, 42, 22, "FD");
-
-      doc.setFillColor(15, 23, 42); // dark box accent top line
-      doc.rect(cardX, 56, 42, 1.2, "F");
-
-      doc.setTextColor(148, 163, 184);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(6.5);
-      doc.text(c.label.toUpperCase(), cardX + 3, 62);
-
-      doc.setTextColor(15, 23, 42);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8);
-      doc.text(c.val, cardX + 3, 70);
-
-      cardX += 45;
+    await exportStructuredPdf({
+      fileName: `Bank_Statement_${selectedBankName}_${startDate}_to_${endDate}.pdf`,
+      docType: "BANK LEDGER",
+      title: "BANK STATEMENT LEDGER REPORT",
+      subtitle: `Account: ${targetLabel} • Period: ${periodLabel}`,
+      accentColor: "#0284c7",
+      orientation: "portrait",
+      company: {
+        companyName,
+        companyAddress,
+        companyPhone,
+        companyEmail,
+      },
+      metaRight: [
+        { label: "Target Account", value: targetLabel },
+        { label: "Statement Period", value: periodLabel },
+        { label: "Entries", value: String(ledgerRows.length) },
+      ],
+      kpis: [
+        { label: "Target Account", value: selectedBankName === "all" ? "All Combined" : selectedBankName, tone: "slate" },
+        { label: "Total Deposits (+)", value: `৳${totalInflows.toLocaleString()}`, tone: "emerald" },
+        { label: "Total Withdrawals (-)", value: `৳${totalOutflows.toLocaleString()}`, tone: "rose" },
+        { label: "Statement Liquidity", value: `৳${currentBankBalance.toLocaleString()}`, tone: "blue" },
+      ],
+      tables: [
+        {
+          title: `Transaction Ledger Entries (${ledgerRows.length})`,
+          accentColor: "#0f172a",
+          columns: [
+            { header: "Datetime", width: "17%", mono: true },
+            { header: "Method", width: "13%" },
+            { header: "Category", width: "18%" },
+            { header: "Inflow (CR)", align: "right", mono: true },
+            { header: "Outflow (DR)", align: "right", mono: true },
+            { header: "Running Bal", align: "right", mono: true },
+            { header: "Notes / Reference", width: "20%" },
+          ],
+          rows: ledgerRows.map((row) => [
+            { text: format(parseISO(row.date), "dd MMM yyyy, hh:mm a"), mono: true },
+            row.paymentMethod,
+            row.category + (row.subCategory ? ` (${row.subCategory})` : ""),
+            row.type === "income"
+              ? { text: `+ ৳${row.amount.toLocaleString()}`, bold: true, color: "#047857", align: "right", mono: true }
+              : "",
+            row.type === "expense"
+              ? { text: `- ৳${row.amount.toLocaleString()}`, bold: true, color: "#be123c", align: "right", mono: true }
+              : "",
+            { text: `৳${row.runningBalance.toLocaleString()}`, bold: true, align: "right", mono: true },
+            row.notes || "-",
+          ]),
+          emptyMessage: "No bank transactions recorded in this date range.",
+        },
+        buildGlobalLedgerSummarySection(globalLedgerTotals),
+      ],
+      notes: "Statement verified. Generated from corporate audit ledger with full Bangla & English Unicode support.",
+      showSignatures: true,
     });
-
-    // Journal Entry table
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(51, 65, 85);
-    doc.text("TRANSACTION LEDGER LEDGER ENTRIES", 14, 88);
-
-    const tableRows = ledgerRows.map(row => [
-      format(parseISO(row.date), "dd MMM yyyy, hh:mm a"),
-      row.paymentMethod,
-      row.category + (row.subCategory ? ` (${row.subCategory})` : ""),
-      row.type === "income" ? `+ BDT ${row.amount.toLocaleString()}` : "",
-      row.type === "expense" ? `- BDT ${row.amount.toLocaleString()}` : "",
-      `BDT ${row.runningBalance.toLocaleString()}`,
-      row.notes || "-"
-    ]);
-
-    autoTable(doc, {
-      startY: 92,
-      head: [["Datetime", "Method", "Category", "Inflow (CR)", "Outflow (DR)", "Running Bal", "Notes / Reference"]],
-      body: tableRows,
-      theme: "striped",
-      headStyles: {
-        fillColor: [15, 23, 42],
-        textColor: [255, 255, 255],
-        fontSize: 7.5,
-        fontStyle: "bold",
-        halign: "left"
-      },
-      bodyStyles: {
-        fontSize: 7,
-        textColor: [51, 65, 85]
-      },
-      columnStyles: {
-        3: { halign: "right", fontStyle: "bold", textColor: [21, 128, 61] },
-        4: { halign: "right", fontStyle: "bold", textColor: [185, 28, 28] },
-        5: { halign: "right", fontStyle: "bold" }
-      },
-      styles: {
-        font: "helvetica",
-        cellPadding: 3
-      }
-    });
-
-    const finalY = (doc as any).lastAutoTable.finalY + 8;
-    addPdfGlobalLedgerSummary(doc, globalLedgerTotals, finalY);
-
-    const postSummaryY = (doc as any).lastAutoTable.finalY + 10;
-    if (postSummaryY < 280) {
-      doc.setFontSize(8);
-      doc.setTextColor(148, 163, 184);
-      doc.setFont("helvetica", "italic");
-      doc.text("Statement verified. Generated from corporate audit servers.", 14, postSummaryY);
-    }
-
-    doc.save(`Bank_Statement_${selectedBankName}_${startDate}_to_${endDate}.pdf`);
   };
 
   return (
@@ -1779,41 +1472,42 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
       </div>
 
       {/* Metrics Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-emerald-50 border border-emerald-100 p-6 rounded-3xl flex items-center justify-between">
-          <div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+        <div className="bg-emerald-50 border border-emerald-100 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 kpi-card">
+          <div className="min-w-0 flex-1">
             <p className="text-[10px] font-extrabold text-emerald-800 uppercase tracking-widest mb-1">Total Inflow Deposits</p>
-            <p className="text-2xl font-black text-emerald-950">{formatCurrency(totalInflows)}</p>
+            <p className="kpi-value font-black text-emerald-950 font-mono">{formatCurrency(totalInflows)}</p>
           </div>
-          <div className="w-12 h-12 bg-emerald-100 rounded-2xl flex items-center justify-center text-emerald-600">
-            <ArrowUpRight className="w-6 h-6" />
+          <div className="w-10 h-10 sm:w-12 sm:h-12 bg-emerald-100 rounded-2xl flex items-center justify-center text-emerald-600 shrink-0">
+            <ArrowUpRight className="w-5 h-5 sm:w-6 sm:h-6" />
           </div>
         </div>
 
-        <div className="bg-rose-50 border border-rose-100 p-6 rounded-3xl flex items-center justify-between">
-          <div>
+        <div className="bg-rose-50 border border-rose-100 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 kpi-card">
+          <div className="min-w-0 flex-1">
             <p className="text-[10px] font-extrabold text-rose-800 uppercase tracking-widest mb-1">Total Outflow Withdrawals</p>
-            <p className="text-2xl font-black text-rose-950">{formatCurrency(totalOutflows)}</p>
+            <p className="kpi-value font-black text-rose-950 font-mono">{formatCurrency(totalOutflows)}</p>
           </div>
-          <div className="w-12 h-12 bg-rose-100 rounded-2xl flex items-center justify-center text-rose-600">
-            <ArrowDownLeft className="w-6 h-6" />
+          <div className="w-10 h-10 sm:w-12 sm:h-12 bg-rose-100 rounded-2xl flex items-center justify-center text-rose-600 shrink-0">
+            <ArrowDownLeft className="w-5 h-5 sm:w-6 sm:h-6" />
           </div>
         </div>
 
-        <div className="bg-slate-550 bg-slate-900 text-white p-6 rounded-3xl flex items-center justify-between shadow-lg">
-          <div>
-            <p className="text-[10px] font-extrabold text-[#d4af37] uppercase tracking-widest mb-1">Account Liquidity (Closing)</p>
-            <p className="text-2xl font-black text-white">{formatCurrency(currentBankBalance)}</p>
+        <div className="bg-white border border-slate-200 text-slate-900 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 shadow-xs sm:col-span-2 lg:col-span-1 kpi-card">
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] font-extrabold text-slate-600 uppercase tracking-widest mb-1">Account Liquidity (Closing)</p>
+            <p className="kpi-value font-black text-slate-900 font-mono">{formatCurrency(currentBankBalance)}</p>
           </div>
-          <div className="w-12 h-12 bg-slate-800 rounded-2xl flex items-center justify-center text-[#d4af37]">
-            <Landmark className="w-6 h-6" />
+          <div className="w-10 h-10 sm:w-12 sm:h-12 bg-slate-100 border border-slate-200 rounded-2xl flex items-center justify-center text-slate-800 shrink-0">
+            <Landmark className="w-5 h-5 sm:w-6 sm:h-6" />
           </div>
         </div>
       </div>
 
       {/* Table grid */}
       <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
-        <table className="w-full text-left border-collapse">
+        <div className="overflow-x-auto">
+        <table className="w-full text-left border-collapse min-w-[700px]">
           <thead>
             <tr className="bg-slate-50/70 border-b border-slate-100">
               <th className="px-6 py-4 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">Date / Time</th>
@@ -1863,6 +1557,7 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
             )}
           </tbody>
         </table>
+        </div>
       </div>
     </div>
   );
@@ -2031,105 +1726,79 @@ function SalaryFilterWiseReport({ employees, transactions, companyName, companyA
     };
   });
 
-  const downloadSalaryReportPDF = () => {
-    const doc = new jsPDF("p", "mm", "a4");
-    
-    // Header Banner
-    doc.setFillColor(15, 23, 42);
-    doc.rect(0, 0, 210, 38, "F");
-    
-    doc.setTextColor(255);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(18);
-    doc.text("STAFF DISBURSEMENT AUDIT REPORT", 14, 16);
-    
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(9);
-    doc.setTextColor(203, 213, 225);
-    doc.text(`${companyName.toUpperCase()} • ${companyAddress}`, 14, 23);
-    
-    const activeMonthName = targetMonth === "all" ? "All Months" : (monthsList.find(m => m.value === targetMonth)?.label || "");
-    doc.text(`Issuer: HR & Payroll Department || Year: ${targetYear} || Month: ${activeMonthName}`, 14, 28);
-    
-    doc.setFillColor(14, 165, 233);
-    doc.rect(0, 38, 210, 2, "F");
-    
-    // Employee details if specific selected
-    if (empTarget) {
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(10);
-      doc.setTextColor(51, 65, 85);
-      doc.text("EMPLOYEE FILE PROFILE", 14, 49);
-
-      doc.setFillColor(248, 250, 252);
-      doc.rect(14, 53, 182, 24, "F");
-
-      doc.setFontSize(8);
-      doc.setTextColor(71, 85, 105);
-      doc.text(`Employee Name: ${empTarget.name}`, 18, 59);
-      doc.text(`Official Designation: ${empTarget.role}`, 18, 64);
-      doc.text(`Assigned Department: ${empTarget.department || "General"}`, 18, 69);
-      
-      doc.text(`Basic Salary Rate: BDT ${empTarget.salary.toLocaleString()}/mo`, 110, 59);
-      doc.text(`Join Date: ${empTarget.joinedDate || "N/A"}`, 110, 64);
-      doc.text(`Card Status: ${empTarget.status.toUpperCase()}`, 110, 69);
-    }
-
-    const startTableY = empTarget ? 84 : 48;
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(51, 65, 85);
-    doc.text(`PAYMENT HISTORY DISBURSEMENT RECORDS`, 14, startTableY);
-
-    const tableRows = filteredTxs.map(tx => [
-      format(new Date(tx.date), "dd MMM yyyy"),
-      employees.find(e => e.id === tx.employeeId)?.name || "Unknown",
-      tx.category === "Staff Salary" ? "Staff Salary" : tx.category === "Employee Advance" ? "Employee Advance" : tx.category,
-      tx.paymentMethod,
-      `BDT ${tx.amount.toLocaleString()}`,
-      tx.notes || "-"
-    ]);
-
-    autoTable(doc, {
-      startY: startTableY + 4,
-      head: [["Disbursement Date", "Employee target", "Ledger Account", "Method", "Amount Paid", "Reference Note"]],
-      body: tableRows,
-      theme: "striped",
-      headStyles: {
-        fillColor: [15, 23, 42],
-        textColor: [255, 255, 255],
-        fontSize: 8,
-        fontStyle: "bold",
-        halign: "left"
-      },
-      bodyStyles: {
-        fontSize: 7.5,
-        textColor: [51, 65, 81]
-      },
-      columnStyles: {
-        4: { halign: "right", fontStyle: "bold" }
-      },
-      styles: {
-        font: "helvetica",
-        cellPadding: 3.5
-      }
-    });
-
-    const finalY = (doc as any).lastAutoTable.finalY + 8;
-    addPdfGlobalLedgerSummary(doc, globalLedgerTotals, finalY);
-
+  const downloadSalaryReportPDF = async () => {
+    const activeMonthName = targetMonth === "all" ? "All Months" : monthsList.find((m) => m.value === targetMonth)?.label || "";
     const activeMonthNameSlug = targetMonth === "all" ? "All_Months" : targetMonth;
-    doc.save(`Salary_Audit_${selectedEmpId}_${activeMonthNameSlug}_${targetYear}.pdf`);
+
+    const empProfile: PdfPartyDetails | undefined = empTarget
+      ? {
+          heading: "EMPLOYEE PROFILE / কর্মচারীর তথ্য",
+          name: empTarget.name,
+          badge: empTarget.status.toUpperCase(),
+          accentColor: "#0284c7",
+          fields: [
+            { label: "Designation", value: empTarget.role },
+            { label: "Department", value: empTarget.department || "General" },
+            { label: "Basic Salary", value: `৳${empTarget.salary.toLocaleString()}/mo`, mono: true, highlight: "blue" },
+            { label: "Join Date", value: empTarget.joinedDate || "N/A", mono: true },
+          ],
+        }
+      : undefined;
+
+    await exportStructuredPdf({
+      fileName: `Salary_Audit_${selectedEmpId}_${activeMonthNameSlug}_${targetYear}.pdf`,
+      title: "STAFF DISBURSEMENT & PAYROLL AUDIT REPORT",
+      subtitle: `HR & Payroll Department • Year ${targetYear} • ${activeMonthName}`,
+      docType: "PAYROLL AUDIT",
+      accentColor: "#0284c7",
+      company: {
+        companyName,
+        companyAddress,
+        companyPhone,
+        companyEmail,
+      },
+      metaRight: [
+        { label: "Year", value: `${targetYear}` },
+        { label: "Month", value: activeMonthName },
+      ],
+      partyDetails: empProfile,
+      tables: [
+        {
+          title: "Payment History Disbursement Records",
+          columns: [
+            { header: "Disbursement Date", mono: true },
+            { header: "Employee Target" },
+            { header: "Ledger Account" },
+            { header: "Method" },
+            { header: "Amount Paid", align: "right", mono: true },
+            { header: "Reference Note" },
+          ],
+          rows: filteredTxs.map((tx) => {
+            const empObj = employees.find((e) => e.id === tx.employeeId);
+            return [
+              format(new Date(tx.date), "dd MMM yyyy"),
+              { text: empObj?.name || "Unknown", subtext: empObj ? `${empObj.role}${empObj.department ? ` • ${empObj.department}` : ""}` : undefined, bold: true },
+              tx.category === "Staff Salary" ? "Staff Salary" : tx.category === "Employee Advance" ? "Employee Advance" : tx.category,
+              tx.paymentMethod,
+              { text: `৳${tx.amount.toLocaleString()}`, bold: true },
+              tx.notes || "-",
+            ];
+          }),
+        },
+        buildGlobalLedgerSummarySection(globalLedgerTotals),
+      ],
+      showSignatures: true,
+    });
   };
 
   return (
     <div className="space-y-6 animate-in slide-in-from-bottom-5 duration-300">
       {/* Filters Panel */}
-      <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 dark:border-slate-800 space-y-4">
+      <div className="bg-white p-6 rounded-3xl shadow-xs border border-slate-200 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Users className="w-5 h-5 text-slate-800 dark:text-slate-205" />
-            <span className="text-lg font-extrabold text-slate-900 dark:text-neutral-100">
+            <Users className="w-5 h-5 text-slate-800" />
+            <span className="text-lg font-extrabold text-slate-900">
               {language === "bn" ? "বেতন ও অগ্রিম লেজার ফিল্টার" : "Staff Payroll Ledger Filters"}
             </span>
           </div>
@@ -2181,6 +1850,7 @@ function SalaryFilterWiseReport({ employees, transactions, companyName, companyA
                 <option value="2024">2024</option>
                 <option value="2025">2025</option>
                 <option value="2026">2026</option>
+                <option value="2027">2027</option>
               </select>
               <div className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500">
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="w-3.5 h-3.5">
@@ -2226,23 +1896,23 @@ function SalaryFilterWiseReport({ employees, transactions, companyName, companyA
       </div>
 
       {/* KPI Stats Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
         {/* Base / Rate Card */}
-        <div className="bg-white border border-slate-100 p-6 rounded-3xl flex flex-col justify-between shadow-xs">
-          <div>
+        <div className="bg-white border border-slate-100 p-5 sm:p-6 rounded-3xl flex flex-col justify-between shadow-xs kpi-card">
+          <div className="min-w-0">
             <p className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest mb-1.5">
               {empTarget 
                 ? (language === "bn" ? "মাসিক বেতন হার" : "Target Monthly Salary") 
                 : (language === "bn" ? "সম্মিলিত মাসিক সক্রিয় বেতন" : "Combined Monthly Base Payroll")}
             </p>
-            <p className="text-2xl font-black text-slate-950">
+            <p className="kpi-value font-black text-slate-950 font-mono">
               {empTarget 
                 ? formatCurrency(empTarget.salary) 
                 : formatCurrency(employees.filter(e => e.status === "active").reduce((sum, e) => sum + (e.salary || 0), 0))}
             </p>
           </div>
           {empTarget ? (
-            <div className="text-[10px] text-slate-500 font-bold mt-3 uppercase border-t border-slate-50 pt-2 flex items-center justify-between">
+            <div className="text-[10px] text-slate-500 font-bold mt-3 uppercase border-t border-slate-50 pt-2 flex flex-wrap items-center justify-between gap-2">
               <span>{language === "bn" ? "পদবী: " : "Designation: "} {empTarget.role}</span>
               <span>{empTarget.department || "General"}</span>
             </div>
@@ -2254,33 +1924,33 @@ function SalaryFilterWiseReport({ employees, transactions, companyName, companyA
         </div>
 
         {/* Salaries paid card */}
-        <div className="bg-emerald-50/50 border border-emerald-100/70 p-6 rounded-3xl flex items-center justify-between shadow-xs">
-          <div>
+        <div className="bg-emerald-50/50 border border-emerald-100/70 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 shadow-xs kpi-card">
+          <div className="min-w-0 flex-1">
             <p className="text-[10px] font-extrabold text-emerald-800 uppercase tracking-widest mb-1">
               {language === "bn" ? "মোট বেতন প্রদান (ফিল্টার)" : "Total Salary Paid (Period)"}
             </p>
-            <p className="text-2xl font-black text-emerald-950">{formatCurrency(totalSalaryPayout)}</p>
+            <p className="kpi-value font-black text-emerald-950 font-mono">{formatCurrency(totalSalaryPayout)}</p>
             <div className="text-[10px] text-emerald-600 font-bold uppercase mt-1">
               {filteredTxs.filter(tx => tx.category === "Salary" || tx.category === "Staff Salary").length} {language === "bn" ? "টি অ্যাকাউন্ট এন্ট্রি" : "ledger accounts paid"}
             </div>
           </div>
-          <div className="w-12 h-12 bg-emerald-100 text-emerald-700 rounded-2xl flex items-center justify-center">
+          <div className="w-10 h-10 sm:w-12 sm:h-12 bg-emerald-100 text-emerald-700 rounded-2xl flex items-center justify-center shrink-0">
             <CheckCircle2 className="w-5 h-5" />
           </div>
         </div>
 
         {/* Advances Given Card */}
-        <div className="bg-amber-50/50 border border-amber-100/70 p-6 rounded-3xl flex items-center justify-between shadow-xs">
-          <div>
+        <div className="bg-amber-50/50 border border-amber-100/70 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 shadow-xs sm:col-span-2 lg:col-span-1 kpi-card">
+          <div className="min-w-0 flex-1">
             <p className="text-[10px] font-extrabold text-amber-800 uppercase tracking-widest mb-1">
               {language === "bn" ? "মোট অগ্রিম উত্তোলন (ফিল্টার)" : "Total Advances Issued"}
             </p>
-            <p className="text-2xl font-black text-amber-950">{formatCurrency(totalAdvancePayout)}</p>
+            <p className="kpi-value font-black text-amber-950 font-mono">{formatCurrency(totalAdvancePayout)}</p>
             <div className="text-[10px] text-amber-600 font-bold uppercase mt-1">
               {filteredTxs.filter(tx => tx.category === "Salary Advance" || tx.category === "Staff Advance" || tx.category === "Employee Advance").length} {language === "bn" ? "বার অগ্রিম উত্তোলন" : "disbursement events"}
             </div>
           </div>
-          <div className="w-12 h-12 bg-amber-100 text-amber-700 rounded-2xl flex items-center justify-center">
+          <div className="w-10 h-10 sm:w-12 sm:h-12 bg-amber-100 text-amber-700 rounded-2xl flex items-center justify-center shrink-0">
             <Info className="w-5 h-5" />
           </div>
         </div>
@@ -2331,7 +2001,7 @@ function SalaryFilterWiseReport({ employees, transactions, companyName, companyA
               {language === "bn" ? "নির্বাচিত ফিল্টার অনুযায়ী বেতন ও অগ্রিমের বিস্তারিত তালিকা" : `Detailed records matching active filters for ${targetMonth !== "all" ? monthsList.find(m => m.value === targetMonth)?.label : ""} ${targetYear}`}
             </p>
           </div>
-          <span className="text-[10px] bg-slate-50 border border-slate-100 text-slate-650 px-2.5 py-1 rounded-md font-bold">
+          <span className="text-[10px] bg-slate-50 border border-slate-100 text-slate-600 px-2.5 py-1 rounded-md font-bold">
             {filteredTxs.length} {language === "bn" ? "টি রেকর্ড পাওয়া গেছে" : "records captured"}
           </span>
         </div>
@@ -2489,116 +2159,87 @@ function SupplierPaymentsReport({ suppliers, supplierTransactions, companyName, 
     }
   }, [exportSupplierCSV, onRegisterExporter]);
 
-  const downloadSupplierPDF = () => {
-    const doc = new jsPDF("p", "mm", "a4");
-    
-    doc.setFillColor(15, 23, 42);
-    doc.rect(0, 0, 210, 38, "F");
+  const downloadSupplierPDF = async () => {
+    const supplierDossier: PdfPartyDetails = selectedSupObj
+      ? {
+          heading: "SUPPLIER CONTRACT DOSSIER / সরবরাহকারীর তথ্য",
+          name: selectedSupObj.name,
+          badge: `${selectedSupObj.code} • ${selectedSupObj.status.toUpperCase()}`,
+          accentColor: "#0284c7",
+          fields: [
+            { label: "Mobile", value: selectedSupObj.mobile || "—" },
+            { label: "Email", value: selectedSupObj.email || "—" },
+            { label: "Address", value: selectedSupObj.address || "—" },
+            { label: "Country", value: selectedSupObj.country || "Bangladesh" },
+            { label: "Gross Purchases", value: `৳${totalPurchasesOverall.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, mono: true },
+            { label: "Payments Made", value: `৳${totalPaymentsOverall.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, mono: true, highlight: "green" },
+            { label: "Opening Balance", value: `৳${totalOpeningBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, mono: true },
+            { label: "Outstanding Due", value: `৳${totalOutstandingDue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, mono: true, highlight: "red" },
+          ],
+        }
+      : {
+          heading: "COMBINED SUPPLIERS DOSSIER / সকল সরবরাহকারী সারসংক্ষেপ",
+          name: "ALL REGISTERED SUPPLIERS",
+          badge: `${suppliers.filter((s) => s.status === "active").length} ACTIVE`,
+          accentColor: "#0284c7",
+          fields: [
+            { label: "Range", value: `${startDate} to ${endDate}`, mono: true },
+            { label: "Generated", value: format(new Date(), "yyyy-MM-dd"), mono: true },
+            { label: "Combined Purchases", value: `৳${totalPurchasesOverall.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, mono: true },
+            { label: "Combined Payments", value: `৳${totalPaymentsOverall.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, mono: true, highlight: "green" },
+            { label: "Combined Returns", value: `৳${totalReturnsOverall.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, mono: true, highlight: "amber" },
+            { label: "Combined Remaining Due", value: `৳${totalOutstandingDue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, mono: true, highlight: "red" },
+          ],
+        };
 
-    doc.setTextColor(255);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(18);
-    doc.text("SUPPLIER ACCOUNT STATEMENT", 14, 16);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(203, 213, 225);
-    doc.text(`${companyName.toUpperCase()} • ${companyAddress}`, 14, 23);
-    doc.text(`Issuer: Procurement Admin || Range: ${startDate} to ${endDate}`, 14, 28);
-
-    doc.setFillColor(14, 165, 233);
-    doc.rect(0, 38, 210, 2, "F");
-
-    if (selectedSupObj) {
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(10);
-      doc.setTextColor(51, 65, 85);
-      doc.text("SUPPLIER CONTRACT DOSSIER", 14, 49);
-
-      doc.setFillColor(248, 250, 252);
-      doc.rect(14, 53, 182, 26, "F");
-
-      doc.setFontSize(8);
-      doc.setTextColor(71, 85, 105);
-      doc.text(`Supplier: ${selectedSupObj.name} (${selectedSupObj.code})`, 18, 59);
-      doc.text(`Mobile Num: ${selectedSupObj.mobile || "—"}`, 18, 64);
-      doc.text(`Corporate Email: ${selectedSupObj.email || "—"}`, 18, 69);
-      doc.text(`Street Address: ${selectedSupObj.address || "—"}`, 18, 74);
-
-      doc.text(`Gross Purchases: BDT ${totalPurchasesOverall.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 115, 59);
-      doc.text(`Outstanding Due Balance: BDT ${totalOutstandingDue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 115, 64);
-      doc.text(`Payments Made: BDT ${totalPaymentsOverall.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 115, 69);
-      doc.text(`Overall Status: ${selectedSupObj.status.toUpperCase()}`, 115, 74);
-    } else {
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(10);
-      doc.setTextColor(51, 65, 85);
-      doc.text("COMBINED SUPPLIERS DOSSIER", 14, 49);
-
-      doc.setFillColor(248, 250, 252);
-      doc.rect(14, 53, 182, 26, "F");
-
-      doc.setFontSize(8);
-      doc.setTextColor(71, 85, 105);
-      doc.text(`Vendor Scope: ALL REGISTERED SUPPLIERS`, 18, 59);
-      doc.text(`Active Count: ${suppliers.filter(s => s.status === "active").length} Suppliers`, 18, 64);
-      doc.text(`Record Logs Range: ${startDate} to ${endDate}`, 18, 69);
-      doc.text(`Generated Date: ${format(new Date(), "yyyy-MM-dd")}`, 18, 74);
-
-      doc.text(`Combined Gross Purchases: BDT ${totalPurchasesOverall.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 115, 59);
-      doc.text(`Combined Outstanding Dues: BDT ${totalOutstandingDue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 115, 64);
-      doc.text(`Combined Total Payments: BDT ${totalPaymentsOverall.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 115, 69);
-      doc.text(`Overall Status: CONSOLIDATED AUDIT`, 115, 74);
-    }
-
-    const startTableY = 88;
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(51, 65, 85);
-    doc.text("SUPPLIER ACCOUNT TRANSACTION HISTORY", 14, startTableY);
-
-    const tableRows = filteredSTxs.length > 0
-      ? filteredSTxs.map(tx => [
-          tx.date,
-          suppliers.find(s => s.id === tx.supplierId)?.name || "Unknown",
-          (tx.type || "").toUpperCase(),
-          tx.refNo,
-          `BDT ${(tx.totalAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-          `BDT ${(tx.paidAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-          tx.paymentMethod || "—"
-        ])
-      : [["—", "—", "—", "—", "BDT 0.00", "BDT 0.00", "No transaction records found in chosen filter"]];
-
-    autoTable(doc, {
-      startY: startTableY + 4,
-      head: [["Tx Date", "Supplier Target", "Tx Type", "Reference No", "Gross Total", "Paid Amount", "Method"]],
-      body: tableRows,
-      theme: "striped",
-      headStyles: {
-        fillColor: [15, 23, 42],
-        textColor: [255, 255, 255],
-        fontSize: 7.5,
-        fontStyle: "bold",
-        halign: "left"
+    await exportStructuredPdf({
+      fileName: `Supplier_Ledger_${selectedSupId}.pdf`,
+      title: "SUPPLIER ACCOUNT STATEMENT & LEDGER",
+      subtitle: `Procurement Audit • Range: ${startDate} to ${endDate}`,
+      docType: "SUPPLIER STATEMENT",
+      accentColor: "#0284c7",
+      company: {
+        companyName,
+        companyAddress,
+        companyPhone,
+        companyEmail,
       },
-      bodyStyles: {
-        fontSize: 7.5,
-        textColor: [51, 65, 81]
-      },
-      columnStyles: {
-        4: { halign: "right", fontStyle: "bold" },
-        5: { halign: "right", fontStyle: "bold" }
-      },
-      styles: {
-        font: "helvetica",
-        cellPadding: 3
-      }
+      metaRight: [
+        { label: "Period", value: `${startDate} to ${endDate}` },
+        { label: "Entries", value: `${filteredSTxs.length}` },
+      ],
+      partyDetails: supplierDossier,
+      tables: [
+        {
+          title: "Supplier Account Transaction History",
+          columns: [
+            { header: "Tx Date", mono: true },
+            { header: "Supplier Target" },
+            { header: "Tx Type", align: "center" },
+            { header: "Reference No", mono: true },
+            { header: "Gross Total", align: "right", mono: true },
+            { header: "Paid Amount", align: "right", mono: true },
+            { header: "Method" },
+          ],
+          rows: filteredSTxs.map((tx) => {
+            const supObj = suppliers.find((s) => s.id === tx.supplierId);
+            const supMeta = supObj ? [supObj.code, supObj.mobile, supObj.address].filter(Boolean).join(" • ") : undefined;
+            return [
+              tx.date,
+              { text: supObj?.name || "Unknown", subtext: supMeta, bold: true },
+              { text: (tx.type || "").toUpperCase(), bold: true, align: "center" },
+              tx.refNo,
+              { text: `৳${(tx.totalAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true },
+              { text: `৳${(tx.paidAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: "#047857", bold: true },
+              tx.paymentMethod || "—",
+            ];
+          }),
+          emptyMessage: "No transaction records found in chosen filter.",
+        },
+        buildGlobalLedgerSummarySection(globalLedgerTotals),
+      ],
+      showSignatures: true,
     });
-
-    const finalY = (doc as any).lastAutoTable.finalY + 8;
-    addPdfGlobalLedgerSummary(doc, globalLedgerTotals, finalY);
-
-    doc.save(`Supplier_Ledger_${selectedSupId}.pdf`);
   };
 
   return (
@@ -2658,10 +2299,10 @@ function SupplierPaymentsReport({ suppliers, supplierTransactions, companyName, 
       </div>
 
       {/* Metrics Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-slate-50 border border-slate-200 p-6 rounded-3xl">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+        <div className="bg-slate-50 border border-slate-200 p-5 sm:p-6 rounded-3xl kpi-card">
           <p className="text-[10px] font-extrabold text-slate-500 uppercase tracking-widest mb-1">Contract Outstanding Due</p>
-          <p className="text-2xl font-black text-slate-900">
+          <p className="kpi-value font-black text-slate-900 font-mono">
             {formatCurrency(totalOutstandingDue)}
           </p>
           {selectedSupObj ? (
@@ -2671,22 +2312,22 @@ function SupplierPaymentsReport({ suppliers, supplierTransactions, companyName, 
           )}
         </div>
 
-        <div className="bg-indigo-50 border border-indigo-100 p-6 rounded-3xl flex items-center justify-between">
-          <div>
-            <p className="text-[10px] font-extrabold text-indigo-850 uppercase tracking-widest mb-1">Gross Purchases Total</p>
-            <p className="text-2xl font-black text-indigo-950">{formatCurrency(totalPurchasesOverall)}</p>
+        <div className="bg-indigo-50 border border-indigo-100 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 kpi-card">
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] font-extrabold text-indigo-800 uppercase tracking-widest mb-1">Gross Purchases Total</p>
+            <p className="kpi-value font-black text-indigo-950 font-mono">{formatCurrency(totalPurchasesOverall)}</p>
           </div>
-          <div className="w-11 h-11 bg-indigo-100 rounded-full flex items-center justify-center text-indigo-600">
+          <div className="w-10 h-10 sm:w-11 sm:h-11 bg-indigo-100 rounded-full flex items-center justify-center text-indigo-600 shrink-0">
             <ShoppingCart className="w-5 h-5" />
           </div>
         </div>
 
-        <div className="bg-teal-50 border border-teal-100 p-6 rounded-3xl flex items-center justify-between">
-          <div>
-            <p className="text-[10px] font-extrabold text-teal-850 uppercase tracking-widest mb-1">Total Payments Made</p>
-            <p className="text-2xl font-black text-teal-950">{formatCurrency(totalPaymentsOverall)}</p>
+        <div className="bg-teal-50 border border-teal-100 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 sm:col-span-2 lg:col-span-1 kpi-card">
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] font-extrabold text-teal-800 uppercase tracking-widest mb-1">Total Payments Made</p>
+            <p className="kpi-value font-black text-teal-950 font-mono">{formatCurrency(totalPaymentsOverall)}</p>
           </div>
-          <div className="w-11 h-11 bg-teal-100 text-teal-600 rounded-full flex items-center justify-center">
+          <div className="w-10 h-10 sm:w-11 sm:h-11 bg-teal-100 text-teal-600 rounded-full flex items-center justify-center shrink-0">
             <CheckCircle2 className="w-5 h-5" />
           </div>
         </div>
@@ -2694,7 +2335,8 @@ function SupplierPaymentsReport({ suppliers, supplierTransactions, companyName, 
 
       {/* Transactions Journal table */}
       <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
-        <table className="w-full text-left">
+        <div className="overflow-x-auto">
+        <table className="w-full text-left min-w-[750px]">
           <thead>
             <tr className="bg-slate-50/70">
               <th className="px-6 py-4 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest border-b border-gray-100">Tx Date</th>
@@ -2713,7 +2355,7 @@ function SupplierPaymentsReport({ suppliers, supplierTransactions, companyName, 
                 <td className="px-6 py-4 whitespace-nowrap">
                   <p className="font-bold text-slate-900">{tx.date}</p>
                 </td>
-                <td className="px-6 py-4 whitespace-nowrap font-semibold text-slate-805">
+                <td className="px-6 py-4 whitespace-nowrap font-semibold text-slate-800">
                   {suppliers.find(s => s.id === tx.supplierId)?.name || "Unknown"}
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap">
@@ -2754,6 +2396,7 @@ function SupplierPaymentsReport({ suppliers, supplierTransactions, companyName, 
             )}
           </tbody>
         </table>
+        </div>
       </div>
     </div>
   );
@@ -2822,104 +2465,88 @@ function PurchaseReportSection({ suppliers, purchases, supplierTransactions, com
   }, [exportPurchaseCSV, onRegisterExporter]);
   const totalOutstandingDue = totalDueAmt;
 
-  const downloadPurchaseReportPDF = () => {
-    const doc = new jsPDF("p", "mm", "a4");
+  const downloadPurchaseReportPDF = async () => {
+    const selectedSupplierObj = selectedSupId !== "all" ? suppliers.find((s) => s.id === selectedSupId) : undefined;
+    const partyDetails: PdfPartyDetails | undefined = selectedSupplierObj
+      ? {
+          heading: "SUPPLIER DETAILS / সরবরাহকারীর বিস্তারিত তথ্য",
+          name: selectedSupplierObj.name,
+          badge: `${selectedSupplierObj.code} • ${selectedSupplierObj.status.toUpperCase()}`,
+          accentColor: "#0284c7",
+          fields: [
+            { label: "Mobile", value: selectedSupplierObj.mobile || "—" },
+            { label: "Email", value: selectedSupplierObj.email || "—" },
+            { label: "Address", value: selectedSupplierObj.address || "—" },
+            { label: "Country", value: selectedSupplierObj.country || "Bangladesh" },
+          ],
+        }
+      : undefined;
 
-    doc.setFillColor(15, 23, 42);
-    doc.rect(0, 0, 210, 38, "F");
-
-    doc.setTextColor(255);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(18);
-    doc.text("PURCHASE STATISTICAL METRIC AUDIT", 14, 16);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(203, 213, 225);
-    doc.text(`${companyName.toUpperCase()} • ${companyAddress}`, 14, 23);
-    doc.text(`Issuer: Operations Hub || Date Range: ${startDate} to ${endDate}`, 14, 28);
-
-    doc.setFillColor(14, 165, 233);
-    doc.rect(0, 38, 210, 2, "F");
-
-    // Metrics Cards
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(51, 65, 85);
-    doc.text("PURCHASE LOGISTICS LEDGER STANDINGS", 14, 49);
-
-    const metrics = [
-      { label: "Gross Purchase Cost", val: `BDT ${totalPurchaseAmt.toLocaleString()}` },
-      { label: "Settled Paid Cash", val: `BDT ${totalPaidAmt.toLocaleString()}` },
-      { label: "Outstanding Dues", val: `BDT ${totalOutstandingDue.toLocaleString()}` }
-    ];
-
-    let metricX = 14;
-    metrics.forEach(m => {
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(226, 232, 240);
-      doc.rect(metricX, 53, 56, 20, "FD");
-
-      doc.setFillColor(15, 23, 42); // slate block top line
-      doc.rect(metricX, 53, 56, 1, "F");
-
-      doc.setTextColor(148, 163, 184);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(6.5);
-      doc.text(m.label.toUpperCase(), metricX + 3, 59);
-
-      doc.setTextColor(15, 23, 42);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(9);
-      doc.text(m.val, metricX + 3, 67);
-
-      metricX += 61;
+    await exportStructuredPdf({
+      fileName: `Purchase_Audit_${startDate}_to_${endDate}.pdf`,
+      title: "PURCHASE STATISTICAL METRIC AUDIT",
+      subtitle: `Procurement Ledger • Date Range: ${startDate} to ${endDate}`,
+      docType: "PURCHASE AUDIT",
+      accentColor: "#0284c7",
+      company: {
+        companyName,
+        companyAddress,
+        companyPhone,
+        companyEmail,
+      },
+      metaRight: [
+        { label: "Date Range", value: `${startDate} to ${endDate}` },
+        { label: "Status Filter", value: paymentStatus.toUpperCase() },
+      ],
+      partyDetails,
+      kpis: [
+        { label: "Gross Purchase Cost", value: `৳${totalPurchaseAmt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, tone: "slate" },
+        { label: "Settled Paid Cash", value: `৳${totalPaidAmt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, tone: "emerald" },
+        { label: "Outstanding Dues", value: `৳${totalOutstandingDue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, tone: "rose" },
+      ],
+      tables: [
+        {
+          title: `Purchase Invoices & Supplier Ledger (${filteredPurchases.length})`,
+          columns: [
+            { header: "Inv Date", mono: true },
+            { header: "Invoice No", mono: true },
+            { header: "Supplier Target" },
+            { header: "Gross Cost", align: "right", mono: true },
+            { header: "Paid Amount", align: "right", mono: true },
+            { header: "Remaining Due", align: "right", mono: true },
+            { header: "Method" },
+            { header: "Invoice Remarks" },
+          ],
+          rows: filteredPurchases.map((p) => {
+            const supObj = suppliers.find((s) => s.id === p.supplierId);
+            const supSub = supObj ? [supObj.code, supObj.mobile, supObj.address].filter(Boolean).join(" • ") : undefined;
+            return [
+              p.date,
+              { text: p.refNo, bold: true },
+              { text: p.supplierName || supObj?.name || "Unknown", subtext: supSub, bold: true },
+              { text: `৳${(p.totalAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true },
+              { text: `৳${(p.paidAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: "#047857", bold: true },
+              { text: `৳${(p.dueAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: (p.dueAmount || 0) > 0 ? "#be123c" : "#047857", bold: true },
+              p.paymentMethod || "—",
+              p.notes || "-",
+            ];
+          }),
+          totalsRow: [
+            { text: `TOTAL (${filteredPurchases.length})`, bold: true },
+            "",
+            "",
+            { text: `৳${totalPurchaseAmt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true },
+            { text: `৳${totalPaidAmt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: "#047857", bold: true },
+            { text: `৳${totalOutstandingDue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: "#be123c", bold: true },
+            "",
+            "",
+          ],
+          emptyMessage: "No purchase records found in selected range.",
+        },
+        buildGlobalLedgerSummarySection(globalLedgerTotals),
+      ],
+      showSignatures: true,
     });
-
-    const tableRows = filteredPurchases.length > 0
-      ? filteredPurchases.map(p => [
-          p.date,
-          p.refNo,
-          p.supplierName,
-          `BDT ${(p.totalAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-          `BDT ${(p.paidAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-          `BDT ${(p.dueAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-          p.paymentMethod || "—",
-          p.notes || "-"
-        ])
-      : [["—", "—", "No purchase records found in selected range", "BDT 0.00", "BDT 0.00", "BDT 0.00", "—", "—"]];
-
-    autoTable(doc, {
-      startY: 84,
-      head: [["Inv Date", "Invoice No", "Supplier Target", "Gross Cost", "Paid Amount", "Remaining Due", "Method", "Invoice Remarks"]],
-      body: tableRows,
-      theme: "striped",
-      headStyles: {
-        fillColor: [15, 23, 42],
-        textColor: [255, 255, 255],
-        fontSize: 7.5,
-        fontStyle: "bold",
-        halign: "left"
-      },
-      bodyStyles: {
-        fontSize: 7.5,
-        textColor: [51, 65, 81]
-      },
-      columnStyles: {
-        3: { halign: "right", fontStyle: "bold" },
-        4: { halign: "right", fontStyle: "bold" },
-        5: { halign: "right", fontStyle: "bold" }
-      },
-      styles: {
-        font: "helvetica",
-        cellPadding: 3
-      }
-    });
-
-    const finalY = (doc as any).lastAutoTable.finalY + 8;
-    addPdfGlobalLedgerSummary(doc, globalLedgerTotals, finalY);
-
-    doc.save(`Purchase_Audit_${startDate}_to_${endDate}.pdf`);
   };
 
   return (
@@ -2993,29 +2620,29 @@ function PurchaseReportSection({ suppliers, purchases, supplierTransactions, com
       </div>
 
       {/* Statistics breakdown */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-slate-50 border border-slate-200 p-6 rounded-3xl">
-          <p className="text-[10px] font-extrabold text-slate-505 uppercase tracking-widest mb-1">Period Purchase Valuation</p>
-          <p className="text-2xl font-black text-slate-900">{formatCurrency(totalPurchaseAmt)}</p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+        <div className="bg-slate-50 border border-slate-200 p-5 sm:p-6 rounded-3xl kpi-card">
+          <p className="text-[10px] font-extrabold text-slate-500 uppercase tracking-widest mb-1">Period Purchase Valuation</p>
+          <p className="kpi-value font-black text-slate-900 font-mono">{formatCurrency(totalPurchaseAmt)}</p>
           <p className="text-[11px] text-slate-400 font-semibold mt-1 uppercase">aggregated across {filteredPurchases.length} invoices</p>
         </div>
 
-        <div className="bg-green-50 border border-green-100 p-6 rounded-3xl flex items-center justify-between">
-          <div>
+        <div className="bg-green-50 border border-green-100 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 kpi-card">
+          <div className="min-w-0 flex-1">
             <p className="text-[10px] font-extrabold text-green-800 uppercase tracking-widest mb-1">Settled Paid Amount</p>
-            <p className="text-2xl font-black text-green-950">{formatCurrency(totalPaidAmt)}</p>
+            <p className="kpi-value font-black text-green-950 font-mono">{formatCurrency(totalPaidAmt)}</p>
           </div>
-          <div className="w-11 h-11 bg-green-100 text-green-600 rounded-full flex items-center justify-center">
+          <div className="w-10 h-10 sm:w-11 sm:h-11 bg-green-100 text-green-600 rounded-full flex items-center justify-center shrink-0">
             <CheckCircle2 className="w-5 h-5" />
           </div>
         </div>
 
-        <div className="bg-red-50 border border-red-100 p-6 rounded-3xl flex items-center justify-between font-sans">
-          <div>
+        <div className="bg-red-50 border border-red-100 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 font-sans sm:col-span-2 lg:col-span-1 kpi-card">
+          <div className="min-w-0 flex-1">
             <p className="text-[10px] font-extrabold text-red-800 uppercase tracking-widest mb-1">Outstanding Liability (Dues)</p>
-            <p className="text-2xl font-black text-red-950">{formatCurrency(totalOutstandingDue)}</p>
+            <p className="kpi-value font-black text-red-950 font-mono">{formatCurrency(totalOutstandingDue)}</p>
           </div>
-          <div className="w-11 h-11 bg-red-100 text-red-650 rounded-full flex items-center justify-center">
+          <div className="w-10 h-10 sm:w-11 sm:h-11 bg-red-100 text-red-600 rounded-full flex items-center justify-center shrink-0">
             <Info className="w-5 h-5" />
           </div>
         </div>
@@ -3023,7 +2650,8 @@ function PurchaseReportSection({ suppliers, purchases, supplierTransactions, com
 
       {/* Invoice Data Grid */}
       <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden font-sans">
-        <table className="w-full text-left">
+        <div className="overflow-x-auto">
+        <table className="w-full text-left min-w-[750px]">
           <thead>
             <tr className="bg-slate-50/70">
               <th className="px-6 py-4 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest border-b border-gray-100">Invoice Date</th>
@@ -3056,7 +2684,7 @@ function PurchaseReportSection({ suppliers, purchases, supplierTransactions, com
                 </td>
                 <td className={cn(
                   "px-6 py-4 whitespace-nowrap text-right font-black",
-                  p.dueAmount > 0 ? "text-red-650" : "text-slate-400"
+                  p.dueAmount > 0 ? "text-red-600" : "text-slate-400"
                 )}>
                   {formatCurrency(p.dueAmount)}
                 </td>
@@ -3079,6 +2707,7 @@ function PurchaseReportSection({ suppliers, purchases, supplierTransactions, com
             )}
           </tbody>
         </table>
+        </div>
       </div>
     </div>
   );
@@ -3255,130 +2884,75 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
       "Excess Loss (BDT)": e.estimatedDeduction
     }));
 
-  const downloadAttendanceReportPDF = () => {
-    const doc = new jsPDF("p", "mm", "a4");
-    const pageWidth = doc.internal.pageSize.getWidth();
-
-    // Corp Header banner
-    doc.setFillColor(15, 23, 42); // slate bg
-    doc.rect(0, 0, pageWidth, 38, "F");
-
-    doc.setTextColor(255);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(18);
-    doc.text("STAFF ATTENDANCE & LATENESS AUDIT REPORT", 14, 16);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(203, 213, 225);
-    doc.text(`${companyName.toUpperCase()} • ${companyAddress}`, 14, 23);
-    doc.text(`Email: ${companyEmail} • Phone: ${companyPhone}`, 14, 27);
+  const downloadAttendanceReportPDF = async () => {
     const auditPeriodText = filterType === "month" ? `Month of ${selectedMonth}` : `Range from ${startDate} to ${endDate}`;
-    doc.text(`Audit Period: ${auditPeriodText}`, 14, 31);
-
-    doc.setFillColor(14, 165, 233); // sky blue line
-    doc.rect(0, 38, 210, 2, "F");
-
-    // Metrics Row
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(51, 65, 85);
-    doc.text("MONTHLY ATTENDANCE KPI SUMMARY", 14, 49);
-
-    const cards = [
-      { label: "Arrival Late Vol", val: `${totalStoreLate} min` },
-      { label: "Lunch Breach Vol", val: `${totalLunchOvertime} min` },
-      { label: "Lost Productivity", val: `${totalWastedHrs} Hrs` },
-      { label: "Total Deductions", val: `BDT ${totalDeductions.toLocaleString()}` }
-    ];
-
-    let cardX = 14;
-    cards.forEach(c => {
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(226, 232, 240);
-      doc.rect(cardX, 53, 42, 22, "FD");
-
-      doc.setFillColor(15, 23, 42); // dark box accent top line
-      doc.rect(cardX, 53, 42, 1.2, "F");
-
-      doc.setTextColor(148, 163, 184);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(6.5);
-      doc.text(c.label.toUpperCase(), cardX + 3, 59);
-
-      doc.setTextColor(15, 23, 42);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8);
-      doc.text(c.val, cardX + 3, 67);
-
-      cardX += 45;
-    });
-
-    // Entries Table
-    const tableRows = employeePerformance.map(row => [
-      row.name,
-      row.role.toUpperCase(),
-      row.presentDays.toString(),
-      row.absentDays.toString(),
-      row.leaveDays.toString(),
-      row.lateDays.toString(),
-      `${row.totalWastedMinutes} min`,
-      `BDT ${row.estimatedDeduction.toLocaleString()}`
-    ]);
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(51, 65, 85);
-    doc.text("EMPLOYEE PRODUCTIVITY & LATENESS LEDGER", 14, 85);
-
-    autoTable(doc, {
-      startY: 89,
-      head: [["Employee Name", "Designation", "Present", "Absent", "Leave", "Late Days", "Time Wasted", "Fine Deduction"]],
-      body: tableRows,
-      theme: "striped",
-      headStyles: {
-        fillColor: [15, 23, 42],
-        textColor: [255, 255, 255],
-        fontSize: 8,
-        fontStyle: "bold",
-        halign: "left"
-      },
-      bodyStyles: {
-        fontSize: 7.5,
-        textColor: [51, 65, 85]
-      },
-      columnStyles: {
-        2: { halign: "center" },
-        3: { halign: "center" },
-        4: { halign: "center" },
-        5: { halign: "center" },
-        6: { halign: "right" },
-        7: { halign: "right", fontStyle: "bold", textColor: [185, 28, 28] }
-      },
-      styles: {
-        font: "helvetica",
-        cellPadding: 3.5
-      }
-    });
-
-    const finalY = (doc as any).lastAutoTable.finalY + 8;
-    addPdfGlobalLedgerSummary(doc, globalLedgerTotals, finalY);
-
-    const postSummaryY = (doc as any).lastAutoTable.finalY + 15;
-    if (postSummaryY < 260) {
-      doc.setDrawColor(200, 200, 200);
-      doc.line(14, postSummaryY + 15, 64, postSummaryY + 15);
-      doc.line(pageWidth - 14 - 50, postSummaryY + 15, pageWidth - 14, postSummaryY + 15);
-
-      doc.setFontSize(7.5);
-      doc.setFont("helvetica", "bold");
-      doc.setTextColor(115, 115, 115);
-      doc.text("AUDITOR SIGNATURE", 14, postSummaryY + 19);
-      doc.text("AUTHORIZED REPRESENTATIVE", pageWidth - 14, postSummaryY + 19, { align: "right" });
-    }
-
     const docSuffix = filterType === "month" ? selectedMonth : `${startDate}_to_${endDate}`;
-    doc.save(`Attendance_Audit_Report_${docSuffix}.pdf`);
+
+    await exportStructuredPdf({
+      fileName: `Attendance_Audit_Report_${docSuffix}.pdf`,
+      docType: "ATTENDANCE AUDIT",
+      title: "STAFF ATTENDANCE & LATENESS AUDIT REPORT",
+      subtitle: `Audit Period: ${auditPeriodText}`,
+      accentColor: "#0284c7",
+      orientation: "portrait",
+      company: {
+        companyName,
+        companyAddress,
+        companyPhone,
+        companyEmail,
+      },
+      metaRight: [
+        { label: "Audit Period", value: auditPeriodText },
+        { label: "Staff Evaluated", value: String(employeePerformance.length) },
+      ],
+      kpis: [
+        { label: "Arrival Late Vol", value: `${totalStoreLate} min`, tone: "amber" },
+        { label: "Lunch Breach Vol", value: `${totalLunchOvertime} min`, tone: "rose" },
+        { label: "Lost Productivity", value: `${totalWastedHrs} Hrs`, tone: "slate" },
+        { label: "Total Deductions", value: `৳${totalDeductions.toLocaleString()}`, tone: "rose" },
+      ],
+      tables: [
+        {
+          title: "Employee Productivity & Lateness Ledger",
+          accentColor: "#0f172a",
+          columns: [
+            { header: "Employee Name", width: "24%" },
+            { header: "Designation", width: "16%" },
+            { header: "Present", align: "center", mono: true },
+            { header: "Absent", align: "center", mono: true },
+            { header: "Leave", align: "center", mono: true },
+            { header: "Late Days", align: "center", mono: true },
+            { header: "Time Wasted", align: "right", mono: true },
+            { header: "Fine Deduction", align: "right", mono: true },
+          ],
+          rows: employeePerformance.map((row) => [
+            { text: row.name, bold: true },
+            row.role.toUpperCase(),
+            { text: row.presentDays.toString(), align: "center", mono: true },
+            { text: row.absentDays.toString(), align: "center", mono: true },
+            { text: row.leaveDays.toString(), align: "center", mono: true },
+            { text: row.lateDays.toString(), align: "center", mono: true },
+            { text: `${row.totalWastedMinutes} min`, align: "right", mono: true },
+            { text: `৳${row.estimatedDeduction.toLocaleString()}`, bold: true, color: "#be123c", align: "right", mono: true },
+          ]),
+          totalsRow: [
+            { text: `TOTAL (${employeePerformance.length} STAFF)`, bold: true },
+            "",
+            "",
+            "",
+            "",
+            "",
+            { text: `${totalWastedHrs} Hrs`, bold: true, align: "right", mono: true },
+            { text: `৳${totalDeductions.toLocaleString()}`, bold: true, color: "#be123c", align: "right", mono: true },
+          ],
+          emptyMessage: "No employee attendance records found for this period.",
+        },
+        buildGlobalLedgerSummarySection(globalLedgerTotals),
+      ],
+      showSignatures: true,
+      signatureLeft: "AUDITOR SIGNATURE",
+      signatureRight: "AUTHORIZED REPRESENTATIVE",
+    });
   };
 
   const handleAskGemini = async () => {
@@ -3417,21 +2991,20 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
     return rawText.split("\n").map((line, i) => {
       // Headings
       if (line.startsWith("### ")) {
-        return <h5 key={i} className="text-sm font-bold text-gray-900 dark:text-neutral-100 mt-4 mb-1.5 uppercase tracking-wide border-b border-gray-100 dark:border-zinc-850 pb-1">{line.replace("### ", "")}</h5>;
+        return <h5 key={i} className="text-sm font-bold text-slate-900 mt-4 mb-1.5 uppercase tracking-wide border-b border-slate-200 pb-1">{line.replace("### ", "")}</h5>;
       }
       if (line.startsWith("## ")) {
-        return <h4 key={i} className="text-base font-black text-gray-950 dark:text-white mt-5 mb-2 border-l-2 border-[#D12765] pl-2">{line.replace("## ", "")}</h4>;
+        return <h4 key={i} className="text-base font-black text-slate-900 mt-5 mb-2 border-l-2 border-[#D12765] pl-2">{line.replace("## ", "")}</h4>;
       }
       if (line.startsWith("# ")) {
-        return <h3 key={i} className="text-lg font-black text-gray-950 dark:text-white mt-6 mb-3 tracking-tight">{line.replace("# ", "")}</h3>;
+        return <h3 key={i} className="text-lg font-black text-slate-900 mt-6 mb-3 tracking-tight">{line.replace("# ", "")}</h3>;
       }
 
       // List Items
       if (line.startsWith("- ") || line.startsWith("* ")) {
         const textContent = line.replace(/^[-*]\s+/, "");
-        // Format bold fragments
         return (
-          <li key={i} className="ml-5 list-disc text-xs text-slate-650 dark:text-neutral-300 mb-1 leading-relaxed">
+          <li key={i} className="ml-5 list-disc text-xs text-slate-700 mb-1 leading-relaxed">
             {formatBoldText(textContent)}
           </li>
         );
@@ -3440,7 +3013,7 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
       // Normal paragraph line
       if (line.trim() === "") return <div key={i} className="h-2" />;
       return (
-        <p key={i} className="text-xs text-slate-605 dark:text-neutral-300 leading-relaxed mb-1.5">
+        <p key={i} className="text-xs text-slate-700 leading-relaxed mb-1.5">
           {formatBoldText(line)}
         </p>
       );
@@ -3451,7 +3024,7 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
     const parts = text.split(/\*\*([\s\S]*?)\*\*/g);
     return parts.map((part, index) => {
       if (index % 2 === 1) {
-        return <strong key={index} className="font-extrabold text-gray-950 dark:text-white">{part}</strong>;
+        return <strong key={index} className="font-extrabold text-slate-900">{part}</strong>;
       }
       return part;
     });
@@ -3460,28 +3033,28 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
   return (
     <div className="space-y-8 animate-in slide-in-from-bottom-5 duration-300">
       {/* KPI Selection Bar */}
-      <div className="bg-white dark:bg-zinc-900 p-6 sm:p-8 rounded-[32px] shadow-sm border border-slate-100 dark:border-zinc-800/40 flex flex-col md:flex-row items-center justify-between gap-6 transition-colors">
+      <div className="bg-white p-6 rounded-3xl shadow-xs border border-slate-200 flex flex-col md:flex-row items-center justify-between gap-6">
         <div className="flex items-center gap-4">
-          <div className="w-12 h-12 bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/40 rounded-2xl flex items-center justify-center shrink-0">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5 text-rose-600 dark:text-rose-450">
+          <div className="w-12 h-12 bg-rose-50 border border-rose-200 rounded-2xl flex items-center justify-center shrink-0">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5 text-rose-600">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
           </div>
           <div>
-            <h3 className="text-xl font-black text-slate-900 dark:text-neutral-100">Time-Wastage & Lateness Report</h3>
-            <p className="text-xs text-slate-500 font-medium">Monthly audit of daily shift tardiness, lunch break policies, and salary deductions.</p>
+            <h3 className="text-xl font-black text-slate-900">Time-Wastage & Lateness Report</h3>
+            <p className="text-xs text-slate-600 font-medium">Monthly audit of daily shift tardiness, lunch break policies, and salary deductions.</p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
-          <div className="flex bg-slate-100 dark:bg-zinc-950 p-1 rounded-xl">
+          <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
             <button
               onClick={() => setFilterType("month")}
               style={{ minWidth: "70px" }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border-none cursor-pointer ${
                 filterType === "month" 
-                  ? "bg-white dark:bg-zinc-900 text-slate-900 dark:text-white shadow-xs font-extrabold" 
-                  : "text-slate-450 hover:text-slate-700 dark:text-neutral-400 dark:hover:text-white bg-transparent"
+                  ? "bg-white text-slate-900 shadow-xs font-extrabold" 
+                  : "text-slate-600 hover:text-slate-900 bg-transparent"
               }`}
             >
               Month
@@ -3491,8 +3064,8 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
               style={{ minWidth: "100px" }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border-none cursor-pointer ${
                 filterType === "range" 
-                  ? "bg-white dark:bg-zinc-900 text-slate-900 dark:text-white shadow-xs font-extrabold" 
-                  : "text-slate-450 hover:text-slate-700 dark:text-neutral-400 dark:hover:text-white bg-transparent"
+                  ? "bg-white text-slate-900 shadow-xs font-extrabold" 
+                  : "text-slate-600 hover:text-slate-900 bg-transparent"
               }`}
             >
               Date-to-Date
@@ -3504,7 +3077,7 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
               type="month" 
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(e.target.value)}
-              className="px-3 py-2 bg-slate-50 dark:bg-zinc-950 border border-slate-205 dark:border-zinc-800 rounded-xl font-bold text-xs text-gray-950 dark:text-white focus:ring-1 focus:ring-rose-100 outline-none cursor-pointer w-full sm:w-auto"
+              className="px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-xs text-slate-900 outline-none cursor-pointer w-full sm:w-auto"
             />
           ) : (
             <div className="flex items-center gap-1.5 w-full sm:w-auto">
@@ -3512,14 +3085,14 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
                 type="date" 
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
-                className="px-3 py-2 bg-slate-50 dark:bg-zinc-950 border border-slate-205 dark:border-zinc-800 rounded-xl font-bold text-xs text-gray-950 dark:text-white focus:ring-1 focus:ring-rose-100 outline-none cursor-pointer w-full sm:w-auto"
+                className="px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-xs text-slate-900 outline-none cursor-pointer w-full sm:w-auto"
               />
-              <span className="text-gray-400 text-xs font-semibold">to</span>
+              <span className="text-slate-500 text-xs font-semibold">to</span>
               <input 
                 type="date" 
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
-                className="px-3 py-2 bg-slate-50 dark:bg-zinc-950 border border-slate-205 dark:border-zinc-800 rounded-xl font-bold text-xs text-gray-950 dark:text-white focus:ring-1 focus:ring-rose-100 outline-none cursor-pointer w-full sm:w-auto"
+                className="px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-xs text-slate-900 outline-none cursor-pointer w-full sm:w-auto"
               />
             </div>
           )}
@@ -3527,7 +3100,7 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
           <button
             id="download-attendance-pdf-btn"
             onClick={downloadAttendanceReportPDF}
-            className="w-full md:w-auto px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-xs transition-all active:scale-97"
+            className="w-full md:w-auto px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-xs transition-all active:scale-[0.97]"
           >
             <Printer className="w-4 h-4 text-amber-400" />
             <span>Attendance PDF Audit</span>
@@ -3536,56 +3109,56 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
       </div>
 
       {/* Aggregate metrics */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-zinc-900 p-5 rounded-[22px] border border-slate-100 dark:border-zinc-800/50 flex items-center gap-3">
-          <div className="w-10 h-10 bg-amber-50 dark:bg-amber-950/20 text-amber-600 dark:text-amber-450 rounded-xl flex items-center justify-center shrink-0">
+      <div className="grid grid-cols-1 min-[440px]:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4">
+        <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 flex items-center gap-3 kpi-card">
+          <div className="w-10 h-10 bg-amber-50 border border-amber-200 text-amber-600 rounded-xl flex items-center justify-center shrink-0">
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
               <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 01-7.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z" />
             </svg>
           </div>
-          <div>
-            <p className="text-[9px] uppercase font-bold tracking-widest text-slate-400 mb-0.5">Total Store Late</p>
-            <h3 className="text-lg font-black text-slate-900 dark:text-neutral-100 font-mono leading-none">{totalStoreLate} mins</h3>
-            <span className="text-[8px] text-gray-400 font-semibold uppercase">Shift arrival lost</span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] uppercase font-bold tracking-wider text-slate-600 mb-0.5">Total Store Late</p>
+            <h3 className="kpi-value font-black text-slate-900 font-mono">{totalStoreLate} mins</h3>
+            <span className="text-[10px] text-slate-500 font-semibold uppercase">Shift arrival lost</span>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-zinc-900 p-5 rounded-[22px] border border-slate-100 dark:border-zinc-800/50 flex items-center gap-3">
-          <div className="w-10 h-10 bg-orange-50 dark:bg-orange-950/20 text-orange-600 dark:text-orange-450 rounded-xl flex items-center justify-center shrink-0">
+        <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 flex items-center gap-3 kpi-card">
+          <div className="w-10 h-10 bg-orange-50 border border-orange-200 text-orange-600 rounded-xl flex items-center justify-center shrink-0">
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v2.25m6.364.386l-1.591 1.591M21 12h-2.25m-.386 6.364l-1.591-1.591M12 18.75V21m-4.773-4.227l-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0z" />
             </svg>
           </div>
-          <div>
-            <p className="text-[9px] uppercase font-bold tracking-widest text-slate-400 mb-0.5">Lunch Late Break</p>
-            <h3 className="text-lg font-black text-slate-900 dark:text-neutral-100 font-mono leading-none">{totalLunchOvertime} mins</h3>
-            <span className="text-[8px] text-orange-600 font-bold uppercase">{totalLunchBreaches} incidents</span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] uppercase font-bold tracking-wider text-slate-600 mb-0.5">Lunch Late Break</p>
+            <h3 className="kpi-value font-black text-slate-900 font-mono">{totalLunchOvertime} mins</h3>
+            <span className="text-[10px] text-orange-600 font-bold uppercase">{totalLunchBreaches} incidents</span>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-zinc-900 p-5 rounded-[22px] border border-slate-100 dark:border-zinc-800/50 flex items-center gap-3">
-          <div className="w-10 h-10 bg-red-50 dark:bg-red-950/20 text-red-600 dark:text-red-450 rounded-xl flex items-center justify-center shrink-0">
+        <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 flex items-center gap-3 kpi-card">
+          <div className="w-10 h-10 bg-red-50 border border-red-200 text-red-600 rounded-xl flex items-center justify-center shrink-0">
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
           </div>
-          <div>
-            <p className="text-[9px] uppercase font-bold tracking-widest text-slate-400 mb-0.5">Total Wasted Hours</p>
-            <h3 className="text-lg font-black text-slate-900 dark:text-neutral-100 font-mono leading-none">{totalWastedHrs} hours</h3>
-            <span className="text-[8px] text-red-500 font-bold uppercase">Store productivity lost</span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] uppercase font-bold tracking-wider text-slate-600 mb-0.5">Total Wasted Hours</p>
+            <h3 className="kpi-value font-black text-slate-900 font-mono">{totalWastedHrs} hours</h3>
+            <span className="text-[10px] text-red-600 font-bold uppercase">Store productivity lost</span>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-zinc-900 p-5 rounded-[22px] border border-slate-100 dark:border-zinc-800/50 flex items-center gap-3">
-          <div className="w-10 h-10 bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-450 rounded-xl flex items-center justify-center shrink-0">
+        <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 flex items-center gap-3 kpi-card">
+          <div className="w-10 h-10 bg-emerald-50 border border-emerald-200 text-emerald-600 rounded-xl flex items-center justify-center shrink-0">
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
           </div>
-          <div>
-            <p className="text-[9px] uppercase font-bold tracking-widest text-slate-400 mb-0.5">Calculated Deductions</p>
-            <h3 className="text-lg font-black text-emerald-600 dark:text-emerald-400 font-mono leading-none">{totalDeductions.toLocaleString()} BDT</h3>
-            <span className="text-[8px] text-emerald-600 font-semibold uppercase">Recouped in payroll</span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] uppercase font-bold tracking-wider text-slate-600 mb-0.5">Calculated Deductions</p>
+            <h3 className="kpi-value font-black text-emerald-700 font-mono">{totalDeductions.toLocaleString()} BDT</h3>
+            <span className="text-[10px] text-emerald-700 font-semibold uppercase">Recouped in payroll</span>
           </div>
         </div>
       </div>
@@ -3593,24 +3166,24 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
       {/* Main visual side-by-side: Chart vs Employee Table */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Recharts Graphical Distribution */}
-        <div className="bg-white dark:bg-zinc-900 p-6 rounded-3xl border border-slate-100 dark:border-zinc-800/50 flex flex-col justify-between">
+        <div className="bg-white p-6 rounded-3xl border border-slate-200 flex flex-col justify-between">
           <div>
-            <h4 className="text-sm font-black text-slate-900 dark:text-neutral-100 uppercase tracking-wider mb-1">Time Leakage Distributions</h4>
-            <p className="text-[11px] text-slate-400 font-semibold mb-6 uppercase">Store check-in delay (mins) vs lunchtime limit breaches (mins) by active staff</p>
+            <h4 className="text-sm font-black text-slate-900 uppercase tracking-wider mb-1">Time Leakage Distributions</h4>
+            <p className="text-[11px] text-slate-600 font-semibold mb-6 uppercase">Store check-in delay (mins) vs lunchtime limit breaches (mins) by active staff</p>
           </div>
           
           <div className="h-64 sm:h-72 w-full font-mono text-[10px]">
             {chartData.length === 0 ? (
-              <div className="w-full h-full flex items-center justify-center text-slate-450 italic border border-dashed border-slate-100 dark:border-zinc-800 rounded-2xl">
+              <div className="w-full h-full flex items-center justify-center text-slate-500 italic border border-dashed border-slate-200 rounded-2xl">
                 100% On-time compliance. No tardiness charted!
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartData}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
-                  <XAxis dataKey="name" stroke="#9CA3AF" />
-                  <YAxis stroke="#9CA3AF" />
-                  <Tooltip cursor={{ fill: '#F3F4F6', opacity: 0.5 }} />
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <XAxis dataKey="name" stroke="#475569" />
+                  <YAxis stroke="#475569" />
+                  <Tooltip cursor={{ fill: '#F8FAFC', opacity: 0.7 }} />
                   <Legend />
                   <Bar dataKey="Store Arrival Late (m)" fill="#F59E0B" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="Lunch Break Overtime (m)" fill="#EA580C" radius={[4, 4, 0, 0]} />
@@ -3621,16 +3194,16 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
         </div>
 
         {/* Live list ledger of employees */}
-        <div className="bg-white dark:bg-zinc-900 p-6 rounded-3xl border border-slate-100 dark:border-zinc-800/50">
-          <h4 className="text-sm font-black text-slate-900 dark:text-neutral-100 uppercase tracking-wider mb-1">Staff Loss Analysis Ledger</h4>
-          <p className="text-[11px] text-slate-400 font-semibold mb-6 uppercase">Calculation of custom minutes late and dynamic payroll deductions</p>
+        <div className="bg-white p-6 rounded-3xl border border-slate-200">
+          <h4 className="text-sm font-black text-slate-900 uppercase tracking-wider mb-1">Staff Loss Analysis Ledger</h4>
+          <p className="text-[11px] text-slate-600 font-semibold mb-6 uppercase">Calculation of custom minutes late and dynamic payroll deductions</p>
           
-          <div className="divide-y divide-slate-50 dark:divide-zinc-850 max-h-[295px] overflow-y-auto pr-1">
+          <div className="divide-y divide-slate-100 max-h-[295px] overflow-y-auto pr-1">
             {employeePerformance.map(item => (
               <div key={item.id} className="py-3 flex items-center justify-between gap-3 group text-xs">
                 <div>
-                  <h5 className="font-extrabold text-slate-900 dark:text-neutral-100 group-hover:text-[#D12765] transition-colors">{item.name}</h5>
-                  <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider">
+                  <h5 className="font-extrabold text-slate-900 group-hover:text-[#D12765] transition-colors">{item.name}</h5>
+                  <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
                     Store Delay: {item.storeLateMinutes}m | Lunch Overtime: {item.lunchOvertimeMinutes}m ({item.lunchBreaches}x)
                   </p>
                 </div>
@@ -3638,10 +3211,10 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
                   {item.totalWastedMinutes > 0 ? (
                     <>
                       <span className="font-black text-rose-600 block">-{item.estimatedDeduction} BDT</span>
-                      <span className="text-[7px] text-gray-400 uppercase font-black leading-none">{item.totalWastedMinutes} mins total</span>
+                      <span className="text-[10px] text-slate-500 uppercase font-bold leading-none">{item.totalWastedMinutes} mins total</span>
                     </>
                   ) : (
-                    <span className="text-[9px] font-black uppercase text-emerald-600 tracking-wider">compliant</span>
+                    <span className="text-[10px] font-black uppercase text-emerald-700 tracking-wider">compliant</span>
                   )}
                 </div>
               </div>
@@ -3651,26 +3224,26 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
       </div>
 
       {/* Day-by-Day Operations Audit Ledger */}
-      <div className="bg-white dark:bg-zinc-900 p-6 sm:p-8 rounded-[32px] border border-slate-100 dark:border-zinc-800/50 shadow-sm space-y-6">
+      <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-5">
         <div>
-          <h4 className="text-sm font-black text-slate-900 dark:text-neutral-100 uppercase tracking-wider mb-1">Day-by-Day Operations Audit Ledger</h4>
-          <p className="text-[11px] text-slate-400 font-semibold mb-6 uppercase">Chronological breakdown of presence, lateness count, and daily staffing occupancy</p>
+          <h4 className="text-sm font-black text-slate-900 uppercase tracking-wider mb-1">Day-by-Day Operations Audit Ledger</h4>
+          <p className="text-[11px] text-slate-600 font-semibold mb-4 uppercase">Chronological breakdown of presence, lateness count, and daily staffing occupancy</p>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse min-w-[700px] text-xs">
             <thead>
-              <tr className="border-b border-slate-100 dark:border-zinc-850 bg-slate-50/50 dark:bg-zinc-950/20">
-                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-400">Date</th>
-                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-400 text-center">Present / Active</th>
-                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-400 text-center">Late Arrivals</th>
-                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-400 text-center">Absences</th>
-                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-400 text-center">On Leave</th>
-                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-400 text-center">Holidays</th>
-                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-400 text-right">Occupancy Rate</th>
+              <tr className="border-b border-slate-200 bg-slate-50">
+                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-600">Date</th>
+                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-600 text-center">Present / Active</th>
+                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-600 text-center">Late Arrivals</th>
+                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-600 text-center">Absences</th>
+                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-600 text-center">On Leave</th>
+                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-600 text-center">Holidays</th>
+                <th className="px-4 py-3 font-black text-[10px] uppercase tracking-wider text-slate-600 text-right">Occupancy Rate</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-50 dark:divide-zinc-850/50">
+            <tbody className="divide-y divide-slate-100">
               {(() => {
                 // Calculate days list dynamically
                 const listDays: Date[] = [];
@@ -3695,7 +3268,7 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
                 if (listDays.length === 0) {
                   return (
                     <tr>
-                      <td colSpan={7} className="py-8 text-center text-gray-400 italic font-semibold animate-pulse">
+                      <td colSpan={7} className="py-8 text-center text-slate-500 italic font-semibold">
                         No operations days found in specified bounds.
                       </td>
                     </tr>
@@ -3716,28 +3289,28 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
                   const occRate = total > 0 ? Math.round((countPresent / total) * 100) : 0;
 
                   return (
-                    <tr key={dayString} className="hover:bg-slate-50/50 dark:hover:bg-zinc-850/20 transition-colors">
-                      <td className="px-4 py-3 font-bold text-slate-805 dark:text-neutral-200">
+                    <tr key={dayString} className="hover:bg-slate-50 transition-colors">
+                      <td className="px-4 py-3 font-bold text-slate-800">
                         {format(day, "EEEE, dd MMM yyyy")}
                       </td>
-                      <td className="px-4 py-3 font-extrabold text-center text-emerald-650 dark:text-emerald-450 font-mono">
+                      <td className="px-4 py-3 font-extrabold text-center text-emerald-700 font-mono">
                         {countPresent - countLate}
                       </td>
-                      <td className="px-4 py-3 font-semibold text-center text-amber-600 dark:text-amber-450 font-mono">
+                      <td className="px-4 py-3 font-semibold text-center text-amber-700 font-mono">
                         {countLate}
                       </td>
-                      <td className="px-4 py-3 font-semibold text-center text-red-650 font-mono">
+                      <td className="px-4 py-3 font-semibold text-center text-red-600 font-mono">
                         {countAbsent}
                       </td>
-                      <td className="px-4 py-3 font-semibold text-center text-indigo-500 font-mono">
+                      <td className="px-4 py-3 font-semibold text-center text-indigo-600 font-mono">
                         {countLeave}
                       </td>
-                      <td className="px-4 py-3 font-semibold text-center text-purple-500 font-mono">
+                      <td className="px-4 py-3 font-semibold text-center text-purple-600 font-mono">
                         {countHoliday}
                       </td>
                       <td className="px-4 py-3 font-black text-right font-mono">
-                        <span className={`inline-block px-1.5 py-0.5 rounded ${
-                          occRate >= 75 ? "text-emerald-600 bg-emerald-50 dark:bg-emerald-950/20" : "text-rose-600 bg-rose-50 dark:bg-rose-950/20"
+                        <span className={`inline-block px-2 py-0.5 rounded ${
+                          occRate >= 75 ? "text-emerald-700 bg-emerald-50 border border-emerald-200" : "text-rose-700 bg-rose-50 border border-rose-200"
                         }`}>
                           {occRate}%
                         </span>
@@ -3752,43 +3325,36 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
       </div>
 
       {/* Dynamic Express Server Powered Gemini Interactive Analyst */}
-      <div className="bg-slate-950 text-white rounded-[32px] p-6 sm:p-8 border border-slate-900 shadow-xl relative overflow-hidden">
-        {/* Subtle decorative background shine */}
-        <div className="absolute -right-20 -top-20 w-80 h-80 bg-rose-500/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute -left-20 -bottom-20 w-80 h-80 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
-
+      <div className="bg-white text-slate-900 rounded-3xl p-6 sm:p-8 border border-slate-200 shadow-xs relative overflow-hidden">
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-6 relative z-10">
           <div className="space-y-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/20 text-[9px] font-black uppercase tracking-widest leading-none">
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="w-3 h-3 animate-spin" style={{ animationDuration: '4s' }}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 21l-.813-5.096L3.096 15.125l5.096-.813L9 9.125l.813 5.096 5.096.813-5.096.813zM19.5 5.25l-.375 2.25L16.875 8l2.25.375.375 2.25.375-2.25 2.25-.375-2.25-.375-.375-2.25z" />
-              </svg>
-              Gemini AI Productivity Coach
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-black uppercase tracking-widest leading-none">
+              Attendance Productivity Summary
             </span>
-            <h3 className="text-2xl font-black tracking-tight text-white leading-tight">Generate AI Attendance Audit</h3>
-            <p className="text-xs text-slate-300 font-medium font-sans">Our intelligent assistant analyzes time-stamps to explain store wasted hours and suggest actionable improvements.</p>
+            <h3 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 leading-tight">Generate Attendance Audit Summary</h3>
+            <p className="text-xs text-slate-600 font-medium font-sans">Analyze recorded time-stamps to summarize wasted hours and operational improvements.</p>
           </div>
 
           <button
             onClick={handleAskGemini}
             disabled={isAiLoading}
-            className="px-6 py-3 bg-white hover:bg-slate-100 text-slate-950 font-black text-xs uppercase tracking-wider rounded-2xl flex items-center gap-2 shadow-xl hover:shadow-2xl transition-all active:scale-95 disabled:opacity-50 shrink-0 self-start md:self-auto cursor-pointer border-none"
+            className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs uppercase tracking-wider rounded-xl flex items-center gap-2 shadow-xs transition-all active:scale-95 disabled:opacity-50 shrink-0 self-start md:self-auto cursor-pointer"
           >
             {isAiLoading ? (
               <>
-                <div className="w-3.5 h-3.5 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
                 <span>Auditing logs...</span>
               </>
             ) : (
               <>
-                <Award className="w-4 h-4 text-[#D12765]" />
-                <span>Explain through AI</span>
+                <Award className="w-4 h-4 text-amber-400" />
+                <span>Generate Audit Summary</span>
               </>
             )}
           </button>
         </div>
 
-        {/* Gemini Output Block */}
+        {/* Output Block */}
         <AnimatePresence mode="wait">
           {(aiAnalysis || isAiLoading || aiError) && (
             <motion.div
@@ -3796,18 +3362,18 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
               animate={{ height: "auto", opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
               transition={{ duration: 0.3 }}
-              className="mt-6 pt-6 border-t border-slate-800/60 font-sans relative z-10"
+              className="mt-6 pt-6 border-t border-slate-200 font-sans relative z-10"
             >
               {isAiLoading && (
-                <div className="py-12 flex flex-col items-center justify-center text-center gap-3">
-                  <div className="w-8 h-8 rounded-full border-4 border-rose-500 border-t-transparent animate-spin" />
-                  <p className="text-xs font-black text-slate-400 uppercase tracking-widest animate-pulse">Consulting Gemini retail decision engine...</p>
+                <div className="py-10 flex flex-col items-center justify-center text-center gap-3">
+                  <div className="w-7 h-7 rounded-full border-4 border-rose-600 border-t-transparent animate-spin" />
+                  <p className="text-xs font-bold text-slate-600 uppercase tracking-widest">Generating audit summary...</p>
                 </div>
               )}
 
               {aiError && (
-                <div className="p-4 bg-red-950/40 border border-red-900/40 rounded-2xl text-xs text-red-400 font-bold flex items-center gap-2">
-                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4 text-red-400">
+                <div className="p-4 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-700 font-bold flex items-center gap-2">
+                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4 text-rose-600">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                   </svg>
                   {aiError}
@@ -3815,7 +3381,7 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
               )}
 
               {aiAnalysis && (
-                <div className="bg-slate-900/60 rounded-3xl p-6 sm:p-8 border border-slate-800 text-left font-sans">
+                <div className="bg-slate-50 rounded-2xl p-6 border border-slate-200 text-left font-sans">
                   {renderFormattedMarkdown(aiAnalysis)}
                 </div>
               )}
@@ -3877,130 +3443,80 @@ function TransactionsReport({ transactions, companyName, companyAddress, company
     }
   }, [exportTransactionsCSV, onRegisterExporter]);
 
-  const downloadTransactionsReportPDF = () => {
-    const doc = new jsPDF("p", "mm", "a4");
-    const pageWidth = doc.internal.pageSize.getWidth();
-
-    // Corp Header banner
-    doc.setFillColor(15, 23, 42); // slate bg
-    doc.rect(0, 0, pageWidth, 38, "F");
-
-    doc.setTextColor(255);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(18);
-    doc.text("GENERAL TRANSACTION ANALYSIS JOURNAL", 14, 16);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(203, 213, 225);
-    doc.text(`${companyName.toUpperCase()} • ${companyAddress}`, 14, 23);
-    doc.text(`Email: ${companyEmail} • Phone: ${companyPhone}`, 14, 27);
+  const downloadTransactionsReportPDF = async () => {
     const dateRangeLabel = dateRange === "month" ? "Current Month" : dateRange === "year" ? "Current Year" : "All Time";
-    doc.text(`Ledger Selection: ${dateRangeLabel} (${format(new Date(), "dd MMM yyyy")})`, 14, 31);
 
-    doc.setFillColor(14, 165, 233); // sky blue line
-    doc.rect(0, 38, 210, 2, "F");
-
-    // Metrics Cards Title
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(51, 65, 85);
-    doc.text("TRANSACTION ACCUMULATIONS RECORD", 14, 49);
-
-    const cards = [
-      { label: "Aggregate Inflows", val: `BDT ${incomeTotal.toLocaleString()}` },
-      { label: "Aggregate Outflows", val: `BDT ${expenseTotal.toLocaleString()}` },
-      { label: "Net Operational Margin", val: `BDT ${(incomeTotal - expenseTotal).toLocaleString()}` }
-    ];
-
-    let cardX = 14;
-    cards.forEach(c => {
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(226, 232, 240);
-      doc.rect(cardX, 53, 56, 22, "FD");
-
-      doc.setFillColor(15, 23, 42);
-      doc.rect(cardX, 53, 56, 1.2, "F");
-
-      doc.setTextColor(148, 163, 184);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(6.5);
-      doc.text(c.label.toUpperCase(), cardX + 3, 59);
-
-      doc.setTextColor(15, 23, 42);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8);
-      doc.text(c.val, cardX + 3, 67);
-
-      cardX += 61;
+    await exportStructuredPdf({
+      fileName: `Transactions_Journal_Report_${dateRange}.pdf`,
+      title: "GENERAL TRANSACTION ANALYSIS JOURNAL",
+      subtitle: `Ledger Selection: ${dateRangeLabel} (${format(new Date(), "dd MMM yyyy")})`,
+      docType: "TRANSACTIONS JOURNAL",
+      accentColor: "#7c3aed",
+      company: {
+        companyName,
+        companyAddress,
+        companyPhone,
+        companyEmail,
+      },
+      metaRight: [
+        { label: "Selection", value: dateRangeLabel },
+        { label: "Records", value: `${filtered.length}` },
+      ],
+      kpis: [
+        { label: "Aggregate Inflows", value: `৳${incomeTotal.toLocaleString()}`, tone: "emerald" },
+        { label: "Aggregate Outflows", value: `৳${expenseTotal.toLocaleString()}`, tone: "rose" },
+        { label: "Net Operational Margin", value: `৳${(incomeTotal - expenseTotal).toLocaleString()}`, tone: "indigo" },
+      ],
+      tables: [
+        {
+          title: "Transaction Entries Ledger",
+          columns: [
+            { header: "Tx Datetime", mono: true },
+            { header: "Category & Sub-category" },
+            { header: "Type", align: "center" },
+            { header: "Channel" },
+            { header: "Amount Value", align: "right", mono: true },
+            { header: "Reference Remarks" },
+          ],
+          rows: filtered.map((tx) => [
+            format(new Date(tx.date), "dd MMM yyyy (hh:mm a)"),
+            { text: tx.category, subtext: tx.subCategory || undefined, bold: true },
+            { text: tx.type.toUpperCase(), bold: true, align: "center", color: tx.type === "income" ? "#047857" : "#be123c" },
+            tx.paymentMethod,
+            {
+              text: tx.type === "income" ? `+ ৳${tx.amount.toLocaleString()}` : `- ৳${tx.amount.toLocaleString()}`,
+              color: tx.type === "income" ? "#047857" : "#be123c",
+              bold: true,
+            },
+            tx.notes || "-",
+          ]),
+        },
+        buildGlobalLedgerSummarySection(globalLedgerTotals),
+      ],
+      showSignatures: true,
     });
-
-    // Entries Table
-    const tableRows = filtered.map(tx => [
-      format(new Date(tx.date), "dd MMM yyyy (hh:mm a)"),
-      tx.category + (tx.subCategory ? ` (${tx.subCategory})` : ""),
-      tx.type.toUpperCase(),
-      tx.paymentMethod,
-      tx.type === "income" ? `+ BDT ${tx.amount.toLocaleString()}` : `- BDT ${tx.amount.toLocaleString()}`,
-      tx.notes || "-"
-    ]);
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(51, 65, 85);
-    doc.text("TRANSACTION ENTRIES LEDGER", 14, 85);
-
-    autoTable(doc, {
-      startY: 89,
-      head: [["Tx Datetime", "Category Sub-category", "Type", "Channel", "Amount Value", "Reference Remarks"]],
-      body: tableRows,
-      theme: "striped",
-      headStyles: {
-        fillColor: [15, 23, 42],
-        textColor: [255, 255, 255],
-        fontSize: 8,
-        fontStyle: "bold",
-        halign: "left"
-      },
-      bodyStyles: {
-        fontSize: 7.5,
-        textColor: [51, 65, 85]
-      },
-      columnStyles: {
-        4: { halign: "right", fontStyle: "bold" }
-      },
-      styles: {
-        font: "helvetica",
-        cellPadding: 3.5
-      }
-    });
-
-    const finalY = (doc as any).lastAutoTable.finalY + 8;
-    addPdfGlobalLedgerSummary(doc, globalLedgerTotals, finalY);
-
-    doc.save(`Transactions_Journal_Report_${dateRange}.pdf`);
   };
 
   return (
     <div className="space-y-8 animate-in slide-in-from-bottom-5 duration-300">
-      <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex items-center justify-between">
-        <div className="flex items-center gap-4">
-          <div className="w-12 h-12 bg-purple-50 border border-purple-150 rounded-xl flex items-center justify-center">
-            <TrendingUp className="w-6 h-6 text-purple-600" />
+      <div className="bg-white p-5 sm:p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+          <div className="w-11 h-11 sm:w-12 sm:h-12 bg-purple-50 border border-purple-200 rounded-xl flex items-center justify-center shrink-0">
+            <TrendingUp className="w-5 h-5 sm:w-6 sm:h-6 text-purple-600" />
           </div>
-          <div>
-            <h3 className="text-xl font-extrabold text-slate-900">Financial History & Trends</h3>
+          <div className="min-w-0">
+            <h3 className="text-lg sm:text-xl font-extrabold text-slate-900">Financial History & Trends</h3>
             <p className="text-xs text-slate-500 font-medium font-sans">Broad overview of general spending and core income distribution.</p>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
           <div className="flex bg-slate-50 p-1 rounded-xl border border-slate-200">
             {["month", "year", "all"].map(range => (
               <button 
                 key={range}
                 onClick={() => setDateRange(range)}
                 className={cn(
-                  "px-5 py-2 rounded-lg text-xs font-black uppercase tracking-wider transition-all cursor-pointer",
+                  "px-4 sm:px-5 py-2 rounded-lg text-xs font-black uppercase tracking-wider transition-all cursor-pointer",
                   dateRange === range ? "bg-white text-slate-900 shadow-sm" : "text-slate-400 hover:text-slate-950"
                 )}
               >
@@ -4011,7 +3527,7 @@ function TransactionsReport({ transactions, companyName, companyAddress, company
           <button
             id="download-tx-pdf-btn"
             onClick={downloadTransactionsReportPDF}
-            className="flex items-center gap-2 px-5 py-3 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs uppercase tracking-wider cursor-pointer shadow-xs transition-all active:scale-97"
+            className="flex items-center gap-2 px-4 sm:px-5 py-2.5 sm:py-3 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs uppercase tracking-wider cursor-pointer shadow-xs transition-all active:scale-[0.97]"
           >
             <Printer className="w-4 h-4 text-amber-400" />
             <span>Download PDF Journal</span>
@@ -4019,21 +3535,18 @@ function TransactionsReport({ transactions, companyName, companyAddress, company
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 font-mono">
-        <div className="bg-slate-900 border border-slate-950 p-6 rounded-3xl text-white shadow-xl relative overflow-hidden">
-          <div className="absolute top-2 right-4 text-[9px] uppercase tracking-widest font-black opacity-30">credit inflow</div>
-          <p className="text-xs font-extrabold uppercase tracking-widest opacity-60 mb-1">Total Income</p>
-          <p className="text-2xl font-black">{incomeTotal.toLocaleString()} BDT</p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 font-mono">
+        <div className="bg-white border border-slate-200 p-5 sm:p-6 rounded-3xl text-slate-900 shadow-xs relative kpi-card">
+          <div className="text-[10px] uppercase tracking-widest font-bold text-slate-500 mb-1">Total Income (Credit Inflow)</div>
+          <p className="kpi-value font-black text-emerald-700">{incomeTotal.toLocaleString()} BDT</p>
         </div>
-        <div className="bg-red-900 border border-red-950 p-6 rounded-3xl text-white shadow-xl relative overflow-hidden">
-          <div className="absolute top-2 right-4 text-[9px] uppercase tracking-widest font-black opacity-30">debit outflow</div>
-          <p className="text-xs font-extrabold uppercase tracking-widest opacity-60 mb-1">Total Expense</p>
-          <p className="text-2xl font-black">{expenseTotal.toLocaleString()} BDT</p>
+        <div className="bg-white border border-slate-200 p-5 sm:p-6 rounded-3xl text-slate-900 shadow-xs relative kpi-card">
+          <div className="text-[10px] uppercase tracking-widest font-bold text-slate-500 mb-1">Total Expense (Debit Outflow)</div>
+          <p className="kpi-value font-black text-rose-700">{expenseTotal.toLocaleString()} BDT</p>
         </div>
-        <div className="bg-slate-900 border border-slate-950 p-6 rounded-3xl text-white shadow-xl relative overflow-hidden">
-          <div className="absolute top-2 right-4 text-[9px] text-[#d4af37] uppercase tracking-widest font-black opacity-30">net liquidity</div>
-          <p className="text-xs font-extrabold uppercase tracking-widest opacity-60 mb-1">Net Margin</p>
-          <p className="text-2xl font-black text-[#d4af37]">{(incomeTotal - expenseTotal).toLocaleString()} BDT</p>
+        <div className="bg-white border border-slate-200 p-5 sm:p-6 rounded-3xl text-slate-900 shadow-xs relative sm:col-span-2 lg:col-span-1 kpi-card">
+          <div className="text-[10px] uppercase tracking-widest font-bold text-slate-500 mb-1">Net Margin (Liquidity)</div>
+          <p className={cn("kpi-value font-black", incomeTotal - expenseTotal >= 0 ? "text-slate-900" : "text-rose-700")}>{(incomeTotal - expenseTotal).toLocaleString()} BDT</p>
         </div>
       </div>
 
@@ -4093,7 +3606,7 @@ function TransactionsReport({ transactions, companyName, companyAddress, company
                     <motion.div 
                       initial={{ width: 0 }}
                       animate={{ width: `${expenseTotal > 0 ? (i.amount / expenseTotal) * 100 : 0}%` }}
-                      className="h-full bg-red-650 bg-red-600 rounded-full"
+                      className="h-full bg-red-600 rounded-full"
                     />
                   </div>
                 </div>
@@ -4192,165 +3705,107 @@ function InventoryReportSection({ products = [], stockLedger = [], companyName, 
     }
   }, [exportInventoryCSV, onRegisterExporter]);
 
-  const downloadInventoryReportPDF = () => {
-    const doc = new jsPDF("p", "mm", "a4");
-    const pageWidth = doc.internal.pageSize.width || 210;
-    
-    // Header section
-    doc.setFillColor(15, 23, 42);
-    doc.rect(0, 0, pageWidth, 38, "F");
-
-    doc.setTextColor(255);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(16);
-    doc.text("INVENTORY DYNAMIC VALUATION AUDIT", 14, 16);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(156, 163, 175);
-    doc.text(`AUDITOR CONSOLE REPORT GENERATED ON ${format(new Date(), "dd/MM/yyyy HH:mm:ss")}`, 14, 22);
-
-    // Corporate meta
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(255);
-    doc.text(companyName, pageWidth - 14, 14, { align: "right" });
-    
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.5);
-    doc.setTextColor(203, 213, 225);
-    doc.text(companyAddress, pageWidth - 14, 19, { align: "right" });
-    doc.text(`Phone: ${companyPhone} | Email: ${companyEmail}`, pageWidth - 14, 23, { align: "right" });
-
-    // Dividers and spacing
-    doc.setFillColor(34, 197, 94);
-    doc.rect(0, 38, pageWidth, 1.5, "F");
-
-    // KPI row card block
-    const cardY = 46;
-    doc.setFillColor(248, 250, 252);
-    doc.roundedRect(14, cardY, pageWidth - 28, 16, 2, 2, "F");
-    doc.setDrawColor(226, 232, 240);
-    doc.roundedRect(14, cardY, pageWidth - 28, 16, 2, 2, "D");
-
-    doc.setFontSize(7.5);
-    doc.setTextColor(100, 116, 139);
-    doc.setFont("helvetica", "bold");
-    doc.text("TOTAL PRODUCTS CATALOGED", 18, cardY + 5);
-    doc.text("COMBINED UNITS STOCK", pageWidth/2 - 20, cardY + 5);
-    doc.text("CONSOLIDATED ASSET VALUATION", pageWidth - 70, cardY + 5);
-
-    doc.setFontSize(10.5);
-    doc.setTextColor(15, 23, 42);
-    doc.text(`${filteredProducts.length} items`, 18, cardY + 11.5);
-    doc.text(`${totalStockQty.toLocaleString()} units`, pageWidth/2 - 20, cardY + 11.5);
-    doc.text(`BDT ${totalInventoryAssetValue.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`, pageWidth - 70, cardY + 11.5);
-
-    // Section 1 Heading
-    doc.setFontSize(10);
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor(30, 41, 59);
-    doc.text("CURRENT STOCKS LEVEL & BOOK VALUATIONS", 14, cardY + 24);
-
-    // Table 1: Current stock catalog
-    const tableBody1 = filteredProducts.map(p => [
-      p.name,
-      p.category,
-      p.subCategory || "-",
-      `${p.stock} ${p.unit}`,
-      `BDT ${(p.lastPurchasePrice || 0).toFixed(2)}`,
-      `BDT ${(p.stock * (p.lastPurchasePrice || 0)).toFixed(2)}`
-    ]);
-
-    autoTable(doc, {
-      startY: cardY + 27,
-      head: [["PRODUCT NAME", "CATEGORY", "SUB-CATEGORY", "STOCK BALANCE", "LAST COST/UNIT", "TOTAL BOOK VALUE"]],
-      body: tableBody1,
-      theme: "striped",
-      headStyles: {
-        fillColor: [15, 23, 42],
-        fontSize: 7.5,
-        fontStyle: "bold"
+  const downloadInventoryReportPDF = async () => {
+    await exportStructuredPdf({
+      fileName: `Shop_Inventory_Verification_Report_${selectedCategory}.pdf`,
+      title: "INVENTORY DYNAMIC VALUATION AUDIT",
+      subtitle: `Generated on ${format(new Date(), "dd/MM/yyyy HH:mm:ss")} • Category: ${selectedCategory}`,
+      docType: "INVENTORY VALUATION",
+      accentColor: "#16a34a",
+      company: {
+        companyName,
+        companyAddress,
+        companyPhone,
+        companyEmail,
       },
-      bodyStyles: {
-        fontSize: 7.5
-      },
-      styles: {
-        cellPadding: 2.5
-      }
+      metaRight: [
+        { label: "Category", value: selectedCategory },
+        { label: "Range", value: `${startDate} to ${endDate}` },
+      ],
+      kpis: [
+        { label: "Total Products Cataloged", value: `${filteredProducts.length} items`, tone: "slate" },
+        { label: "Combined Units Stock", value: `${totalStockQty.toLocaleString()} units`, tone: "emerald" },
+        { label: "Consolidated Asset Valuation", value: `৳${totalInventoryAssetValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, tone: "blue" },
+      ],
+      tables: [
+        {
+          title: "Current Stocks Level & Book Valuations",
+          columns: [
+            { header: "Product Name" },
+            { header: "Category" },
+            { header: "Sub-Category" },
+            { header: "Stock Balance", align: "right", mono: true },
+            { header: "Last Cost/Unit", align: "right", mono: true },
+            { header: "Total Book Value", align: "right", mono: true },
+          ],
+          rows: filteredProducts.map((p) => [
+            { text: p.name, bold: true },
+            p.category,
+            p.subCategory || "-",
+            `${p.stock} ${p.unit}`,
+            `৳${(p.lastPurchasePrice || 0).toFixed(2)}`,
+            { text: `৳${(p.stock * (p.lastPurchasePrice || 0)).toFixed(2)}`, bold: true },
+          ]),
+        },
+        {
+          title: `Stock Ledger Movements History (${startDate} to ${endDate})`,
+          columns: [
+            { header: "Date", mono: true },
+            { header: "Type", align: "center" },
+            { header: "Ref No", mono: true },
+            { header: "Product Target" },
+            { header: "Quantity", align: "right", mono: true },
+            { header: "Unit Price", align: "right", mono: true },
+            { header: "Total Amount", align: "right", mono: true },
+            { header: "Supplier" },
+          ],
+          rows: filteredLedger.slice(0, 50).map((l) => [
+            l.date,
+            { text: l.type.toUpperCase(), bold: true, align: "center" },
+            l.refNo,
+            { text: l.productName, bold: true },
+            `${l.quantity} ${l.unit}`,
+            `৳${(l.unitPrice || 0).toFixed(2)}`,
+            { text: `৳${(l.totalAmount || 0).toFixed(2)}`, bold: true },
+            l.supplierName || "-",
+          ]),
+        },
+        buildGlobalLedgerSummarySection(globalLedgerTotals),
+      ],
+      showSignatures: true,
     });
-
-    const nextY = (doc as any).lastAutoTable.finalY + 12;
-
-    if (nextY < doc.internal.pageSize.height - 40) {
-      doc.setFontSize(10);
-      doc.setFont("helvetica", "bold");
-      doc.setTextColor(30, 41, 59);
-      doc.text(`STOCK LEDGER MOVEMENTS HISTORY (${startDate} to ${endDate})`, 14, nextY);
-
-      const tableBody2 = filteredLedger.slice(0, 30).map(l => [
-        l.date,
-        l.type.toUpperCase(),
-        l.refNo,
-        l.productName,
-        `${l.quantity} ${l.unit}`,
-        `BDT ${(l.unitPrice || 0).toFixed(2)}`,
-        `BDT ${(l.totalAmount || 0).toFixed(2)}`,
-        l.supplierName || "-"
-      ]);
-
-      autoTable(doc, {
-        startY: nextY + 3,
-        head: [["DATE", "TYPE", "REF NO", "PRODUCT TARGET", "QUANTITY", "UNIT PRICE", "TOTAL AMOUNT", "SUPPLIER"]],
-        body: tableBody2,
-        theme: "striped",
-        headStyles: {
-          fillColor: [15, 23, 42],
-          fontSize: 7.5,
-          fontStyle: "bold"
-        },
-        bodyStyles: {
-          fontSize: 7
-        },
-        styles: {
-          cellPadding: 2
-        }
-      });
-    }
-
-    doc.save(`Shop_Inventory_Verification_Report_${selectedCategory}.pdf`);
   };
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
       {/* Search and KPI summaries Row */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-white p-5 rounded-3xl shadow-xs border border-slate-100 flex items-center justify-between">
-          <div className="space-y-1">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="bg-white p-5 rounded-3xl shadow-xs border border-slate-100 flex items-center justify-between gap-3 kpi-card">
+          <div className="space-y-1 min-w-0 flex-1">
             <span className="text-[10px] text-gray-400 font-extrabold uppercase tracking-widest block font-sans">PRODUCTS SELECTIONS</span>
-            <span className="text-2xl font-black text-slate-800 font-sans">{filteredProducts.length} <span className="text-xs font-semibold text-slate-400">items</span></span>
+            <span className="kpi-value font-black text-slate-800 font-sans block">{filteredProducts.length} <span className="text-xs font-semibold text-slate-400">items</span></span>
           </div>
-          <div className="p-3.5 bg-indigo-50 text-indigo-600 rounded-2xl">
+          <div className="p-3 sm:p-3.5 bg-indigo-50 text-indigo-600 rounded-2xl shrink-0">
             <ShoppingCart className="w-5 h-5" />
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-3xl shadow-xs border border-slate-100 flex items-center justify-between">
-          <div className="space-y-1">
+        <div className="bg-white p-5 rounded-3xl shadow-xs border border-slate-100 flex items-center justify-between gap-3 kpi-card">
+          <div className="space-y-1 min-w-0 flex-1">
             <span className="text-[10px] text-gray-400 font-extrabold uppercase tracking-widest block font-sans">AGGREGATE STOCKS IN HAND</span>
-            <span className="text-2xl font-black text-slate-800 font-sans">{totalStockQty.toLocaleString()} <span className="text-xs font-semibold text-slate-400">units</span></span>
+            <span className="kpi-value font-black text-slate-800 font-sans block">{totalStockQty.toLocaleString()} <span className="text-xs font-semibold text-slate-400">units</span></span>
           </div>
-          <div className="p-3.5 bg-green-50 text-green-600 rounded-2xl">
+          <div className="p-3 sm:p-3.5 bg-green-50 text-green-600 rounded-2xl shrink-0">
             <TrendingUp className="w-5 h-5" />
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-3xl shadow-xs border border-slate-100 flex items-center justify-between">
-          <div className="space-y-1">
+        <div className="bg-white p-5 rounded-3xl shadow-xs border border-slate-100 flex items-center justify-between gap-3 sm:col-span-2 lg:col-span-1 kpi-card">
+          <div className="space-y-1 min-w-0 flex-1">
             <span className="text-[10px] text-gray-400 font-extrabold uppercase tracking-widest block font-sans">DYNAMIC INVENTORY VALUE</span>
-            <span className="text-xl font-black text-slate-800 font-mono">৳ {totalInventoryAssetValue.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
+            <span className="kpi-value font-black text-slate-800 font-mono block">৳ {totalInventoryAssetValue.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
           </div>
-          <div className="p-3.5 bg-amber-50 text-amber-600 rounded-2xl">
+          <div className="p-3 sm:p-3.5 bg-amber-50 text-amber-600 rounded-2xl shrink-0">
             <Wallet className="w-5 h-5" />
           </div>
         </div>
@@ -4499,7 +3954,7 @@ function InventoryReportSection({ products = [], stockLedger = [], companyName, 
           </div>
 
           {/* Ledger Date filters */}
-          <div className="grid grid-cols-2 gap-2 bg-slate-50 p-2.5 rounded-2xl border border-slate-155">
+          <div className="grid grid-cols-2 gap-2 bg-slate-50 p-2.5 rounded-2xl border border-slate-200">
             <div className="space-y-0.5">
               <label className="text-[9px] uppercase font-black tracking-wider text-slate-400">Date From</label>
               <input
@@ -4527,7 +3982,7 @@ function InventoryReportSection({ products = [], stockLedger = [], companyName, 
               filteredLedger.map((entry) => {
                 const isAdd = entry.type === "purchase";
                 return (
-                  <div key={entry.id} className="relative flex flex-col p-3 bg-slate-50/50 hover:bg-slate-50 rounded-2xl border border-slate-150 shadow-2xs space-y-1.5 transition-colors">
+                  <div key={entry.id} className="relative flex flex-col p-3 bg-slate-50/50 hover:bg-slate-50 rounded-2xl border border-slate-200 shadow-2xs space-y-1.5 transition-colors">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-1.5">
                         <span className={cn("text-[9px] font-black uppercase px-2 py-0.5 rounded-lg border", isAdd ? "bg-green-50 text-green-700 border-green-100" : "bg-red-50 text-red-700 border-red-100")}>
@@ -4831,105 +4286,58 @@ function UnifiedFinancialReport({
   }, [exportUnifiedCSV, onRegisterExporter]);
 
   // 8. PDF download generator
-  const downloadUnifiedPDF = () => {
-    const doc = new jsPDF("p", "mm", "a4");
-    const pageWidth = doc.internal.pageSize.getWidth();
-
-    // Elegant header
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(22);
-    doc.setTextColor(15, 23, 42); // slate-900
-    doc.text(companyName.toUpperCase(), 14, 16);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(148, 163, 184); // slate-400
-    doc.text(`${companyAddress} • ${companyPhone} • ${companyEmail}`, 14, 21);
-
-    doc.setFillColor(15, 23, 42);
-    doc.rect(0, 25, pageWidth, 1.5, "F");
-
-    // Corporate metadata box
-    doc.setFillColor(248, 250, 252);
-    doc.rect(14, 30, pageWidth - 28, 22, "F");
-    doc.setDrawColor(226, 232, 240);
-    doc.rect(14, 30, pageWidth - 28, 22);
-
-    doc.setFontSize(9);
-    doc.setTextColor(71, 85, 105);
-    doc.setFont("helvetica", "bold");
-    doc.text("CONSOLIDATED FINANCIAL STATEMENT AUDIT", 18, 36);
-    
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    doc.text(`Selected Audit Interval: ${format(new Date(activeStartDate), "dd MMM yyyy")} to ${format(new Date(activeEndDate), "dd MMM yyyy")}`, 18, 41);
-    doc.text(`Interval Grouping Method: Chronological ${groupBy.toUpperCase()}-wise indexation`, 18, 46);
-
-    doc.text(`Report Generated On: ${format(new Date(), "dd MMM yyyy HH:mm")}`, pageWidth - 18, 36, { align: "right" });
-    doc.text(`Status: Verified System Ledger`, pageWidth - 18, 41, { align: "right" });
-
-    // Table rows
-    const tableHeaders = [
-      language === "bn" ? "সময়-কাল" : "Interval Period",
-      language === "bn" ? "মোট বিক্রয়" : "Gross Sales",
-      language === "bn" ? "ব্যবসায়িক খরচ" : "Business Expenses",
-      language === "bn" ? "সরবরাহকারী পরিশোধ" : "Supplier Payments",
-      language === "bn" ? "নীট গ্যাস প্রবাহ" : "Net Cash Movement",
-    ];
-
-    const tableRows = groupedData.map(item => [
-      item.label,
-      `BDT ${item.sales.toLocaleString()}`,
-      `BDT ${item.expenses.toLocaleString()}`,
-      `BDT ${item.supplierPayments.toLocaleString()}`,
-      `BDT ${item.netFlow.toLocaleString()}`,
-    ]);
-
-    // Append cumulative totals row at the end of PDF table
-    tableRows.push([
-      language === "bn" ? "সর্বমোট টাকা" : "GRAND TOTAL PORTFOLIO",
-      `BDT ${totalSalesSpan.toLocaleString()}`,
-      `BDT ${totalExpensesSpan.toLocaleString()}`,
-      `BDT ${totalSupplierPaymentsSpan.toLocaleString()}`,
-      `BDT ${totalNetFlowSpan.toLocaleString()}`,
-    ]);
-
-    autoTable(doc, {
-      startY: 58,
-      head: [tableHeaders],
-      body: tableRows,
-      theme: "grid",
-      headStyles: {
-        fillColor: [30, 41, 59], // slate-800
-        fontSize: 8,
-        fontStyle: "bold",
+  const downloadUnifiedPDF = async () => {
+    await exportStructuredPdf({
+      fileName: `Consolidated_Business_Ledger_${groupBy}_${activeStartDate}_to_${activeEndDate}.pdf`,
+      title: "CONSOLIDATED FINANCIAL STATEMENT AUDIT",
+      subtitle: `${format(new Date(activeStartDate), "dd MMM yyyy")} to ${format(new Date(activeEndDate), "dd MMM yyyy")} • ${groupBy.toUpperCase()}-wise`,
+      docType: "UNIFIED LEDGER",
+      accentColor: "#0f172a",
+      company: {
+        companyName,
+        companyAddress,
+        companyPhone,
+        companyEmail,
       },
-      styles: {
-        font: "helvetica",
-        fontSize: 7.5,
-      },
-      columnStyles: {
-        1: { halign: "right" },
-        2: { halign: "right" },
-        3: { halign: "right" },
-        4: { halign: "right", fontStyle: "bold" },
-      },
-      didParseCell: (data) => {
-        // Bold and shade the final portfolio row
-        if (data.row.index === tableRows.length - 1) {
-          data.cell.styles.fontStyle = "bold";
-          data.cell.styles.fillColor = [241, 245, 249]; // light grayish slate
-          if (data.column.index === 4) {
-            data.cell.styles.textColor = totalNetFlowSpan >= 0 ? [5, 150, 105] : [220, 38, 38];
-          }
-        }
-      },
+      metaRight: [
+        { label: "Interval", value: `${format(new Date(activeStartDate), "dd MMM yyyy")} - ${format(new Date(activeEndDate), "dd MMM yyyy")}` },
+        { label: "Grouping", value: groupBy.toUpperCase() },
+      ],
+      kpis: [
+        { label: language === "bn" ? "মোট বিক্রয়" : "Gross Sales", value: `৳${totalSalesSpan.toLocaleString()}`, tone: "blue" },
+        { label: language === "bn" ? "ব্যবসায়িক খরচ" : "Business Expenses", value: `৳${totalExpensesSpan.toLocaleString()}`, tone: "rose" },
+        { label: language === "bn" ? "সরবরাহকারী পরিশোধ" : "Supplier Payments", value: `৳${totalSupplierPaymentsSpan.toLocaleString()}`, tone: "amber" },
+        { label: language === "bn" ? "নীট তারল্য প্রবাহ" : "Net Cash Movement", value: `৳${totalNetFlowSpan.toLocaleString()}`, tone: totalNetFlowSpan >= 0 ? "emerald" : "rose" },
+      ],
+      tables: [
+        {
+          title: "Chronological Financial Statement Breakdown",
+          columns: [
+            { header: language === "bn" ? "সময়-কাল" : "Interval Period" },
+            { header: language === "bn" ? "মোট বিক্রয়" : "Gross Sales", align: "right", mono: true },
+            { header: language === "bn" ? "ব্যবসায়িক খরচ" : "Business Expenses", align: "right", mono: true },
+            { header: language === "bn" ? "সরবরাহকারী পরিশোধ" : "Supplier Payments", align: "right", mono: true },
+            { header: language === "bn" ? "নীট প্রবাহ" : "Net Cash Movement", align: "right", mono: true },
+          ],
+          rows: groupedData.map((item) => [
+            { text: item.label, bold: true },
+            `৳${item.sales.toLocaleString()}`,
+            `৳${item.expenses.toLocaleString()}`,
+            `৳${item.supplierPayments.toLocaleString()}`,
+            { text: `৳${item.netFlow.toLocaleString()}`, bold: true, color: item.netFlow >= 0 ? "#047857" : "#be123c" },
+          ]),
+          totalsRow: [
+            language === "bn" ? "সর্বমোট টাকা" : "GRAND TOTAL PORTFOLIO",
+            `৳${totalSalesSpan.toLocaleString()}`,
+            `৳${totalExpensesSpan.toLocaleString()}`,
+            `৳${totalSupplierPaymentsSpan.toLocaleString()}`,
+            { text: `৳${totalNetFlowSpan.toLocaleString()}`, bold: true, color: totalNetFlowSpan >= 0 ? "#047857" : "#be123c" },
+          ],
+        },
+        buildGlobalLedgerSummarySection(globalLedgerTotals),
+      ],
+      showSignatures: true,
     });
-
-    const finalY = (doc as any).lastAutoTable.finalY + 10;
-    addPdfGlobalLedgerSummary(doc, globalLedgerTotals, finalY);
-
-    doc.save(`Consolidated_Business_Ledger_${groupBy}_${activeStartDate}_to_${activeEndDate}.pdf`);
   };
 
   // Recharts Chart Map data format
@@ -4979,39 +4387,39 @@ function UnifiedFinancialReport({
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 pt-2">
           {/* Start Date */}
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block">
+            <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block">
               {language === "bn" ? "আরম্ভের তারিখ" : "Start Date"}
             </label>
             <input
               type="date"
               value={activeStartDate}
               onChange={(e) => setStartDate(e.target.value)}
-              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs outline-none focus:border-slate-400 transition-all dark:bg-neutral-900 dark:border-neutral-800 dark:text-white"
+              className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-xl font-bold text-xs text-slate-900 outline-none focus:border-slate-400 transition-all"
             />
           </div>
 
           {/* End Date */}
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block">
+            <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block">
               {language === "bn" ? "সমাপ্তির তারিখ" : "End Date"}
             </label>
             <input
               type="date"
               value={activeEndDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs outline-none focus:border-slate-400 transition-all dark:bg-neutral-900 dark:border-neutral-800 dark:text-white"
+              className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-xl font-bold text-xs text-slate-900 outline-none focus:border-slate-400 transition-all"
             />
           </div>
 
           {/* Group Interval Selector */}
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block">
+            <label className="text-xs font-bold text-slate-600 uppercase tracking-wider block">
               {language === "bn" ? "রূপান্তর বিন্যাস" : "Interval Grouping"}
             </label>
             <select
               value={groupBy}
               onChange={(e) => setGroupBy(e.target.value as any)}
-              className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs h-[38px] cursor-pointer outline-none focus:border-slate-400 transition-all dark:bg-neutral-900 dark:border-neutral-800 dark:text-white"
+              className="w-full px-4 py-2 bg-white border border-slate-200 rounded-xl font-bold text-xs text-slate-900 h-[38px] cursor-pointer outline-none focus:border-slate-400 transition-all"
             >
               <option value="day">{language === "bn" ? "দৈনিক বিবরণী" : "Day-wise Details"}</option>
               <option value="week">{language === "bn" ? "সাপ্তাহিক বিবরণী" : "Week-wise Details"}</option>
@@ -5023,7 +4431,7 @@ function UnifiedFinancialReport({
           <div className="flex items-end gap-2">
             <button
               onClick={downloadUnifiedPDF}
-              className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold tracking-wider uppercase transition-all shadow-sm cursor-pointer border border-transparent"
+              className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold tracking-wider uppercase transition-all shadow-xs cursor-pointer border border-transparent"
             >
               <Printer className="w-4 h-4" />
               <span>{language === "bn" ? "পিডিএফ ডাউনলোড" : "PDF Ledger"}</span>
@@ -5032,126 +4440,126 @@ function UnifiedFinancialReport({
         </div>
 
         {/* Search input to filter final lists */}
-        <div className="pt-2 border-t border-slate-50 dark:border-neutral-800">
+        <div className="pt-2 border-t border-slate-100">
           <div className="relative">
-            <Search className="absolute left-3 top-3 w-4 h-4 text-slate-400" />
+            <Search className="absolute left-3 top-3 w-4 h-4 text-slate-500" />
             <input
               type="text"
               placeholder={language === "bn" ? "গ্রুপ বা তারিখ খুজুন..." : "Filter results by keyword label..."}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs outline-none focus:border-slate-400 transition-all dark:bg-neutral-900 dark:border-neutral-800 dark:text-white"
+              className="w-full pl-9 pr-4 py-2.5 bg-white border border-slate-200 rounded-xl font-bold text-xs text-slate-900 outline-none focus:border-slate-400 transition-all"
             />
           </div>
         </div>
       </div>
 
       {/* KPI Stats Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Sales Card */}
-        <div className="bg-emerald-50/70 border border-emerald-100 p-5 rounded-3xl flex items-center justify-between shadow-xs">
-          <div>
+        <div className="bg-emerald-50/70 border border-emerald-200 p-4 sm:p-5 rounded-3xl flex items-center justify-between gap-3 shadow-xs kpi-card">
+          <div className="min-w-0 flex-1">
             <p className="text-[10px] font-extrabold text-emerald-800 uppercase tracking-widest mb-1">
               {language === "bn" ? "মোট বিক্রয় (বাছাইকাল)" : "SPAN TOTAL SALES"}
             </p>
-            <p className="text-xl font-black text-emerald-950">{formatCurrency(totalSalesSpan)}</p>
-            <span className="text-[9px] text-emerald-600 font-semibold uppercase block mt-1.5">
+            <p className="kpi-value font-black text-emerald-950 font-mono">{formatCurrency(totalSalesSpan)}</p>
+            <span className="text-[10px] text-emerald-700 font-semibold uppercase block mt-1.5">
               {language === "bn" ? "গ্রুপ সংখ্যা: " : "active records: "} {groupedData.length}
             </span>
           </div>
-          <div className="w-11 h-11 bg-emerald-100 text-emerald-700 rounded-2xl flex items-center justify-center">
+          <div className="w-10 h-10 sm:w-11 sm:h-11 bg-emerald-100 text-emerald-700 rounded-2xl flex items-center justify-center shrink-0">
             <ShoppingCart className="w-5 h-5" />
           </div>
         </div>
 
         {/* Expenses Card */}
-        <div className="bg-rose-50/70 border border-rose-100 p-5 rounded-3xl flex items-center justify-between shadow-xs">
-          <div>
+        <div className="bg-rose-50/70 border border-rose-200 p-4 sm:p-5 rounded-3xl flex items-center justify-between gap-3 shadow-xs kpi-card">
+          <div className="min-w-0 flex-1">
             <p className="text-[10px] font-extrabold text-rose-800 uppercase tracking-widest mb-1">
               {language === "bn" ? "মোট অন্যান্য খরচ" : "BUSINESS EXPENSES"}
             </p>
-            <p className="text-xl font-black text-rose-950">{formatCurrency(totalExpensesSpan)}</p>
-            <span className="text-[9px] text-rose-600 font-semibold uppercase block mt-1.5 font-sans">
+            <p className="kpi-value font-black text-rose-950 font-mono">{formatCurrency(totalExpensesSpan)}</p>
+            <span className="text-[10px] text-rose-700 font-semibold uppercase block mt-1.5 font-sans">
               {language === "bn" ? "বেতন ও পরিচালনা খরচ" : "Includes Payroll & Operations"}
             </span>
           </div>
-          <div className="w-11 h-11 bg-rose-100 text-rose-700 rounded-2xl flex items-center justify-center">
+          <div className="w-10 h-10 sm:w-11 sm:h-11 bg-rose-100 text-rose-700 rounded-2xl flex items-center justify-center shrink-0">
             <ArrowDownLeft className="w-5 h-5" />
           </div>
         </div>
 
         {/* Supplier Payments Card */}
-        <div className="bg-amber-50/70 border border-amber-100 p-5 rounded-3xl flex items-center justify-between shadow-xs">
-          <div>
+        <div className="bg-amber-50/70 border border-amber-200 p-4 sm:p-5 rounded-3xl flex items-center justify-between gap-3 shadow-xs kpi-card">
+          <div className="min-w-0 flex-1">
             <p className="text-[10px] font-extrabold text-amber-800 uppercase tracking-widest mb-1">
               {language === "bn" ? "মোট সরবরাহকারী পরিশোধ" : "SUPPLIER DISBURSEMENTS"}
             </p>
-            <p className="text-xl font-black text-amber-950">{formatCurrency(totalSupplierPaymentsSpan)}</p>
-            <span className="text-[9px] text-amber-600 font-semibold uppercase block mt-1.5 font-sans">
+            <p className="kpi-value font-black text-amber-950 font-mono">{formatCurrency(totalSupplierPaymentsSpan)}</p>
+            <span className="text-[10px] text-amber-700 font-semibold uppercase block mt-1.5 font-sans">
               {language === "bn" ? "ক্রয় ও বকেয়া খতিয়ান" : "Direct & Credit Payments"}
             </span>
           </div>
-          <div className="w-11 h-11 bg-amber-100 text-amber-700 rounded-2xl flex items-center justify-center">
+          <div className="w-10 h-10 sm:w-11 sm:h-11 bg-amber-100 text-amber-700 rounded-2xl flex items-center justify-center shrink-0">
             <Truck className="w-5 h-5" />
           </div>
         </div>
 
         {/* Net Flow Card */}
         <div className={cn(
-          "p-5 rounded-3xl border flex items-center justify-between shadow-xs",
+          "p-4 sm:p-5 rounded-3xl border flex items-center justify-between gap-3 shadow-xs kpi-card",
           totalNetFlowSpan >= 0 
-            ? "bg-violet-50/70 border-violet-100" 
-            : "bg-red-50/70 border-red-100"
+            ? "bg-violet-50/70 border-violet-200" 
+            : "bg-red-50/70 border-red-200"
         )}>
-          <div>
+          <div className="min-w-0 flex-1">
             <p className={cn("text-[10px] font-extrabold uppercase tracking-widest mb-1", totalNetFlowSpan >= 0 ? "text-violet-800" : "text-red-800")}>
               {language === "bn" ? "নীট তারল্য প্রবাহ" : "NET CASH FLOW"}
             </p>
-            <p className={cn("text-xl font-black", totalNetFlowSpan >= 0 ? "text-violet-950" : "text-red-950")}>
+            <p className={cn("kpi-value font-black font-mono", totalNetFlowSpan >= 0 ? "text-violet-950" : "text-red-950")}>
               {formatCurrency(totalNetFlowSpan)}
             </p>
-            <span className="text-[9px] text-slate-500 font-semibold uppercase block mt-1.5 font-sans">
+            <span className="text-[10px] text-slate-600 font-semibold uppercase block mt-1.5 font-sans">
               {totalNetFlowSpan >= 0 
                 ? (language === "bn" ? "তারল্য উদ্ধৃত্ত" : "Cash surplus") 
                 : (language === "bn" ? "তারল্য ঘাটতি" : "Cash deficit")}
             </span>
           </div>
-          <div className={cn("w-11 h-11 rounded-2xl flex items-center justify-center", totalNetFlowSpan >= 0 ? "bg-violet-100 text-violet-700" : "bg-red-100 text-red-700")}>
+          <div className={cn("w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center shrink-0", totalNetFlowSpan >= 0 ? "bg-violet-100 text-violet-700" : "bg-red-100 text-red-700")}>
             <TrendingUp className="w-5 h-5" />
           </div>
         </div>
       </div>
 
       {/* Visual Chart Trend Segment */}
-      <div className="bg-white p-6 rounded-3xl border border-slate-100 dark:border-slate-800 shadow-sm space-y-4">
+      <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-4">
         <div>
-          <h4 className="text-base font-extrabold text-slate-900 dark:text-neutral-100">
+          <h4 className="text-base font-extrabold text-slate-900">
             {language === "bn" ? "আর্থিক কর্মক্ষমতা প্রবণতা চার্ট" : "Consolidated Financial Performance Trend"}
           </h4>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-slate-600">
             {language === "bn" ? "বেছে নেওয়া গ্রুপ ভিত্তিক আয়, ব্যয় এবং পেমেন্টের দৃষ্টিনন্দন তুলনা" : `Visual trend flow showing side-by-side transaction metrics mapped to ${groupBy}-level groups`}
           </p>
         </div>
         
         <div className="h-72 sm:h-80 w-full pt-2">
           {chartData.length === 0 ? (
-            <div className="w-full h-full flex items-center justify-center text-slate-400 italic text-xs">
+            <div className="w-full h-full flex items-center justify-center text-slate-500 italic text-xs">
               {language === "bn" ? "কোন তথ্য পাওয়া যায়নি" : "No chart coordinates found in selected range."}
             </div>
           ) : (
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f8fafc" />
-                <XAxis dataKey="name" stroke="#94a3b8" fontSize={9} tickLine={false} />
-                <YAxis stroke="#94a3b8" fontSize={9} tickLine={false} />
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                <XAxis dataKey="name" stroke="#475569" fontSize={10} tickLine={false} />
+                <YAxis stroke="#475569" fontSize={10} tickLine={false} />
                 <Tooltip 
                   contentStyle={{ 
-                    borderRadius: "16px", 
-                    background: "#0f172a", 
-                    color: "#fff", 
+                    borderRadius: "12px", 
+                    background: "#ffffff", 
+                    color: "#0f172a", 
                     fontSize: "11px",
-                    border: "none",
-                    boxShadow: "0 10px 15px -3px rgb(0 0 0 / 0.1)"
+                    border: "1px solid #cbd5e1",
+                    boxShadow: "0 4px 12px rgb(0 0 0 / 0.08)"
                   }} 
                 />
                 <Legend wrapperStyle={{ fontSize: "11px", fontWeight: "bold" }} />
@@ -5165,25 +4573,25 @@ function UnifiedFinancialReport({
       </div>
 
       {/* Main Consolidated Ledger Table Details */}
-      <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden dark:bg-neutral-900 dark:border-neutral-800">
-        <div className="p-6 border-b border-slate-50 dark:border-neutral-800 flex items-center justify-between">
+      <div className="bg-white rounded-3xl shadow-xs border border-slate-200 overflow-hidden">
+        <div className="p-6 border-b border-slate-200 flex items-center justify-between">
           <div>
-            <h4 className="text-base font-extrabold text-slate-900 dark:text-neutral-100">
+            <h4 className="text-base font-extrabold text-slate-900">
               {language === "bn" ? "একত্রিত অডিট খতিয়ান তালিকা" : "Consolidated Audited Registry Ledger"}
             </h4>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-600">
               {language === "bn" ? "গ্রুপ ভিত্তিক বিস্তারিত আয়, ব্যয়, পেমেন্ট ও উদ্বৃত্তের সম্পূর্ণ ছক" : "Period-by-period breakups of sales receipts, business expenses, supplier payouts, and net flows"}
             </p>
           </div>
-          <span className="text-[10px] bg-slate-50 border border-slate-200 text-slate-600 px-3 py-1 rounded-full font-extrabold uppercase tracking-widest dark:bg-neutral-800 dark:border-neutral-700 dark:text-neutral-300">
+          <span className="text-[10px] bg-slate-100 border border-slate-200 text-slate-700 px-3 py-1 rounded-full font-extrabold uppercase tracking-widest">
             {groupedData.length} {language === "bn" ? "টি গ্রুপ" : "Interval rows"}
           </span>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs text-slate-600 dark:text-neutral-300">
+          <table className="w-full text-left text-xs text-slate-700">
             <thead>
-              <tr className="bg-slate-50/70 border-b border-slate-100 text-[10px] font-extrabold uppercase text-slate-400 tracking-widest dark:bg-neutral-800/50 dark:border-neutral-800">
+              <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600 tracking-widest">
                 <th className="py-4 px-6">{language === "bn" ? "সময়-কাল / তারিখ" : "Interval Period"}</th>
                 <th className="py-4 px-6 text-right">{language === "bn" ? "মোট বিক্রয় (+)" : "Total Gross Sales (+)"}</th>
                 <th className="py-4 px-6 text-right">{language === "bn" ? "মোট ব্যবসায়িক খরচ (-)" : "Business Expenses (-)"}</th>
@@ -5191,31 +4599,31 @@ function UnifiedFinancialReport({
                 <th className="py-4 px-6 text-right">{language === "bn" ? "নীট তারল্য প্রবাহ" : "Period Net Cashflow"}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-neutral-800">
+            <tbody className="divide-y divide-slate-100">
               {groupedData.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-16 text-center text-slate-400 font-medium italic">
+                  <td colSpan={5} className="py-16 text-center text-slate-500 font-medium italic">
                     {language === "bn" ? "বাছাইকৃত তারিখে কোন খতিয়ান রেকর্ড পাওয়া যায়নি।" : "No record items mapping to selected date range parameters."}
                   </td>
                 </tr>
               ) : (
                 groupedData.map((item, index) => (
-                  <tr key={index} className="hover:bg-slate-50/30 dark:hover:bg-neutral-800/20 transition-colors">
-                    <td className="py-4 px-6 font-extrabold text-slate-900 dark:text-neutral-100">
+                  <tr key={index} className="hover:bg-slate-50 transition-colors">
+                    <td className="py-4 px-6 font-extrabold text-slate-900">
                       {item.label}
                     </td>
-                    <td className="py-4 px-6 text-right font-bold text-emerald-600 font-mono">
+                    <td className="py-4 px-6 text-right font-bold text-emerald-700 font-mono">
                       {formatCurrency(item.sales)}
                     </td>
-                    <td className="py-4 px-6 text-right font-semibold text-rose-500 font-mono">
+                    <td className="py-4 px-6 text-right font-semibold text-rose-600 font-mono">
                       {formatCurrency(item.expenses)}
                     </td>
-                    <td className="py-4 px-6 text-right font-semibold text-amber-500 font-mono">
+                    <td className="py-4 px-6 text-right font-semibold text-amber-700 font-mono">
                       {formatCurrency(item.supplierPayments)}
                     </td>
                     <td className={cn(
                       "py-4 px-6 text-right font-black font-mono",
-                      item.netFlow >= 0 ? "text-violet-700" : "text-red-500"
+                      item.netFlow >= 0 ? "text-violet-700" : "text-red-600"
                     )}>
                       {formatCurrency(item.netFlow)}
                     </td>
@@ -5225,9 +4633,9 @@ function UnifiedFinancialReport({
             </tbody>
             {/* Table Footer: Span Aggregated totals */}
             {groupedData.length > 0 && (
-              <tfoot className="bg-slate-50/80 border-t-2 border-slate-200 font-sans dark:bg-neutral-800/80 dark:border-neutral-700">
-                <tr className="font-extrabold text-slate-900 dark:text-neutral-100">
-                  <td className="py-4 px-6 uppercase tracking-wider text-[10px] text-slate-500">
+              <tfoot className="bg-slate-50 border-t-2 border-slate-200 font-sans">
+                <tr className="font-extrabold text-slate-900">
+                  <td className="py-4 px-6 uppercase tracking-wider text-[10px] text-slate-600">
                     {language === "bn" ? "সর্বমোট টাকা (অডিট)" : "GRAND CUMULATIVE TOTALS"}
                   </td>
                   <td className="py-4 px-6 text-right font-black text-emerald-700 font-mono text-sm">
@@ -5236,7 +4644,7 @@ function UnifiedFinancialReport({
                   <td className="py-4 px-6 text-right font-black text-rose-600 font-mono text-sm">
                     {formatCurrency(totalExpensesSpan)}
                   </td>
-                  <td className="py-4 px-6 text-right font-black text-amber-600 font-mono text-sm">
+                  <td className="py-4 px-6 text-right font-black text-amber-700 font-mono text-sm">
                     {formatCurrency(totalSupplierPaymentsSpan)}
                   </td>
                   <td className={cn(
@@ -5646,137 +5054,86 @@ function SalesReportSection({
   }, [onRegisterExporter, exportSalesReportCSV]);
 
   // Dynamic PDF Packet Export
-  const exportSalesReportPDF = () => {
-    const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-    const pageWidth = doc.internal.pageSize.getWidth();
+  const exportSalesReportPDF = async () => {
+    const verificationId = `MD5-${Math.random().toString(36).substring(2, 10).toUpperCase()}-SECURE`;
+    const cashPct = Math.round((stats.cashAmount / (stats.totalAmount || 1)) * 100);
+    const digitalPct = Math.round((stats.digitalAmount / (stats.totalAmount || 1)) * 100);
 
-    // Elegant header banner
-    doc.setFillColor(15, 23, 42); // slate-900
-    doc.rect(0, 0, pageWidth, 42, "F");
-
-    // Company branding text
-    doc.setTextColor(255, 255, 255);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(22);
-    doc.text(companyName.toUpperCase(), 15, 16);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(9);
-    doc.setTextColor(203, 213, 225); // slate-300
-    doc.text(companyTagline || "Commercial Management Solutions", 15, 22);
-    doc.text(`${companyAddress}  |  Phone: ${companyPhone}`, 15, 27);
-    doc.text(`Email: ${companyEmail}`, 15, 32);
-
-    // Document title header right
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(11);
-    doc.setTextColor(244, 114, 182); // pink-400
-    doc.text("SALES AUDIT PACKET", pageWidth - 15, 16, { align: "right" });
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    doc.setTextColor(255, 255, 255);
-    doc.text(`SECURE AUDITED LEDGER PORTAL`, pageWidth - 15, 22, { align: "right" });
-    doc.text(`Interval: ${activeStartDate} to ${activeEndDate}`, pageWidth - 15, 27, { align: "right" });
-    doc.text(`Generated: ${format(new Date(), "dd MMM yyyy HH:mm")}`, pageWidth - 15, 32, { align: "right" });
-
-    // Section title
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(11);
-    doc.setTextColor(15, 23, 42);
-    doc.text("INTERVAL KEY METRIC SUMMARY", 15, 52);
-
-    // Summary tables side-by-side
-    autoTable(doc, {
-      startY: 56,
-      margin: { left: 15, right: 15 },
-      head: [["METRIC STATISTIC", "VALUE SUMMARY", "DISTRIBUTION TYPE", "AMOUNT (BDT)"]],
-      body: [
-        ["Combined Total Gross Sales", `BDT ${stats.totalAmount.toLocaleString()}`, "Cash Sales Total", `BDT ${stats.cashAmount.toLocaleString()}`],
-        ["Audited Invoice Count", `${stats.invoiceCount} invoices`, "Digital / Bank Sales", `BDT ${stats.digitalAmount.toLocaleString()}`],
-        ["Average Sales Ticket Value", `BDT ${Math.round(stats.averageTicket).toLocaleString()}`, "Cash/Digital Ratio", `${Math.round((stats.cashAmount / (stats.totalAmount || 1)) * 100)}% Cash / ${Math.round((stats.digitalAmount / (stats.totalAmount || 1)) * 100)}% digital`],
+    await exportStructuredPdf({
+      fileName: `Sales_Statement_Report_${activeStartDate}_to_${activeEndDate}.pdf`,
+      docType: "SALES AUDIT PACKET",
+      title: "SALES AUDIT & REVENUE STATEMENT",
+      subtitle: `Interval: ${activeStartDate} to ${activeEndDate}`,
+      accentColor: "#db2777",
+      orientation: "portrait",
+      company: {
+        companyName,
+        companyTagline,
+        companyAddress,
+        companyPhone,
+        companyEmail,
+      },
+      metaRight: [
+        { label: "Interval", value: `${activeStartDate} to ${activeEndDate}` },
+        { label: "Generated", value: format(new Date(), "dd MMM yyyy HH:mm") },
+        { label: "Invoices", value: String(stats.invoiceCount) },
       ],
-      theme: "grid",
-      headStyles: { fillColor: [51, 65, 85], textColor: [255, 255, 255], fontSize: 8, fontStyle: "bold" },
-      bodyStyles: { fontSize: 7.5, textColor: [30, 41, 59] },
-      styles: { font: "helvetica", cellPadding: 2.5 }
+      kpis: [
+        { label: "Combined Gross Sales", value: `৳${stats.totalAmount.toLocaleString()}`, tone: "slate" },
+        { label: "Cash Sales Total", value: `৳${stats.cashAmount.toLocaleString()}`, subtext: `${cashPct}% of sales`, tone: "emerald" },
+        { label: "Digital / Bank Sales", value: `৳${stats.digitalAmount.toLocaleString()}`, subtext: `${digitalPct}% of sales`, tone: "blue" },
+        { label: "Average Ticket Value", value: `৳${Math.round(stats.averageTicket).toLocaleString()}`, subtext: `${stats.invoiceCount} invoices`, tone: "indigo" },
+      ],
+      tables: [
+        {
+          title: `Audited Chronological Sales Registry (${filteredSales.length})`,
+          accentColor: "#db2777",
+          columns: [
+            { header: "Date & Time", width: "18%", mono: true },
+            { header: "Transaction ID", width: "14%", mono: true },
+            { header: "Sales Category", width: "18%" },
+            { header: "Representative / Link", width: "22%" },
+            { header: "Method", width: "12%" },
+            { header: "Total Value", align: "right", mono: true },
+          ],
+          rows: filteredSales.map((tx) => {
+            const repName = tx.employeeId
+              ? employees.find((e) => e.id === tx.employeeId)?.name || "Employee"
+              : tx.subCategory || "Retail Sale";
+            return [
+              { text: format(new Date(tx.date), "dd MMM yyyy HH:mm"), mono: true },
+              { text: tx.id ? tx.id.substring(0, 8).toUpperCase() : "DIRECT", mono: true },
+              tx.category || "Sale",
+              { text: repName, bold: true },
+              tx.paymentMethod || "Cash",
+              { text: `৳${tx.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}`, bold: true, align: "right", mono: true },
+            ];
+          }),
+          totalsRow: [
+            { text: `TOTAL AUDITED SALES (${filteredSales.length})`, bold: true },
+            "",
+            "",
+            "",
+            "",
+            { text: `৳${stats.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}`, bold: true, align: "right", mono: true, color: "#047857" },
+          ],
+          emptyMessage: "No transactional item matched filtered bounds.",
+        },
+        buildGlobalLedgerSummarySection(globalLedgerTotals),
+      ],
+      customHtmlBlocks: [
+        `<div style="background:rgba(248,250,252,0.92);border:1px solid #cbd5e1;border-left:4px solid #15803d;border-radius:8px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;">
+          <div>
+            <div style="font-size:9.5px;font-weight:800;color:#15803d;text-transform:uppercase;">AUTHENTICATION & INTEGRITY STAMP</div>
+            <div style="font-size:9px;color:#475569;margin-top:2px;">Live verified query extract of ${stats.invoiceCount} transactions from the store database ledger.</div>
+          </div>
+          <div class="font-mono" style="font-size:9.5px;font-weight:700;color:#0f172a;background:#e2e8f0;padding:4px 8px;border-radius:4px;">${verificationId}</div>
+        </div>`,
+      ],
+      showSignatures: true,
+      signatureLeft: "Prepared By (Sales Audit)",
+      signatureRight: "Authorized Signature",
     });
-
-    const summaryFinalY = (doc as any).lastAutoTable.finalY + 10;
-
-    // Table Header
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(11);
-    doc.setTextColor(15, 23, 42);
-    doc.text("AUDITED CHRONOLOGICAL SALES REGISTRY", 15, summaryFinalY);
-
-    // Generate table content
-    const tableBody = filteredSales.map((tx) => [
-      format(new Date(tx.date), "dd MMM yyyy HH:mm"),
-      tx.id ? tx.id.substring(0, 8).toUpperCase() : "DIRECT",
-      tx.category || "Sale",
-      tx.employeeId 
-        ? (employees.find(e => e.id === tx.employeeId)?.name || "Employee") 
-        : (tx.subCategory || "Retail Sale"),
-      tx.paymentMethod || "Cash",
-      `BDT ${tx.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}`
-    ]);
-
-    autoTable(doc, {
-      startY: summaryFinalY + 4,
-      margin: { left: 15, right: 15 },
-      head: [["DATE & TIME", "TRANSACTION ID", "SALES CATEGORY", "REPRESENTATIVE / LINK", "PAYMENT METHOD", "TOTAL VALUE"]],
-      body: tableBody.length > 0 ? tableBody : [["No transactional item matched filtered bounds in local cache.", "", "", "", "", ""]],
-      theme: "striped",
-      headStyles: {
-        fillColor: [15, 23, 42],
-        textColor: [255, 255, 255],
-        fontSize: 8,
-        fontStyle: "bold"
-      },
-      bodyStyles: {
-        fontSize: 7.5,
-        textColor: [33, 41, 54]
-      },
-      columnStyles: {
-        5: { halign: "right", fontStyle: "bold" }
-      },
-      styles: {
-        font: "helvetica",
-        cellPadding: 3
-      }
-    });
-
-    const finalY = (doc as any).lastAutoTable.finalY + 15;
-    
-    // Authenticated Verification stamp
-    doc.setFillColor(248, 250, 252);
-    doc.rect(15, finalY, pageWidth - 30, 20, "F");
-    doc.setDrawColor(226, 232, 240);
-    doc.rect(15, finalY, pageWidth - 30, 20, "D");
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(8);
-    doc.setTextColor(21, 128, 61); // green-700
-    doc.text("AUTHENTICATION & INTEGRITY STAMP", 20, finalY + 6);
-    
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.5);
-    doc.setTextColor(100, 116, 139); // slate-500
-    doc.text(`This document contains an encrypted live query extract of ${stats.invoiceCount} transactions from the store database ledger.`, 20, finalY + 11);
-    doc.text(`Digital Verification ID: MD5-${Math.random().toString(36).substring(2, 10).toUpperCase()}-SECURE`, 20, finalY + 15);
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(8);
-    doc.setTextColor(15, 23, 42);
-    doc.text("Audited Sign-Off", pageWidth - 45, finalY + 6, { align: "center" });
-    doc.setDrawColor(148, 163, 184);
-    doc.line(pageWidth - 65, finalY + 12, pageWidth - 25, finalY + 12);
-    doc.setFontSize(7);
-    doc.text("Authorized Signature", pageWidth - 45, finalY + 16, { align: "center" });
-
-    // Save document
-    doc.save(`Sales_Statement_Report_${activeStartDate}_to_${activeEndDate}.pdf`);
   };
 
   return (
@@ -5842,7 +5199,7 @@ function SalesReportSection({
           {onSwitchToSectionSales && (
             <button
               onClick={onSwitchToSectionSales}
-              className="px-3.5 py-2 bg-gradient-to-r from-indigo-600 to-rose-600 hover:from-indigo-700 hover:to-rose-700 text-white rounded-xl text-xs font-black transition-all flex items-center gap-1.5 active:scale-97 cursor-pointer shadow-xs"
+              className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 active:scale-[0.97] cursor-pointer shadow-xs"
               title={language === "bn" ? "মেনস বনাম লেডিস সেকশন বিক্রয় ও প্রবৃদ্ধি তুলনা" : "Compare Mens vs Ladies Section Sales"}
             >
               <span>👔👗</span>
@@ -5852,7 +5209,7 @@ function SalesReportSection({
 
           <button
             onClick={exportSalesReportPDF}
-            className="px-4 py-2 bg-pink-600 hover:bg-pink-700 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 active:scale-97 cursor-pointer shadow-xs"
+            className="px-4 py-2 bg-pink-600 hover:bg-pink-700 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 active:scale-[0.97] cursor-pointer shadow-xs"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>{language === "bn" ? "পিডিএফ রিপোর্ট" : "PDF Report"}</span>
@@ -5997,62 +5354,62 @@ function SalesReportSection({
       </div>
 
       {/* METRIC BOXES BENTO GRID - PROPER WHITE BACKGROUND */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
         {/* Total Gross Sales */}
-        <div className="bg-white border border-slate-200/80 p-6 rounded-3xl flex flex-col justify-between shadow-md hover:shadow-lg transition-all duration-300">
-          <div>
+        <div className="bg-white border border-slate-200/80 p-5 sm:p-6 rounded-3xl flex flex-col justify-between shadow-md hover:shadow-lg transition-all duration-300 kpi-card">
+          <div className="min-w-0">
             <p className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest mb-1">
               {language === "bn" ? "মোট গ্রস বিক্রয় পরিমাণ" : "Aggregate Gross Sales"}
             </p>
-            <p className="text-3xl font-black text-slate-900 font-mono">
+            <p className="kpi-value-lg font-black text-slate-900 font-mono">
               {formatCurrency(stats.totalAmount)}
             </p>
           </div>
-          <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-400 mt-3 font-sans">
+          <div className="flex flex-wrap items-center gap-1 text-[11px] font-semibold text-slate-400 mt-3 font-sans">
             <span className="text-emerald-500 font-extrabold">100%</span>
             <span>{language === "bn" ? "অডিট খতিয়ান ভলিউম" : "audited volume"}</span>
           </div>
         </div>
 
         {/* Audited Sales Count */}
-        <div className="bg-white border border-slate-200/80 p-6 rounded-3xl flex flex-col justify-between shadow-md hover:shadow-lg transition-all duration-300">
-          <div>
+        <div className="bg-white border border-slate-200/80 p-5 sm:p-6 rounded-3xl flex flex-col justify-between shadow-md hover:shadow-lg transition-all duration-300 kpi-card">
+          <div className="min-w-0">
             <p className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest mb-1">
               {language === "bn" ? "মোট বিক্রয় চালান" : "Total Sales Transactions"}
             </p>
-            <p className="text-3xl font-black text-slate-900 font-mono">
+            <p className="kpi-value-lg font-black text-slate-900 font-mono">
               {stats.invoiceCount}
             </p>
           </div>
-          <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-400 mt-3 font-sans">
+          <div className="flex flex-wrap items-center gap-1 text-[11px] font-semibold text-slate-400 mt-3 font-sans">
             <span className="text-pink-500 font-extrabold">{stats.invoiceCount}</span>
             <span>{language === "bn" ? "নিবন্ধিত রশিদ চালান" : "registered invoice tracks"}</span>
           </div>
         </div>
 
         {/* Average Ticket Value */}
-        <div className="bg-white border border-slate-200/80 p-6 rounded-3xl flex flex-col justify-between shadow-md hover:shadow-lg transition-all duration-300">
-          <div>
+        <div className="bg-white border border-slate-200/80 p-5 sm:p-6 rounded-3xl flex flex-col justify-between shadow-md hover:shadow-lg transition-all duration-300 kpi-card">
+          <div className="min-w-0">
             <p className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest mb-1">
               {language === "bn" ? "গড় রশিদ টিকিট সাইজ" : "Average Invoice Value"}
             </p>
-            <p className="text-3xl font-black text-slate-900 font-mono">
+            <p className="kpi-value-lg font-black text-slate-900 font-mono">
               {formatCurrency(stats.averageTicket)}
             </p>
           </div>
-          <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-400 mt-3 font-sans">
+          <div className="flex flex-wrap items-center gap-1 text-[11px] font-semibold text-slate-400 mt-3 font-sans">
             <span>{language === "bn" ? "প্রতি রশিদে গড় ভলিউম" : "average value per audited ticket"}</span>
           </div>
         </div>
 
         {/* Cash vs digital ratio */}
-        <div className="bg-white border border-slate-200/80 p-6 rounded-3xl flex flex-col justify-between shadow-md hover:shadow-lg transition-all duration-300">
-          <div>
+        <div className="bg-white border border-slate-200/80 p-5 sm:p-6 rounded-3xl flex flex-col justify-between shadow-md hover:shadow-lg transition-all duration-300 kpi-card">
+          <div className="min-w-0">
             <p className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest mb-1">
               {language === "bn" ? "ক্যাশ বনাম ডিজিটাল অনুপাত" : "Payment Channel Ratio"}
             </p>
-            <div className="space-y-1">
-              <div className="flex justify-between items-end text-xs font-bold text-slate-700">
+            <div className="space-y-1.5">
+              <div className="flex justify-between items-end text-xs font-bold text-slate-700 tabular-nums">
                 <span>{language === "bn" ? "ক্যাশ" : "Cash"}</span>
                 <span>{Math.round((stats.cashAmount / (stats.totalAmount || 1)) * 100)}%</span>
               </div>
@@ -6066,9 +5423,9 @@ function SalesReportSection({
                   className="bg-blue-500 h-full flex-1" 
                 />
               </div>
-              <div className="flex justify-between text-[9px] text-slate-400 font-bold uppercase pt-1">
-                <span>৳{stats.cashAmount.toLocaleString()}</span>
-                <span>৳{stats.digitalAmount.toLocaleString()}</span>
+              <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-[10px] text-slate-500 font-bold uppercase pt-1 font-mono tabular-nums">
+                <span className="break-words">৳{stats.cashAmount.toLocaleString()}</span>
+                <span className="break-words">৳{stats.digitalAmount.toLocaleString()}</span>
               </div>
             </div>
           </div>
@@ -6187,7 +5544,7 @@ function SalesReportSection({
             {language === "bn" ? "কোন স্টাফ সেলস ডেটা পাওয়া যায়নি" : "No counter sales recorded in this selected interval."}
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
             {Object.keys(stats.employeeSalesBreakdown)
               .sort((a, b) => stats.employeeSalesBreakdown[b] - stats.employeeSalesBreakdown[a])
               .map((empName, index) => {
@@ -6196,12 +5553,12 @@ function SalesReportSection({
                 return (
                   <div 
                     key={empName} 
-                    className="bg-white border border-slate-200 p-4 rounded-2xl flex flex-col justify-between hover:border-pink-300 hover:shadow-xs transition-all duration-300"
+                    className="bg-white border border-slate-200 p-4 rounded-2xl flex flex-col justify-between hover:border-pink-300 hover:shadow-xs transition-all duration-300 kpi-card"
                   >
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
                         <div className={cn(
-                          "w-8 h-8 rounded-full font-bold text-xs flex items-center justify-center font-mono",
+                          "w-8 h-8 rounded-full font-bold text-xs flex items-center justify-center font-mono shrink-0",
                           index === 0 ? "bg-amber-100 text-amber-700 ring-2 ring-amber-400/20" :
                           index === 1 ? "bg-slate-100 text-slate-700 ring-2 ring-slate-400/20" :
                           index === 2 ? "bg-amber-50 text-amber-800 ring-2 ring-amber-700/20" :
@@ -6209,23 +5566,23 @@ function SalesReportSection({
                         )}>
                           {index === 0 ? "🥇" : index === 1 ? "🥈" : index === 2 ? "🥉" : `${index + 1}`}
                         </div>
-                        <div className="flex flex-col">
-                          <span className="text-xs font-extrabold text-slate-900 truncate max-w-[120px]">
+                        <div className="flex flex-col min-w-0">
+                          <span className="text-xs font-extrabold text-slate-900 truncate">
                             {empName}
                           </span>
                         </div>
                       </div>
-                      <span className="text-[10px] bg-pink-50 text-pink-700 font-black px-2 py-0.5 rounded-md font-mono">
+                      <span className="text-[10px] bg-pink-50 text-pink-700 font-black px-2 py-0.5 rounded-md font-mono shrink-0">
                         {percentage}%
                       </span>
                     </div>
 
                     <div className="space-y-2 mt-2">
-                      <div className="flex justify-between items-end">
+                      <div className="flex flex-wrap justify-between items-baseline gap-1">
                         <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">
                           {language === "bn" ? "মোট বিক্রয় পরিমাণ" : "Volume Contributed"}
                         </span>
-                        <span className="text-xs font-black text-slate-900 font-mono">
+                        <span className="text-sm font-black text-slate-900 font-mono tabular-nums break-words">
                           {formatCurrency(amt)}
                         </span>
                       </div>
@@ -6333,12 +5690,12 @@ function SalesReportSection({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between md:justify-end gap-6 border-t md:border-none pt-3 md:pt-0">
-                      <div className="text-right">
+                    <div className="flex items-center justify-between md:justify-end gap-4 sm:gap-6 border-t md:border-none pt-3 md:pt-0 min-w-0">
+                      <div className="text-left md:text-right min-w-0">
                         <span className="text-xs font-black uppercase tracking-widest text-slate-400 block mb-0.5">
                           {language === "bn" ? "মোট দৈনিক বিক্রয়" : "Total Daily Sales"}
                         </span>
-                        <span className="text-lg font-black text-pink-600 font-mono">
+                        <span className="kpi-value font-black text-pink-600 font-mono block">
                           {formatCurrency(group.totalAmount)}
                         </span>
                       </div>

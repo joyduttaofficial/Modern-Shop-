@@ -1451,7 +1451,7 @@ export default function Dashboard({
           <button
             onClick={() => runReconciliation(true)}
             disabled={reconciling}
-            className="flex items-center gap-2 px-3.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-xl font-bold text-xs uppercase tracking-wider transition-all duration-200 shadow-2xs cursor-pointer active:scale-98"
+            className="flex items-center gap-2 px-3.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-xl font-bold text-xs uppercase tracking-wider transition-all duration-200 shadow-2xs cursor-pointer active:scale-[0.98]"
             title="কাউন্টার ক্যাশ ও সেলস হিসাব যাচাই ও সমন্বয় করুন"
           >
             <RefreshCw className={cn("w-3.5 h-3.5 text-indigo-600", reconciling && "animate-spin")} />
@@ -1520,7 +1520,7 @@ export default function Dashboard({
                   key={p.id} 
                   className={cn(
                     "p-3 rounded-xl border flex flex-col justify-between space-y-1.5 transition-colors bg-white hover:border-amber-400 group relative",
-                    isOutOfStock ? "border-red-200 bg-red-50/5" : "border-amber-250/70 border-amber-200 pb-2.5"
+                    isOutOfStock ? "border-red-200 bg-red-50/5" : "border-amber-200 pb-2.5"
                   )}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -1570,7 +1570,7 @@ export default function Dashboard({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <button
               onClick={() => onNavigate?.("newSale")}
-              className="flex items-center justify-between p-4 bg-white hover:bg-slate-50 border border-slate-150 rounded-xl transition-all hover:scale-[1.01] active:scale-[0.99] cursor-pointer group shadow-xs"
+              className="flex items-center justify-between p-4 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl transition-all hover:scale-[1.01] active:scale-[0.99] cursor-pointer group shadow-xs"
             >
               <div className="flex items-center gap-3.5">
                 <div className="w-10 h-10 bg-emerald-50 text-emerald-600 rounded-lg flex items-center justify-center shrink-0 border border-emerald-100 group-hover:bg-emerald-100/50 transition-colors">
@@ -1590,7 +1590,7 @@ export default function Dashboard({
 
             <button
               onClick={() => onNavigate?.("transactions", { activeTab: "expense" })}
-              className="flex items-center justify-between p-4 bg-white hover:bg-slate-55 border border-slate-150 rounded-xl transition-all hover:scale-[1.01] active:scale-[0.99] cursor-pointer group shadow-xs"
+              className="flex items-center justify-between p-4 bg-white hover:bg-slate-100 border border-slate-200 rounded-xl transition-all hover:scale-[1.01] active:scale-[0.99] cursor-pointer group shadow-xs"
             >
               <div className="flex items-center gap-3.5">
                 <div className="w-10 h-10 bg-rose-50 text-rose-600 rounded-lg flex items-center justify-center shrink-0 border border-rose-100 group-hover:bg-rose-100/50 transition-colors">
@@ -1610,7 +1610,7 @@ export default function Dashboard({
 
             <button
               onClick={() => onNavigate?.("salaryEntry")}
-              className="flex items-center justify-between p-4 bg-white hover:bg-slate-50 border border-slate-150 rounded-xl transition-all hover:scale-[1.01] active:scale-[0.99] cursor-pointer group shadow-xs"
+              className="flex items-center justify-between p-4 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl transition-all hover:scale-[1.01] active:scale-[0.99] cursor-pointer group shadow-xs"
             >
               <div className="flex items-center gap-3.5">
                 <div className="w-10 h-10 bg-indigo-50 text-indigo-600 rounded-lg flex items-center justify-center shrink-0 border border-indigo-100 group-hover:bg-indigo-100/50 transition-colors">
@@ -1654,7 +1654,7 @@ export default function Dashboard({
           <span className="w-1.5 h-6 bg-rose-600 rounded-full animate-pulse" />
           <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">{t("Today's Shop Ledger Snapshot")}</h3>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-4">
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3 sm:gap-4">
           <StatCard 
             title="Today Staff Sales (Net)" 
             value={staffSalesStats.todayStaffNet} 
@@ -1761,7 +1761,7 @@ export default function Dashboard({
             শুধুমাত্র {selectedYear} সালের হিসাব
           </span>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-4">
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3 sm:gap-4">
           <StatCard 
             title="Total Staff Sales (Net)" 
             value={staffSalesStats.totalStaffNet} 
@@ -1903,36 +1903,36 @@ export default function Dashboard({
         </div>
 
         {/* Selected Year Calculator Formula Summary */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          <div className="p-3.5 rounded-2xl bg-emerald-50/60 border border-emerald-200/70 space-y-1">
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
+          <div className="p-3.5 rounded-2xl bg-emerald-50/60 border border-emerald-200/70 space-y-1 kpi-card">
             <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block">{selectedYear} মোট বিক্রি / আয়</span>
-            <p className="text-lg font-black font-mono text-emerald-700">{formatCurrency(selectedYearSummary.totalIncome)}</p>
+            <p className="kpi-value-dense font-black font-mono text-emerald-700">{formatCurrency(selectedYearSummary.totalIncome)}</p>
             <p className="text-[10px] text-emerald-700/80 font-medium">সাল {selectedYear} এর মোট ইনফ্লো</p>
           </div>
-          <div className="p-3.5 rounded-2xl bg-indigo-50/60 border border-indigo-200/70 space-y-1">
+          <div className="p-3.5 rounded-2xl bg-indigo-50/60 border border-indigo-200/70 space-y-1 kpi-card">
             <span className="text-[10px] font-black uppercase tracking-wider text-indigo-800 block">{selectedYear} কাউন্টার ক্যাশ</span>
-            <p className="text-lg font-black font-mono text-indigo-700">{formatCurrency(selectedYearSummary.counterCash)}</p>
-            <p className="text-[10px] text-indigo-700/80 font-medium">বাকি: {formatCurrency(selectedYearSummary.counterDue)}</p>
+            <p className="kpi-value-dense font-black font-mono text-indigo-700">{formatCurrency(selectedYearSummary.counterCash)}</p>
+            <p className="text-[10px] text-indigo-700/80 font-medium tabular-nums">বাকি: {formatCurrency(selectedYearSummary.counterDue)}</p>
           </div>
-          <div className="p-3.5 rounded-2xl bg-amber-50/60 border border-amber-200/70 space-y-1">
+          <div className="p-3.5 rounded-2xl bg-amber-50/60 border border-amber-200/70 space-y-1 kpi-card">
             <span className="text-[10px] font-black uppercase tracking-wider text-amber-800 block">{selectedYear} মোট ক্রয়</span>
-            <p className="text-lg font-black font-mono text-amber-700">{formatCurrency(selectedYearSummary.totalPurchase)}</p>
+            <p className="kpi-value-dense font-black font-mono text-amber-700">{formatCurrency(selectedYearSummary.totalPurchase)}</p>
             <p className="text-[10px] text-amber-700/80 font-medium">সাপ্লায়ার বিল যোগফল</p>
           </div>
-          <div className="p-3.5 rounded-2xl bg-rose-50/60 border border-rose-200/70 space-y-1">
+          <div className="p-3.5 rounded-2xl bg-rose-50/60 border border-rose-200/70 space-y-1 kpi-card">
             <span className="text-[10px] font-black uppercase tracking-wider text-rose-800 block">{selectedYear} মোট খরচ</span>
-            <p className="text-lg font-black font-mono text-rose-700">{formatCurrency(selectedYearSummary.totalExpense)}</p>
-            <p className="text-[10px] text-rose-700/80 font-medium">সাপ্লায়ার পেমেন্ট: {formatCurrency(selectedYearSummary.totalSupplierPayment)}</p>
+            <p className="kpi-value-dense font-black font-mono text-rose-700">{formatCurrency(selectedYearSummary.totalExpense)}</p>
+            <p className="text-[10px] text-rose-700/80 font-medium tabular-nums">সাপ্লায়ার পেমেন্ট: {formatCurrency(selectedYearSummary.totalSupplierPayment)}</p>
           </div>
           <div className={cn(
-            "p-3.5 rounded-2xl border space-y-1 col-span-2 sm:col-span-1",
+            "p-3.5 rounded-2xl border space-y-1 min-[420px]:col-span-2 md:col-span-3 xl:col-span-1 kpi-card",
             selectedYearSummary.netBalance >= 0
               ? "bg-slate-900 border-slate-800 text-white"
               : "bg-rose-950 border-rose-900 text-white"
           )}>
             <span className="text-[10px] font-black uppercase tracking-wider text-slate-300 block">{selectedYear} নিট ব্যালেন্স</span>
             <p className={cn(
-              "text-lg font-black font-mono",
+              "kpi-value-dense font-black font-mono",
               selectedYearSummary.netBalance >= 0 ? "text-emerald-400" : "text-rose-300"
             )}>
               {formatCurrency(selectedYearSummary.netBalance)}
@@ -2155,53 +2155,53 @@ export default function Dashboard({
                 </div>
 
                 {/* Key Numbers Grid (Today & All-Time) */}
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {/* Today Snapshot */}
-                  <div className="bg-white p-3.5 rounded-2xl border border-slate-200/70 space-y-2">
+                  <div className="bg-white p-3.5 rounded-2xl border border-slate-200/70 space-y-2 kpi-card">
                     <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block border-b border-slate-100 pb-1">
                       আজকের হিসাব (Today)
                     </span>
                     <div className="space-y-1 text-xs">
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-1">
                         <span className="text-slate-500">কর্মী বিক্রয়:</span>
-                        <span className="font-mono font-bold text-slate-800">৳{staffSalesStats.todayStaffSales.toLocaleString()}</span>
+                        <span className="font-mono font-bold text-slate-800 tabular-nums break-words">৳{staffSalesStats.todayStaffSales.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-1">
                         <span className="text-slate-500">হোলসেল (+):</span>
-                        <span className="font-mono font-bold text-teal-700">+৳{staffSalesStats.todayWholesale.toLocaleString()}</span>
+                        <span className="font-mono font-bold text-teal-700 tabular-nums break-words">+৳{staffSalesStats.todayWholesale.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-1">
                         <span className="text-slate-500">ডিপোজিট (-):</span>
-                        <span className="font-mono font-bold text-rose-600">-৳{staffSalesStats.todayDeposit.toLocaleString()}</span>
+                        <span className="font-mono font-bold text-rose-600 tabular-nums break-words">-৳{staffSalesStats.todayDeposit.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between pt-1 border-t border-slate-100 font-black text-sm">
+                      <div className="flex flex-wrap justify-between gap-1 pt-1 border-t border-slate-100 font-black text-sm">
                         <span className="text-emerald-800">নিট ফলাফল:</span>
-                        <span className="font-mono text-emerald-700">৳{staffSalesStats.todayStaffNet.toLocaleString()}</span>
+                        <span className="font-mono text-emerald-700 tabular-nums break-words">৳{staffSalesStats.todayStaffNet.toLocaleString()}</span>
                       </div>
                     </div>
                   </div>
 
                   {/* Selected Year Snapshot */}
-                  <div className="bg-white p-3.5 rounded-2xl border border-slate-200/70 space-y-2">
+                  <div className="bg-white p-3.5 rounded-2xl border border-slate-200/70 space-y-2 kpi-card">
                     <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block border-b border-slate-100 pb-1">
                       {selectedYear} সালের মোট হিসাব
                     </span>
                     <div className="space-y-1 text-xs">
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-1">
                         <span className="text-slate-500">কর্মী বিক্রয়:</span>
-                        <span className="font-mono font-bold text-slate-800">৳{staffSalesStats.totalStaffSales.toLocaleString()}</span>
+                        <span className="font-mono font-bold text-slate-800 tabular-nums break-words">৳{staffSalesStats.totalStaffSales.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-1">
                         <span className="text-slate-500">হোলসেল (+):</span>
-                        <span className="font-mono font-bold text-teal-700">+৳{staffSalesStats.totalWholesale.toLocaleString()}</span>
+                        <span className="font-mono font-bold text-teal-700 tabular-nums break-words">+৳{staffSalesStats.totalWholesale.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-1">
                         <span className="text-slate-500">ডিপোজিট (-):</span>
-                        <span className="font-mono font-bold text-rose-600">-৳{staffSalesStats.totalDeposit.toLocaleString()}</span>
+                        <span className="font-mono font-bold text-rose-600 tabular-nums break-words">-৳{staffSalesStats.totalDeposit.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between pt-1 border-t border-slate-100 font-black text-sm">
+                      <div className="flex flex-wrap justify-between gap-1 pt-1 border-t border-slate-100 font-black text-sm">
                         <span className="text-emerald-800">সর্বমোট নিট:</span>
-                        <span className="font-mono text-emerald-700">৳{staffSalesStats.totalStaffNet.toLocaleString()}</span>
+                        <span className="font-mono text-emerald-700 tabular-nums break-words">৳{staffSalesStats.totalStaffNet.toLocaleString()}</span>
                       </div>
                     </div>
                   </div>
@@ -2212,14 +2212,14 @@ export default function Dashboard({
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-emerald-100">
                 <button
                   onClick={() => onNavigate?.("salesList")}
-                  className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black transition-all cursor-pointer shadow-sm active:scale-98 flex items-center justify-center gap-1.5"
+                  className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black transition-all cursor-pointer shadow-sm active:scale-[0.98] flex items-center justify-center gap-1.5"
                 >
                   <Users className="w-3.5 h-3.5" />
                   <span>কর্মী বিক্রয় লেজার খাতা দেখুন</span>
                 </button>
                 <button
                   onClick={() => onNavigate?.("newSale")}
-                  className="py-2.5 px-4 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-98 flex items-center gap-1"
+                  className="py-2.5 px-4 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-[0.98] flex items-center gap-1"
                 >
                   <span>নতুন এন্ট্রি</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -2272,53 +2272,53 @@ export default function Dashboard({
                 </div>
 
                 {/* Key Numbers Grid (Today & All-Time) */}
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {/* Today Snapshot */}
-                  <div className="bg-white p-3.5 rounded-2xl border border-slate-200/70 space-y-2">
+                  <div className="bg-white p-3.5 rounded-2xl border border-slate-200/70 space-y-2 kpi-card">
                     <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block border-b border-slate-100 pb-1">
                       আজকের ক্যাশ ও বাকি (Today)
                     </span>
                     <div className="space-y-1 text-xs">
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-1">
                         <span className="text-slate-500">মোট স্লিপ:</span>
-                        <span className="font-mono font-bold text-slate-800">৳{counterSalesStats.todayGrossSlips.toLocaleString()}</span>
+                        <span className="font-mono font-bold text-slate-800 tabular-nums break-words">৳{counterSalesStats.todayGrossSlips.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-1">
                         <span className="text-slate-500">ছাড়/ডিসকাউন্ট:</span>
-                        <span className="font-mono font-bold text-rose-500">-৳{counterSalesStats.todayDiscount.toLocaleString()}</span>
+                        <span className="font-mono font-bold text-rose-500 tabular-nums break-words">-৳{counterSalesStats.todayDiscount.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between pt-1 border-t border-slate-100 font-black">
+                      <div className="flex flex-wrap justify-between gap-1 pt-1 border-t border-slate-100 font-black">
                         <span className="text-indigo-800">ক্যাশ প্রাপ্তি:</span>
-                        <span className="font-mono text-indigo-700">৳{counterSalesStats.todayCash.toLocaleString()}</span>
+                        <span className="font-mono text-indigo-700 tabular-nums break-words">৳{counterSalesStats.todayCash.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between font-bold text-amber-700">
+                      <div className="flex flex-wrap justify-between gap-1 font-bold text-amber-700">
                         <span>কাস্টমার বাকি:</span>
-                        <span className="font-mono">৳{counterSalesStats.todayDue.toLocaleString()}</span>
+                        <span className="font-mono tabular-nums break-words">৳{counterSalesStats.todayDue.toLocaleString()}</span>
                       </div>
                     </div>
                   </div>
 
                   {/* Selected Year Snapshot */}
-                  <div className="bg-white p-3.5 rounded-2xl border border-slate-200/70 space-y-2">
+                  <div className="bg-white p-3.5 rounded-2xl border border-slate-200/70 space-y-2 kpi-card">
                     <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block border-b border-slate-100 pb-1">
                       {selectedYear} সালের ক্যাশ ও বাকি
                     </span>
                     <div className="space-y-1 text-xs">
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-1">
                         <span className="text-slate-500">মোট স্লিপ বিল:</span>
-                        <span className="font-mono font-bold text-slate-800">৳{counterSalesStats.totalGrossSlips.toLocaleString()}</span>
+                        <span className="font-mono font-bold text-slate-800 tabular-nums break-words">৳{counterSalesStats.totalGrossSlips.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between">
+                      <div className="flex flex-wrap justify-between gap-1">
                         <span className="text-slate-500">মোট ছাড়:</span>
-                        <span className="font-mono font-bold text-rose-500">-৳{counterSalesStats.totalDiscount.toLocaleString()}</span>
+                        <span className="font-mono font-bold text-rose-500 tabular-nums break-words">-৳{counterSalesStats.totalDiscount.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between pt-1 border-t border-slate-100 font-black">
+                      <div className="flex flex-wrap justify-between gap-1 pt-1 border-t border-slate-100 font-black">
                         <span className="text-indigo-800">মোট ক্যাশ জমা:</span>
-                        <span className="font-mono text-indigo-700">৳{counterSalesStats.totalCash.toLocaleString()}</span>
+                        <span className="font-mono text-indigo-700 tabular-nums break-words">৳{counterSalesStats.totalCash.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between font-bold text-amber-700">
+                      <div className="flex flex-wrap justify-between gap-1 font-bold text-amber-700">
                         <span>মোট বাকি (Due):</span>
-                        <span className="font-mono">৳{counterSalesStats.totalDue.toLocaleString()}</span>
+                        <span className="font-mono tabular-nums break-words">৳{counterSalesStats.totalDue.toLocaleString()}</span>
                       </div>
                     </div>
                   </div>
@@ -2329,21 +2329,21 @@ export default function Dashboard({
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-indigo-100">
                 <button
                   onClick={() => onNavigate?.("counterSalesLedger")}
-                  className="flex-1 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black transition-all cursor-pointer shadow-sm active:scale-98 flex items-center justify-center gap-1.5"
+                  className="flex-1 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black transition-all cursor-pointer shadow-sm active:scale-[0.98] flex items-center justify-center gap-1.5"
                 >
                   <Receipt className="w-3.5 h-3.5" />
                   <span>কাউন্টার রেজিস্টার</span>
                 </button>
                 <button
                   onClick={() => onNavigate?.("customerLedger")}
-                  className="py-2.5 px-4 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-98 flex items-center gap-1.5"
+                  className="py-2.5 px-4 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-[0.98] flex items-center gap-1.5"
                 >
                   <UserCheck className="w-3.5 h-3.5 text-amber-700" />
                   <span>কাস্টমার লেজার (বাকি খাতা)</span>
                 </button>
                 <button
                   onClick={() => onNavigate?.("counterSale")}
-                  className="py-2.5 px-4 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-98 flex items-center gap-1"
+                  className="py-2.5 px-4 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-[0.98] flex items-center gap-1"
                 >
                   <span>নতুন স্লিপ সেল</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -2599,7 +2599,7 @@ export default function Dashboard({
                   className={cn(
                     "px-3 py-1.5 text-xs font-black rounded-lg transition-all",
                     activeEmpChart === "today" 
-                      ? "bg-white text-indigo-650 shadow-xs" 
+                      ? "bg-white text-indigo-600 shadow-xs" 
                       : "text-slate-500 hover:text-slate-800"
                   )}
                 >
@@ -2610,7 +2610,7 @@ export default function Dashboard({
                   className={cn(
                     "px-3 py-1.5 text-xs font-black rounded-lg transition-all",
                     activeEmpChart === "total" 
-                      ? "bg-white text-indigo-650 shadow-xs" 
+                      ? "bg-white text-indigo-600 shadow-xs" 
                       : "text-slate-500 hover:text-slate-800"
                   )}
                 >
@@ -2738,7 +2738,7 @@ export default function Dashboard({
                         : `${selectedYear} Net Flow`}
                     </p>
                   </div>
-                  <p className="text-base font-mono font-black text-slate-900 bg-white px-3 py-1.5 rounded-xl border border-slate-250/50 shadow-sm">{formatCurrency(getBankDisplayBalance(bank))}</p>
+                  <p className="text-base font-mono font-black text-slate-900 bg-white px-3 py-1.5 rounded-xl border border-slate-300/50 shadow-sm">{formatCurrency(getBankDisplayBalance(bank))}</p>
                 </div>
               ))}
             </div>
@@ -2772,14 +2772,14 @@ export default function Dashboard({
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => onNavigate?.("addAttendance")}
-              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs hover:scale-102 active:scale-98"
+              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs hover:scale-[1.02] active:scale-[0.98]"
             >
               <UserCheck className="w-3.5 h-3.5 text-slate-600" />
               <span>হাজিরা এন্ট্রি</span>
             </button>
             <button
               onClick={() => onNavigate?.("breakfastBoard")}
-              className="px-4 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 shadow-sm hover:scale-102 active:scale-98"
+              className="px-4 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 shadow-sm hover:scale-[1.02] active:scale-[0.98]"
             >
               <span>চার্ট বোর্ড ওপেন করুন</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
@@ -2993,7 +2993,7 @@ export default function Dashboard({
                             <div className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
                               <span>{emp.name}</span>
                               {emp.employeeId && (
-                                <span className="text-[10px] font-mono font-bold text-slate-400 bg-slate-100 px-1.5 py-0.2 rounded">
+                                <span className="text-[10px] font-mono font-bold text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded">
                                   {emp.employeeId}
                                 </span>
                               )}
@@ -3262,27 +3262,27 @@ function StatCard({ title, value, icon: Icon, color, description, scope = "Globa
 
   return (
     <div className={cn(
-      "bg-white p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200/60 shadow-xs hover:shadow-lg transition-all duration-300 group hover:-translate-y-0.5 flex flex-col justify-between",
+      "bg-white p-3.5 sm:p-4 xl:p-5 rounded-2xl sm:rounded-3xl border border-slate-200/60 shadow-xs hover:shadow-lg transition-all duration-300 group hover:-translate-y-0.5 flex flex-col justify-between kpi-card",
       (isCount || printHidden) ? "print:hidden" : "",
       style.glow
     )}>
-      <div>
-        <div className="flex items-start justify-between mb-2.5 sm:mb-3.5">
-          <div className={cn("p-2 sm:p-2.5 rounded-lg sm:rounded-xl border transition-transform duration-300 group-hover:scale-105", style.bg)}>
+      <div className="min-w-0">
+        <div className="flex items-start justify-between gap-2 mb-2.5 sm:mb-3.5">
+          <div className={cn("p-2 sm:p-2.5 rounded-lg sm:rounded-xl border transition-transform duration-300 group-hover:scale-105 shrink-0", style.bg)}>
             <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
           <span className={cn(
-            "text-[8px] sm:text-[9px] font-black uppercase tracking-wider px-1.5 sm:px-2 py-0.5 rounded-md border",
-            scope === "Today" ? "bg-orange-55 text-orange-600 border-orange-105" :
-            scope === "Total" ? "bg-indigo-55 text-indigo-600 border-indigo-105" :
+            "text-[8px] sm:text-[9px] font-black uppercase tracking-wider px-1.5 sm:px-2 py-0.5 rounded-md border shrink-0",
+            scope === "Today" ? "bg-orange-50 text-orange-600 border-orange-200" :
+            scope === "Total" ? "bg-indigo-50 text-indigo-600 border-indigo-100" :
             "bg-slate-50 text-slate-500 border-slate-100"
           )}>
             {t(scope)}
           </span>
         </div>
-        <div>
-          <p className="text-[10px] sm:text-[10.5px] font-bold text-slate-400 uppercase tracking-wider mb-0.5 sm:mb-1 truncate" title={t(title)}>{t(title)}</p>
-          <p className="text-sm sm:text-xl font-black text-slate-900 tracking-tight font-mono">
+        <div className="min-w-0">
+          <p className="text-[10px] sm:text-[10.5px] font-bold text-slate-400 uppercase tracking-wider mb-0.5 sm:mb-1 leading-snug line-clamp-2" title={t(title)}>{t(title)}</p>
+          <p className="kpi-value-dense font-black text-slate-900 tracking-tight font-mono">
             {isCount ? formatNumber(value) : formatCurrency(value)}
           </p>
         </div>

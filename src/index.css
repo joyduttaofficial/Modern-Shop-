@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-sans: "Hind Siliguri", "Noto Sans Bengali", "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -13,6 +14,40 @@ body, html {
   font-feature-settings: "liga" 1, "clig" 1, "calt" 1;
   -webkit-overflow-scrolling: touch;
   touch-action: manipulation;
+  overflow-x: hidden;
+}
+
+/* Fluid, never-clipped responsive numeric figures across mobile, iPad, and laptop */
+.kpi-card {
+  min-width: 0;
+}
+
+.kpi-value,
+.kpi-value-lg,
+.kpi-value-dense {
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
+}
+
+.kpi-value {
+  font-size: clamp(1.02rem, 1.85vw, 1.45rem);
+}
+
+.kpi-value-lg {
+  font-size: clamp(1.15rem, 2.25vw, 1.7rem);
+}
+
+.kpi-value-dense {
+  font-size: clamp(0.92rem, 1.55vw, 1.22rem);
+}
+
+/* Always keep uploaded/store logos on a crisp white emblem background */
+.logo-emblem {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
 }
 
 /* Mobile Safe Area and Viewport Helper */
@@ -29,148 +64,238 @@ body, html {
 
 /* Luxury Golden & Black Dark Mode Stylesheet Overrides */
 .dark {
-  background-color: #000000 !important;
+  background-color: #050505 !important;
   color: #f5f5f0 !important;
+  color-scheme: dark;
 }
 
 /* Main Layouts and Bodies */
 .dark body,
 .dark html {
-  background-color: #000000 !important;
+  background-color: #050505 !important;
   color: #f5f5f0 !important;
 }
 
-.dark main {
-  background-color: #000000 !important;
+.dark main:not(.report-white-surface) {
+  background-color: #050505 !important;
 }
 
 /* Sidebar and Header overrides */
 .dark aside {
-  background-color: #080808 !important;
-  border-right-color: rgba(212, 175, 55, 0.18) !important;
+  background-color: #0a0a0a !important;
+  border-right-color: rgba(212, 175, 55, 0.22) !important;
 }
 
 .dark aside * {
-  border-color: rgba(212, 175, 55, 0.12) !important;
+  border-color: rgba(212, 175, 55, 0.14);
 }
 
-/* Cards & panels: Pitch Charcoal with warm metallic golden rim */
-.dark .bg-white,
-.dark [class*="bg-white"] {
-  background-color: #070707 !important;
+/* Cards & panels: Pitch Charcoal with warm metallic golden rim (exclude logo emblems & report sheets) */
+.dark .bg-white:not(.logo-emblem):not(.report-white-surface):not(.report-white-surface *),
+.dark [class*="bg-white"]:not(.logo-emblem):not(.report-white-surface):not(.report-white-surface *) {
+  background-color: #0d0d0d !important;
   border-color: rgba(212, 175, 55, 0.22) !important;
   color: #f5f5f0 !important;
-  box-shadow: 0 4px 30px rgba(0, 0, 0, 0.8) !important;
 }
 
 /* Inputs and interactive nodes */
-.dark input,
-.dark select,
-.dark textarea {
-  background-color: #0f0f0f !important;
+.dark input:not(.report-white-surface input),
+.dark select:not(.report-white-surface select),
+.dark textarea:not(.report-white-surface textarea) {
+  background-color: #141414 !important;
   color: #ffffff !important;
-  border: 1px solid rgba(212, 175, 55, 0.3) !important;
+  border: 1px solid rgba(212, 175, 55, 0.32) !important;
+}
+
+.dark input:not(.report-white-surface input)::placeholder,
+.dark textarea:not(.report-white-surface textarea)::placeholder {
+  color: #9ca3af !important;
 }
 
 .dark input:focus,
 .dark select:focus,
 .dark textarea:focus {
   outline: none !important;
-  box-shadow: 0 0 0 2px rgba(212, 175, 55, 0.4) !important;
+  box-shadow: 0 0 0 2px rgba(212, 175, 55, 0.38) !important;
   border-color: #d4af37 !important;
 }
 
 /* Hover panels */
-.dark .hover\:bg-slate-50:hover,
-.dark .hover\:bg-gray-50:hover,
-.dark [class*="hover:bg-slate-50"]:hover,
-.dark [class*="hover:bg-gray-50"]:hover {
-  background-color: #111111 !important;
+.dark .hover\:bg-slate-50:hover:not(.report-white-surface *),
+.dark .hover\:bg-gray-50:hover:not(.report-white-surface *),
+.dark [class*="hover:bg-slate-50"]:hover:not(.report-white-surface *),
+.dark [class*="hover:bg-gray-50"]:hover:not(.report-white-surface *) {
+  background-color: #181818 !important;
 }
 
 /* Secondary deep grey panels */
-.dark .bg-slate-50,
-.dark .bg-gray-50,
-.dark [class*="bg-slate-50"],
-.dark [class*="bg-gray-50"] {
-  background-color: #0f0f0f !important;
-  color: #fdfdfd !important;
+.dark .bg-slate-50:not(.report-white-surface *),
+.dark .bg-gray-50:not(.report-white-surface *),
+.dark [class*="bg-slate-50"]:not(.report-white-surface *),
+.dark [class*="bg-gray-50"]:not(.report-white-surface *) {
+  background-color: #121212 !important;
+  color: #f3f4f6 !important;
 }
 
-.dark .bg-slate-100,
-.dark .bg-gray-100,
-.dark [class*="bg-slate-100"],
-.dark [class*="bg-gray-100"] {
-  background-color: #151515 !important;
+.dark .bg-slate-100:not(.report-white-surface *),
+.dark .bg-gray-100:not(.report-white-surface *),
+.dark [class*="bg-slate-100"]:not(.report-white-surface *),
+.dark [class*="bg-gray-100"]:not(.report-white-surface *) {
+  background-color: #1a1a1a !important;
   color: #ffffff !important;
 }
 
-/* Typographic overrides */
-.dark .text-slate-900,
-.dark .text-gray-900,
-.dark .text-slate-800,
-.dark .text-slate-850,
-.dark h1, .dark h2, .dark h3 {
+/* Typographic contrast overrides in dark mode */
+.dark .text-black:not(.report-white-surface *),
+.dark .text-slate-950:not(.report-white-surface *),
+.dark .text-slate-900:not(.report-white-surface *),
+.dark .text-gray-900:not(.report-white-surface *),
+.dark .text-slate-800:not(.report-white-surface *),
+.dark .text-gray-800:not(.report-white-surface *),
+.dark .text-zinc-900:not(.report-white-surface *),
+.dark .text-zinc-800:not(.report-white-surface *),
+.dark h1:not(.report-white-surface *),
+.dark h2:not(.report-white-surface *),
+.dark h3:not(.report-white-surface *),
+.dark h4:not(.report-white-surface *) {
   color: #ffffff !important;
 }
 
-.dark .text-slate-500,
-.dark .text-gray-500,
-.dark .text-slate-400,
-.dark .text-gray-400 {
-  color: #bbbbbb !important;
+.dark .text-slate-700:not(.report-white-surface *),
+.dark .text-gray-700:not(.report-white-surface *),
+.dark .text-zinc-700:not(.report-white-surface *) {
+  color: #e2e8f0 !important;
+}
+
+.dark .text-slate-600:not(.report-white-surface *),
+.dark .text-gray-600:not(.report-white-surface *),
+.dark .text-zinc-600:not(.report-white-surface *) {
+  color: #cbd5e1 !important;
+}
+
+.dark .text-slate-500:not(.report-white-surface *),
+.dark .text-gray-500:not(.report-white-surface *),
+.dark .text-slate-400:not(.report-white-surface *),
+.dark .text-gray-400:not(.report-white-surface *) {
+  color: #a1a1aa !important;
 }
 
 /* Accent items and badges colored to Golden Theme */
-.dark .text-blue-600,
-.dark .text-indigo-600,
-.dark .text-violet-600,
-.dark .text-indigo-700,
-.dark .text-indigo-500 {
-  color: #d4af37 !important;
+.dark .text-blue-600:not(.report-white-surface *),
+.dark .text-indigo-600:not(.report-white-surface *),
+.dark .text-violet-600:not(.report-white-surface *),
+.dark .text-indigo-700:not(.report-white-surface *),
+.dark .text-indigo-500:not(.report-white-surface *) {
+  color: #ebd073 !important;
 }
 
-.dark .bg-slate-950,
-.dark .bg-slate-900,
-.dark .bg-indigo-600,
-.dark .bg-black {
+.dark .bg-slate-950:not(.report-white-surface *),
+.dark .bg-slate-900:not(.report-white-surface *),
+.dark .bg-indigo-600:not(.report-white-surface *),
+.dark .bg-black:not(.report-white-surface *) {
   background-color: #d4af37 !important;
   color: #000000 !important;
   border-color: #d4af37 !important;
 }
 
-.dark .bg-slate-950:hover,
-.dark .bg-slate-900:hover,
-.dark .bg-indigo-600:hover,
-.dark .bg-indigo-700:hover {
+.dark .bg-slate-950:not(.report-white-surface *) *,
+.dark .bg-slate-900:not(.report-white-surface *) *,
+.dark .bg-indigo-600:not(.report-white-surface *) *,
+.dark .bg-black:not(.report-white-surface *) * {
+  color: #000000 !important;
+}
+
+.dark .bg-slate-950:hover:not(.report-white-surface *),
+.dark .bg-slate-900:hover:not(.report-white-surface *),
+.dark .bg-indigo-600:hover:not(.report-white-surface *),
+.dark .bg-indigo-700:hover:not(.report-white-surface *) {
   background-color: #ebd073 !important;
   color: #000000 !important;
 }
 
-.dark .text-slate-950 {
-  color: #d4af37 !important;
+/* Pastel status cards/badges in dark mode keep readable tinted contrast */
+.dark .bg-emerald-50:not(.report-white-surface *),
+.dark [class*="bg-emerald-50"]:not(.report-white-surface *),
+.dark .bg-green-50:not(.report-white-surface *) {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+  color: #6ee7b7 !important;
+  border-color: rgba(16, 185, 129, 0.3) !important;
 }
 
-.dark .bg-indigo-50,
-.dark .bg-blue-50,
-.dark .bg-slate-50\/50 {
-  background-color: rgba(212, 175, 55, 0.1) !important;
-  color: #e5c158 !important;
+.dark .bg-rose-50:not(.report-white-surface *),
+.dark .bg-red-50:not(.report-white-surface *),
+.dark [class*="bg-rose-50"]:not(.report-white-surface *),
+.dark [class*="bg-red-50"]:not(.report-white-surface *) {
+  background-color: rgba(244, 63, 94, 0.14) !important;
+  color: #fda4af !important;
+  border-color: rgba(244, 63, 94, 0.3) !important;
+}
+
+.dark .bg-amber-50:not(.report-white-surface *),
+.dark .bg-orange-50:not(.report-white-surface *),
+.dark .bg-yellow-50:not(.report-white-surface *),
+.dark [class*="bg-amber-50"]:not(.report-white-surface *) {
+  background-color: rgba(245, 158, 11, 0.14) !important;
+  color: #fcd34d !important;
+  border-color: rgba(245, 158, 11, 0.3) !important;
+}
+
+.dark .bg-indigo-50:not(.report-white-surface *),
+.dark .bg-blue-50:not(.report-white-surface *),
+.dark .bg-sky-50:not(.report-white-surface *),
+.dark .bg-violet-50:not(.report-white-surface *),
+.dark .bg-slate-50\/50:not(.report-white-surface *) {
+  background-color: rgba(212, 175, 55, 0.12) !important;
+  color: #ebd073 !important;
+  border-color: rgba(212, 175, 55, 0.25) !important;
 }
 
 /* Borders and lines */
-.dark .border,
-.dark .border-slate-100,
-.dark .border-slate-150,
-.dark .border-slate-200,
-.dark .border-gray-100,
-.dark .border-gray-200,
-.dark .divide-y > * {
-  border-color: rgba(212, 175, 55, 0.18) !important;
+.dark .border:not(.report-white-surface *),
+.dark .border-slate-100:not(.report-white-surface *),
+.dark .border-slate-200:not(.report-white-surface *),
+.dark .border-gray-100:not(.report-white-surface *),
+.dark .border-gray-200:not(.report-white-surface *),
+.dark .divide-y:not(.report-white-surface *) > * {
+  border-color: rgba(212, 175, 55, 0.2) !important;
 }
 
 .dark .text-teal-400 {
   color: #d4af37 !important;
+}
+
+/* Guaranteed crisp pure-white paper sheet for ALL reports (even if dark mode is active) */
+.report-white-surface,
+.dark .report-white-surface {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #e2e8f0 !important;
+  color-scheme: light !important;
+}
+
+.dark .report-white-surface h1,
+.dark .report-white-surface h2,
+.dark .report-white-surface h3,
+.dark .report-white-surface h4,
+.dark .report-white-surface h5,
+.dark .report-white-surface th,
+.dark .report-white-surface strong {
+  color: #0f172a !important;
+}
+
+.report-white-surface input,
+.report-white-surface select,
+.report-white-surface textarea,
+.dark .report-white-surface input,
+.dark .report-white-surface select,
+.dark .report-white-surface textarea {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border: 1px solid #cbd5e1 !important;
+}
+
+.report-white-surface .recharts-text {
+  fill: #475569 !important;
 }
 
 /* Selection and Accent Highlight colors */
@@ -221,7 +346,7 @@ body, html {
     height: auto !important;
   }
 
-  main, .flex-1, .max-w-6xl {
+  main, .flex-1, .max-w-6xl, .max-w-7xl {
     width: 100% !important;
     max-width: 100% !important;
     padding: 0 !important;
@@ -246,7 +371,10 @@ body, html {
 
   .grid-cols-1,
   .sm\:grid-cols-2,
-  .lg\:grid-cols-5 {
+  .lg\:grid-cols-5,
+  .xl\:grid-cols-4,
+  .xl\:grid-cols-5,
+  .\32xl\:grid-cols-5 {
     grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
   }
 

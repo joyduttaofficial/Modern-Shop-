@@ -390,24 +390,22 @@ export default function SectionHeatmapDashboard({
       {/* EXECUTIVE BUSINESS FOCUS SUMMARY BANNER */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* CARD 1: IMMEDIATE BUSINESS FOCUS ALERT */}
-        <div className="lg:col-span-2 bg-gradient-to-br from-slate-900 via-slate-850 to-slate-900 text-white p-6 rounded-3xl border border-slate-700 shadow-md relative overflow-hidden flex flex-col justify-between">
-          <div className="absolute right-0 top-0 w-48 h-48 bg-rose-500/10 rounded-full blur-3xl pointer-events-none" />
-          
+        <div className="lg:col-span-2 bg-white text-slate-900 p-6 rounded-3xl border border-slate-200 shadow-xs relative overflow-hidden flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between gap-2 mb-3">
-              <span className="text-[10px] font-black uppercase tracking-widest text-rose-400 flex items-center gap-1.5 bg-rose-500/10 px-3 py-1 rounded-full border border-rose-500/20">
-                <AlertTriangle className="w-3.5 h-3.5 text-rose-400 animate-bounce" />
+              <span className="text-[10px] font-black uppercase tracking-widest text-rose-700 flex items-center gap-1.5 bg-rose-50 px-3 py-1 rounded-full border border-rose-200">
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
                 {isBn ? "ব্যবসায়িক নজরদারি অ্যালার্ট (Business Focus Diagnostic)" : "Business Focus & Velocity Diagnostic"}
               </span>
-              <span className="text-xs font-semibold text-slate-400 font-mono">
+              <span className="text-xs font-semibold text-slate-600 font-mono">
                 {allMonths.length} {isBn ? "মাসের ডাটা ভিত্তিক" : "Months Analyzed"}
               </span>
             </div>
 
-            <h3 className="text-xl lg:text-2xl font-black tracking-tight text-white mb-2">
+            <h3 className="text-xl lg:text-2xl font-black tracking-tight text-slate-900 mb-2">
               {focusAlerts.criticalSections.length > 0 ? (
                 <span className="flex items-center gap-2">
-                  <ShieldAlert className="w-6 h-6 text-rose-400 shrink-0" />
+                  <ShieldAlert className="w-6 h-6 text-rose-600 shrink-0" />
                   <span>
                     {isBn 
                       ? `${focusAlerts.criticalSections.map(s => s.nameBn).join(" ও ")} এ জরুরি নজর দিন!`
@@ -416,7 +414,7 @@ export default function SectionHeatmapDashboard({
                   </span>
                 </span>
               ) : (
-                <span className="flex items-center gap-2 text-emerald-400">
+                <span className="flex items-center gap-2 text-emerald-700">
                   <CheckCircle className="w-6 h-6 shrink-0" />
                   <span>{isBn ? "সকল সেকশনের বিক্রয় ও পারফর্মেন্স সন্তোষজনক!" : "All Sections Operating at Healthy Performance!"}</span>
                 </span>
@@ -426,33 +424,33 @@ export default function SectionHeatmapDashboard({
             {/* Diagnostic Details */}
             <div className="space-y-2.5 mt-4">
               {focusAlerts.criticalSections.map(sec => (
-                <div key={sec.sectionId} className="bg-white/5 border border-white/10 p-3.5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div key={sec.sectionId} className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5">
                     <span className="text-2xl">{sec.icon}</span>
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className="font-extrabold text-sm text-white">{isBn ? sec.nameBn : sec.nameEn}</span>
+                        <span className="font-extrabold text-sm text-slate-900">{isBn ? sec.nameBn : sec.nameEn}</span>
                         <span className={cn(
                           "text-[9px] font-black uppercase px-2 py-0.5 rounded-full",
-                          sec.focusPriority === "critical" ? "bg-rose-500/20 text-rose-300 border border-rose-500/40" : "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                          sec.focusPriority === "critical" ? "bg-rose-100 text-rose-800 border border-rose-200" : "bg-amber-100 text-amber-800 border border-amber-200"
                         )}>
                           {sec.focusPriority === "critical" 
                             ? (isBn ? "জরুরি মনোযোগ" : "High Focus Needed") 
                             : (isBn ? "সতর্কতা / নজর দিন" : "Moderate Attention")}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-300 mt-1 font-medium">
+                      <p className="text-xs text-slate-600 mt-1 font-medium">
                         {isBn ? sec.focusReasonBn : sec.focusReasonEn}
                       </p>
                     </div>
                   </div>
 
                   {/* Recommendation action tag */}
-                  <div className="bg-rose-500/10 border border-rose-500/20 px-3 py-2 rounded-xl text-right shrink-0">
-                    <span className="text-[10px] uppercase font-black text-rose-300 block mb-0.5">
+                  <div className="bg-rose-50 border border-rose-200 px-3 py-2 rounded-xl text-left sm:text-right shrink-0 max-w-full sm:max-w-xs">
+                    <span className="text-[10px] uppercase font-black text-rose-700 block mb-0.5">
                       {isBn ? "পরামর্শকৃত কৌশল:" : "Recommended Focus:"}
                     </span>
-                    <span className="text-xs text-slate-200 font-semibold block max-w-xs">
+                    <span className="text-xs text-slate-800 font-semibold block">
                       {isBn ? sec.actionRecommendationBn : sec.actionRecommendationEn}
                     </span>
                   </div>
@@ -461,9 +459,9 @@ export default function SectionHeatmapDashboard({
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-white/10 flex items-center justify-between text-xs text-slate-400">
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
             <span className="flex items-center gap-1">
-              <Lightbulb className="w-3.5 h-3.5 text-amber-400" />
+              <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0" />
               {isBn 
                 ? "হিটম্যাপে লাল/গোলাপী রঙের সেকশনগুলোতে বিক্রয় বাড়াতে বিশেষ উদ্যোগ নেওয়া প্রয়োজন।" 
                 : "Sections shaded in red/rose on the heatmap indicate low performance and demand business attention."
@@ -473,27 +471,27 @@ export default function SectionHeatmapDashboard({
         </div>
 
         {/* CARD 2: STAR PERFORMING LEADER */}
-        <div className="bg-white border border-slate-200/90 p-6 rounded-3xl shadow-sm flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-3">
+        <div className="bg-white border border-slate-200/90 p-5 sm:p-6 rounded-3xl shadow-sm flex flex-col justify-between kpi-card">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <span className="text-[10px] font-black uppercase tracking-widest text-emerald-600 flex items-center gap-1">
-                <Flame className="w-3.5 h-3.5 text-emerald-600" />
+                <Flame className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                 {isBn ? "সর্বোচ্চ সফল স্টার সেকশন" : "Top Revenue Driver"}
               </span>
-              <span className="text-[10px] font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full">
+              <span className="text-[10px] font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full tabular-nums">
                 {focusAlerts.topPerformer ? `${focusAlerts.topPerformer.overallSharePercent.toFixed(1)}% Share` : ""}
               </span>
             </div>
 
             {focusAlerts.topPerformer && (
               <div className="space-y-3">
-                <div className="flex items-center gap-3">
-                  <span className="text-3xl">{focusAlerts.topPerformer.icon}</span>
-                  <div>
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="text-3xl shrink-0">{focusAlerts.topPerformer.icon}</span>
+                  <div className="min-w-0 flex-1">
                     <h4 className="text-lg font-black text-slate-900">
                       {isBn ? focusAlerts.topPerformer.nameBn : focusAlerts.topPerformer.nameEn}
                     </h4>
-                    <span className="text-xs font-mono font-bold text-emerald-600">
+                    <span className="kpi-value font-mono font-bold text-emerald-600 block">
                       {formatCurrency(focusAlerts.topPerformer.totalRevenue)}
                     </span>
                   </div>
@@ -511,9 +509,9 @@ export default function SectionHeatmapDashboard({
             )}
           </div>
 
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500 font-semibold">
+          <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 font-semibold">
             <span>{isBn ? "মোট ব্যবসায়িক বিক্রয়:" : "Total Sales Volume:"}</span>
-            <span className="font-mono font-bold text-slate-900">{formatCurrency(totalBusinessRevenue)}</span>
+            <span className="font-mono font-bold text-slate-900 tabular-nums">{formatCurrency(totalBusinessRevenue)}</span>
           </div>
         </div>
       </div>

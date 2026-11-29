@@ -3,7 +3,7 @@ import { User } from "firebase/auth";
 import { collection, addDoc, query, orderBy, onSnapshot, limit, deleteDoc, doc, increment, where, getDocs, getDoc } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
 import { Transaction, TransactionType, Category, Bank, UserRole, Employee, Supplier } from "@/src/types";
-import { cn, formatCurrency, sortSuppliersByCode } from "@/src/lib/utils";
+import { cn, formatCurrency, sortSuppliersByCode, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import {
   saveTransactionsToIndexedDB,
   getTransactionsFromIndexedDB,
@@ -21,6 +21,7 @@ import { format } from "date-fns";
 import { logUserActivity, isSuperAdminUser, canViewAllAmounts } from "@/src/lib/activityLogger";
 import { saveTransactionToSupabase, deleteTransactionFromSupabase } from "@/src/lib/supabaseDb";
 import ReceiptPhotoUploader from "@/src/components/ReceiptPhotoUploader";
+import YearMonthFilter from "@/src/components/YearMonthFilter";
 
 export default function Transactions({ 
   user, 
@@ -99,6 +100,8 @@ export default function Transactions({
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loading, setLoading] = useState(false);
+  const [selectedYear, setSelectedYear] = useState<number>(() => getDefaultFilterYear());
+  const [selectedMonth, setSelectedMonth] = useState<MonthFilterValue>("all");
 
   const canManage = canSeeAmounts || role === "accountant";
   const canDelete = isAdmin;
@@ -141,20 +144,34 @@ export default function Transactions({
   const [loanSearch, setLoanSearch] = useState("");
 
   useEffect(() => {
-    const q = query(collection(db, "transactions"), orderBy("date", "desc"), limit(100));
+    const { startStr, endStr } = getYearMonthFirestoreRange(selectedYear, selectedMonth);
+    const q = query(
+      collection(db, "transactions"),
+      where("date", ">=", startStr),
+      where("date", "<=", endStr),
+      orderBy("date", "desc")
+    );
     const unsubTxs = onSnapshot(q, (snapshot) => {
-      const txs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Transaction));
+      const txs = snapshot.docs
+        .map(doc => ({ id: doc.id, ...doc.data() } as Transaction))
+        .filter(tx => matchesYearMonth(tx.date, selectedYear, selectedMonth));
       setTransactions(txs);
       saveTransactionsToIndexedDB(txs);
     }, async (error) => {
       // Offline fallback: retrieve cached records from IndexedDB
       const cached = await getTransactionsFromIndexedDB();
       if (cached.length > 0) {
-        setTransactions(cached);
+        setTransactions(cached.filter(tx => matchesYearMonth(tx.date, selectedYear, selectedMonth)));
       }
       handleFirestoreError(error, OperationType.LIST, "transactions");
     });
 
+    return () => {
+      unsubTxs();
+    };
+  }, [selectedYear, selectedMonth]);
+
+  useEffect(() => {
     const unsubCats = onSnapshot(collection(db, "categories"), (snapshot) => {
       setCategories(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Category)));
     }, (error) => handleFirestoreError(error, OperationType.LIST, "categories"));
@@ -173,7 +190,6 @@ export default function Transactions({
     }, (error) => handleFirestoreError(error, OperationType.LIST, "suppliers"));
 
     return () => {
-      unsubTxs();
       unsubCats();
       unsubBanks();
       unsubEmps();
@@ -799,6 +815,7 @@ export default function Transactions({
   const [filterType, setFilterType] = useState<"all" | "income" | "expense">("all");
 
   const filteredTransactions = transactions.filter(tx => {
+    if (!matchesYearMonth(tx.date, selectedYear, selectedMonth)) return false;
     const matchesSearch = tx.category.toLowerCase().includes(searchTerm.toLowerCase()) || 
                           (tx.notes && tx.notes.toLowerCase().includes(searchTerm.toLowerCase())) ||
                           (tx.subCategory && tx.subCategory.toLowerCase().includes(searchTerm.toLowerCase()));
@@ -806,7 +823,7 @@ export default function Transactions({
     return matchesSearch && tx.type === filterType;
   });
 
-  // Calculate Real-Time Dynamic metrics
+  // Calculate Real-Time Dynamic metrics for selected Year / Month
   const calculatedCashInHand = transactions
     .reduce((sum, tx) => {
       // Regular Cash Drawer transactions
@@ -836,14 +853,13 @@ export default function Transactions({
 
   const outstandingLoanBalance = totalLoansDeposited - totalLoansRepaid;
 
-  // Monthly breakdown
-  const currentMonthStr = format(new Date(), "yyyy-MM");
+  // Period flow breakdown
   const monthlyInflow = transactions
-    .filter(tx => tx.type === "income" && tx.date.startsWith(currentMonthStr) && tx.category !== "Previous Cash")
+    .filter(tx => tx.type === "income" && tx.category !== "Previous Cash")
     .reduce((sum, x) => sum + x.amount, 0);
 
   const monthlyOutflow = transactions
-    .filter(tx => tx.type === "expense" && tx.date.startsWith(currentMonthStr))
+    .filter(tx => tx.type === "expense")
     .reduce((sum, x) => sum + x.amount, 0);
 
   const quickIncomeCats = [
@@ -1863,7 +1879,7 @@ export default function Transactions({
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <p className="text-xs font-bold text-slate-800 truncate leading-none">{tx.category}</p>
                           {tx.subCategory && (
-                            <span className="text-[9px] bg-slate-200/70 text-slate-600 px-1 py-0.2 rounded font-semibold truncate leading-none">
+                            <span className="text-[9px] bg-slate-200/70 text-slate-600 px-1 py-0.5 rounded font-semibold truncate leading-none">
                               {tx.subCategory}
                             </span>
                           )}
@@ -1915,75 +1931,99 @@ export default function Transactions({
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
-      
+      {/* Year & Month Filter Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white px-5 py-3.5 rounded-2xl border border-slate-200/70 shadow-xs">
+        <div>
+          <h2 className="text-sm font-black text-slate-900 uppercase tracking-wider">Transactions & Cash Ledger</h2>
+          <p className="text-[11px] font-semibold text-slate-400">
+            Showing {transactions.length} records for{" "}
+            <strong className="text-slate-700">
+              {selectedMonth === "all"
+                ? selectedYear
+                : format(new Date(selectedYear, selectedMonth - 1, 1), "MMMM yyyy")}
+            </strong>
+          </p>
+        </div>
+        <YearMonthFilter
+          selectedYear={selectedYear}
+          selectedMonth={selectedMonth}
+          onYearChange={setSelectedYear}
+          onMonthChange={setSelectedMonth}
+        />
+      </div>
+
       {/* Dynamic Bento metrics panel - shown for Super Admin & Managers */}
       {canSeeAmounts && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 animate-in fade-in duration-300">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 animate-in fade-in duration-300">
           {/* Cash in Hand */}
-          <div id="drawer-cash-metric" className="bg-gradient-to-br from-emerald-500 to-teal-600 p-5 rounded-3xl text-white shadow-lg border border-emerald-400/20 relative overflow-hidden">
+          <div id="drawer-cash-metric" className="bg-gradient-to-br from-emerald-500 to-teal-600 p-5 rounded-3xl text-white shadow-lg border border-emerald-400/20 relative overflow-hidden kpi-card">
             <div className="absolute right-3 bottom-0 opacity-10 pointer-events-none">
               <Wallet className="w-24 h-24 stroke-[1.5]" />
             </div>
-            <p className="text-[10px] font-bold uppercase tracking-widest text-emerald-100/90 flex items-center gap-1.5 leading-none mb-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-200 animate-pulse"></span>
+            <p className="text-[10px] font-bold uppercase tracking-widest text-emerald-100/90 flex items-center gap-1.5 leading-snug mb-2 relative z-10">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-200 animate-pulse shrink-0"></span>
               Cash Drawer Balance
             </p>
-            <h3 className="text-2xl font-black font-mono tracking-tight text-white mb-1">
+            <h3 className="kpi-value-lg font-black font-mono tracking-tight text-white mb-1 relative z-10">
               {formatCurrency(calculatedCashInHand)}
             </h3>
-            <p className="text-[10px] text-emerald-150/80 font-medium">Accumulative localized physical tender</p>
+            <p className="text-[10px] text-emerald-100/80 font-medium relative z-10">
+              {selectedMonth === "all" ? `Year ${selectedYear} net drawer` : `${format(new Date(selectedYear, selectedMonth - 1, 1), "MMM yyyy")} net drawer`}
+            </p>
           </div>
 
           {/* Bank balances */}
-          <div id="bank-assets-metric" className="bg-gradient-to-br from-indigo-500 to-blue-600 p-5 rounded-3xl text-white shadow-lg border border-indigo-400/20 relative overflow-hidden">
+          <div id="bank-assets-metric" className="bg-gradient-to-br from-indigo-500 to-blue-600 p-5 rounded-3xl text-white shadow-lg border border-indigo-400/20 relative overflow-hidden kpi-card">
             <div className="absolute right-3 bottom-0 opacity-10 pointer-events-none">
               <Landmark className="w-24 h-24 stroke-[1.5]" />
             </div>
-            <p className="text-[10px] font-bold uppercase tracking-widest text-indigo-105 flex items-center gap-1.5 leading-none mb-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-200"></span>
+            <p className="text-[10px] font-bold uppercase tracking-widest text-indigo-100 flex items-center gap-1.5 leading-snug mb-2 relative z-10">
+              <span className="w-1.5 h-1.5 rounded-full bg-indigo-200 shrink-0"></span>
               Combined Bank Assets
             </p>
-            <h3 className="text-2xl font-black font-mono tracking-tight text-white mb-1">
+            <h3 className="kpi-value-lg font-black font-mono tracking-tight text-white mb-1 relative z-10">
               {formatCurrency(calculatedBankBalance)}
             </h3>
-            <p className="text-[10px] text-indigo-150/85 font-medium">Across {banks.length} registered electronic portals</p>
+            <p className="text-[10px] text-indigo-200/85 font-medium relative z-10">Across {banks.length} registered electronic portals</p>
           </div>
 
           {/* Loan balance */}
-          <div id="loans-liabilities-metric" className="bg-gradient-to-br from-amber-500 to-orange-600 p-5 rounded-3xl text-white shadow-lg border border-amber-400/20 relative overflow-hidden">
+          <div id="loans-liabilities-metric" className="bg-gradient-to-br from-amber-500 to-orange-600 p-5 rounded-3xl text-white shadow-lg border border-amber-400/20 relative overflow-hidden kpi-card">
             <div className="absolute right-3 bottom-0 opacity-10 pointer-events-none">
               <RefreshCw className="w-24 h-24 stroke-[1.5]" />
             </div>
-            <p className="text-[10px] font-bold uppercase tracking-widest text-amber-100 flex items-center gap-1.5 leading-none mb-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-200"></span>
+            <p className="text-[10px] font-bold uppercase tracking-widest text-amber-100 flex items-center gap-1.5 leading-snug mb-2 relative z-10">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-200 shrink-0"></span>
               Unsettled Loan Debt
             </p>
-            <h3 className="text-2xl font-black font-mono tracking-tight text-white mb-1">
+            <h3 className="kpi-value-lg font-black font-mono tracking-tight text-white mb-1 relative z-10">
               {formatCurrency(outstandingLoanBalance)}
             </h3>
-            <p className="text-[10px] text-amber-100/80 font-medium">Repaid: {formatCurrency(totalLoansRepaid)} so far</p>
+            <p className="text-[10px] text-amber-100/80 font-medium tabular-nums relative z-10">Repaid: {formatCurrency(totalLoansRepaid)} in period</p>
           </div>
 
-          {/* Month flow stats */}
-          <div id="monthly-outlay-metric" className="bg-gradient-to-br from-slate-800 to-slate-900 p-5 rounded-3xl text-white shadow-lg border border-slate-700/30 relative overflow-hidden">
+          {/* Period flow stats */}
+          <div id="monthly-outlay-metric" className="bg-gradient-to-br from-slate-800 to-slate-900 p-5 rounded-3xl text-white shadow-lg border border-slate-700/30 relative overflow-hidden kpi-card">
             <div className="absolute right-3 bottom-0 opacity-10 pointer-events-none">
               <Calculator className="w-24 h-24 stroke-[1.5]" />
             </div>
-            <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 flex items-center gap-1.5 leading-none mb-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-slate-450"></span>
-              Monthly Flow ({format(new Date(), "MMMM")})
+            <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 flex items-center gap-1.5 leading-snug mb-2 relative z-10">
+              <span className="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span>
+              {selectedMonth === "all"
+                ? `Yearly Flow (${selectedYear})`
+                : `Monthly Flow (${format(new Date(selectedYear, selectedMonth - 1, 1), "MMMM yyyy")})`}
             </p>
-            <div className="flex flex-col gap-0.5">
-              <div className="flex items-center justify-between text-xs font-semibold">
+            <div className="flex flex-col gap-1 relative z-10">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-semibold">
                 <span className="text-slate-400 font-bold">In:</span>
-                <span className="text-emerald-400 font-mono font-black">+{formatCurrency(monthlyInflow)}</span>
+                <span className="text-emerald-400 font-mono font-black tabular-nums break-words">+{formatCurrency(monthlyInflow)}</span>
               </div>
-              <div className="flex items-center justify-between text-xs font-semibold">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-semibold">
                 <span className="text-slate-400 font-bold">Out:</span>
-                <span className="text-rose-400 font-mono font-black">-{formatCurrency(monthlyOutflow)}</span>
+                <span className="text-rose-400 font-mono font-black tabular-nums break-words">-{formatCurrency(monthlyOutflow)}</span>
               </div>
             </div>
-            <p className="text-[10px] text-slate-500 font-medium mt-1.5 pt-1.5 border-t border-slate-700/50">Current financial month activity</p>
+            <p className="text-[10px] text-slate-500 font-medium mt-1.5 pt-1.5 border-t border-slate-700/50 relative z-10">Selected period cash activity</p>
           </div>
         </div>
       )}
@@ -2012,8 +2052,8 @@ export default function Transactions({
                 className={cn(
                   "flex-1 lg:w-full min-w-max lg:min-w-0 flex items-center justify-between px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl text-xs font-bold transition-all uppercase tracking-wider text-left border cursor-pointer shrink-0",
                   workspaceTab === "inputDesk" 
-                    ? "bg-white text-slate-900 border-slate-205 shadow-sm font-black text-indigo-700" 
-                    : "bg-transparent text-slate-505 border-transparent hover:bg-slate-100/80 hover:text-slate-950"
+                    ? "bg-white text-slate-900 border-slate-200 shadow-sm font-black text-indigo-700" 
+                    : "bg-transparent text-slate-500 border-transparent hover:bg-slate-100/80 hover:text-slate-950"
                 )}
               >
                 <span className="flex items-center gap-2 sm:gap-2.5">
@@ -2029,8 +2069,8 @@ export default function Transactions({
                 className={cn(
                   "flex-1 lg:w-full min-w-max lg:min-w-0 flex items-center justify-between px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl text-xs font-bold transition-all uppercase tracking-wider text-left border cursor-pointer shrink-0",
                   workspaceTab === "inout" 
-                    ? "bg-white text-slate-900 border-slate-205 shadow-sm font-black text-indigo-700" 
-                    : "bg-transparent text-slate-505 border-transparent hover:bg-slate-100/80 hover:text-slate-950"
+                    ? "bg-white text-slate-900 border-slate-200 shadow-sm font-black text-indigo-700" 
+                    : "bg-transparent text-slate-500 border-transparent hover:bg-slate-100/80 hover:text-slate-950"
                 )}
               >
                 <span className="flex items-center gap-2 sm:gap-2.5">
@@ -2046,8 +2086,8 @@ export default function Transactions({
                 className={cn(
                   "flex-1 lg:w-full min-w-max lg:min-w-0 flex items-center justify-between px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl text-xs font-bold transition-all uppercase tracking-wider text-left border cursor-pointer shrink-0",
                   workspaceTab === "opening" 
-                    ? "bg-white text-slate-900 border-slate-205 shadow-sm font-black text-indigo-700" 
-                    : "bg-transparent text-slate-505 border-transparent hover:bg-slate-100/80 hover:text-slate-950"
+                    ? "bg-white text-slate-900 border-slate-200 shadow-sm font-black text-indigo-700" 
+                    : "bg-transparent text-slate-500 border-transparent hover:bg-slate-100/80 hover:text-slate-950"
                 )}
               >
                 <span className="flex items-center gap-2 sm:gap-2.5">
@@ -2063,12 +2103,12 @@ export default function Transactions({
                 className={cn(
                   "flex-1 lg:w-full min-w-max lg:min-w-0 flex items-center justify-between px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl text-xs font-bold transition-all uppercase tracking-wider text-left border cursor-pointer shrink-0",
                   workspaceTab === "banks" 
-                    ? "bg-white text-slate-900 border-slate-205 shadow-sm font-black text-indigo-700" 
-                    : "bg-transparent text-slate-505 border-transparent hover:bg-slate-100/80 hover:text-slate-950"
+                    ? "bg-white text-slate-900 border-slate-200 shadow-sm font-black text-indigo-700" 
+                    : "bg-transparent text-slate-500 border-transparent hover:bg-slate-100/80 hover:text-slate-950"
                 )}
               >
                 <span className="flex items-center gap-2 sm:gap-2.5">
-                  <Landmark className="w-4 h-4 text-sky-550 shrink-0" />
+                  <Landmark className="w-4 h-4 text-sky-600 shrink-0" />
                   Bank Operations
                 </span>
                 <span className="bg-sky-50 text-sky-700 border border-sky-100 text-[9px] px-1.5 py-0.5 rounded-md font-bold ml-1.5">
@@ -2082,8 +2122,8 @@ export default function Transactions({
                 className={cn(
                   "flex-1 lg:w-full min-w-max lg:min-w-0 flex items-center justify-between px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl text-xs font-bold transition-all uppercase tracking-wider text-left border cursor-pointer shrink-0",
                   workspaceTab === "loans" 
-                    ? "bg-white text-slate-900 border-slate-205 shadow-sm font-black text-indigo-700" 
-                    : "bg-transparent text-slate-505 border-transparent hover:bg-slate-100/80 hover:text-slate-950"
+                    ? "bg-white text-slate-900 border-slate-200 shadow-sm font-black text-indigo-700" 
+                    : "bg-transparent text-slate-500 border-transparent hover:bg-slate-100/80 hover:text-slate-950"
                 )}
               >
                 <span className="flex items-center gap-2 sm:gap-2.5">
@@ -2099,8 +2139,8 @@ export default function Transactions({
                 className={cn(
                   "flex-1 lg:w-full min-w-max lg:min-w-0 flex items-center justify-between px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl text-xs font-bold transition-all uppercase tracking-wider text-left border cursor-pointer shrink-0",
                   workspaceTab === "ledgers" 
-                    ? "bg-white text-slate-900 border-slate-205 shadow-sm font-black text-indigo-700" 
-                    : "bg-transparent text-slate-505 border-transparent hover:bg-slate-100/80 hover:text-slate-950"
+                    ? "bg-white text-slate-900 border-slate-200 shadow-sm font-black text-indigo-700" 
+                    : "bg-transparent text-slate-500 border-transparent hover:bg-slate-100/80 hover:text-slate-950"
                 )}
               >
                 <span className="flex items-center gap-2 sm:gap-2.5">
@@ -2236,7 +2276,7 @@ export default function Transactions({
                   {category === "Supplier Due Payment" && activeTab === "expense" && (
                     <div className="space-y-3 p-4 bg-amber-50/30 border border-amber-200/50 rounded-2xl">
                       <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-black text-amber-850 uppercase tracking-wider">Allocate payment amounts directly</span>
+                        <span className="text-[10px] font-black text-amber-800 uppercase tracking-wider">Allocate payment amounts directly</span>
                         <button
                           type="button"
                           onClick={() => setSupplierPayments({})}
@@ -2252,7 +2292,7 @@ export default function Transactions({
                         placeholder="Filter suppliers by name or code..."
                         value={supplierSearch}
                         onChange={(e) => setSupplierSearch(e.target.value)}
-                        className="w-full px-3 py-2 bg-white border border-slate-205 rounded-xl text-xs font-semibold outline-none focus:border-slate-800"
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold outline-none focus:border-slate-800"
                       />
 
                       <div className="border border-slate-200/50 bg-white rounded-xl divide-y divide-slate-100 max-h-[190px] overflow-y-auto p-1 text-xs">
@@ -2301,7 +2341,7 @@ export default function Transactions({
                         required
                         value={employeeId}
                         onChange={(e) => setEmployeeId(e.target.value)}
-                        className="w-full px-4 py-2 bg-white border border-slate-205 rounded-xl font-semibold text-sm outline-none text-slate-800"
+                        className="w-full px-4 py-2 bg-white border border-slate-200 rounded-xl font-semibold text-sm outline-none text-slate-800"
                       >
                         <option value="">Select registered individual...</option>
                         {employees.map(emp => (
@@ -2428,7 +2468,7 @@ export default function Transactions({
                       required
                       value={date}
                       onChange={(e) => setDate(e.target.value)}
-                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-205 rounded-xl font-semibold outline-none"
+                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold outline-none"
                     />
                   </div>
 
@@ -2442,7 +2482,7 @@ export default function Transactions({
                         required
                         value={amount}
                         onChange={(e) => setAmount(e.target.value)}
-                        className="w-full pl-8 pr-3 py-2.5 bg-slate-50 border border-slate-205 rounded-xl font-mono focus:border-slate-900 text-lg font-black outline-none"
+                        className="w-full pl-8 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono focus:border-slate-900 text-lg font-black outline-none"
                       />
                     </div>
                   </div>
@@ -2454,7 +2494,7 @@ export default function Transactions({
                       placeholder="e.g. Counter counter 1 morning drawer balance"
                       value={notes}
                       onChange={(e) => setNotes(e.target.value)}
-                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-205 rounded-xl outline-none text-xs font-semibold"
+                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none text-xs font-semibold"
                     />
                   </div>
 
@@ -2478,12 +2518,12 @@ export default function Transactions({
                         <p className="p-3 text-slate-400 font-bold italic">No physical cash openers logged recently.</p>
                       ) : (
                         transactions.filter(t => t.category === "Previous Cash").slice(0, 5).map(t => (
-                          <div key={t.id} className="py-2.5 first:pt-0 flex justify-between items-center bg-white/40 p-2 rounded-xl mt-1.5 border border-transparent hover:border-indigo-110 transition-all">
+                          <div key={t.id} className="py-2.5 first:pt-0 flex justify-between items-center bg-white/40 p-2 rounded-xl mt-1.5 border border-transparent hover:border-indigo-200 transition-all">
                             <div>
                               <p className="font-bold text-slate-800">{format(new Date(t.date), "MMM dd, yyyy")}</p>
                               <span className="text-[10px] font-medium text-slate-400 block">{t.notes || "No extra memo"}</span>
                             </div>
-                            <span className="font-mono font-black text-indigo-650 bg-white px-2 py-1 rounded-lg border border-indigo-100 shadow-sm">
+                            <span className="font-mono font-black text-indigo-600 bg-white px-2 py-1 rounded-lg border border-indigo-100 shadow-sm">
                               ৳{t.amount.toLocaleString()}
                             </span>
                           </div>
@@ -2517,7 +2557,7 @@ export default function Transactions({
                 /* INLINE FORM: Register New Bank accounts list */
                 <form id="add-bank-ledger-form" onSubmit={handleAddNewBank} className="max-w-md p-5 bg-slate-50 border border-slate-200/50 rounded-2xl space-y-4 animate-in zoom-in-95 duration-200">
                   <div className="flex items-center gap-2">
-                    <PlusCircle className="w-4 h-4 text-emerald-650" />
+                    <PlusCircle className="w-4 h-4 text-emerald-600" />
                     <h4 className="text-sm font-black text-slate-800 uppercase tracking-wide">Register New Gateway Account</h4>
                   </div>
 
@@ -2529,7 +2569,7 @@ export default function Transactions({
                       placeholder="e.g. Dutch-Bangla, bKash, BRAC Bank"
                       value={newBankName}
                       onChange={(e) => setNewBankName(e.target.value)}
-                      className="w-full px-4 py-2 bg-white border border-slate-205 rounded-xl font-semibold outline-none focus:border-slate-800 text-xs"
+                      className="w-full px-4 py-2 bg-white border border-slate-200 rounded-xl font-semibold outline-none focus:border-slate-800 text-xs"
                     />
                   </div>
 
@@ -2541,7 +2581,7 @@ export default function Transactions({
                       placeholder="0.00"
                       value={newBankBalance}
                       onChange={(e) => setNewBankBalance(e.target.value)}
-                      className="w-full px-4 py-2 bg-white border border-slate-205 rounded-xl font-mono text-xs font-semibold focus:border-slate-800"
+                      className="w-full px-4 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs font-semibold focus:border-slate-800"
                     />
                   </div>
 
@@ -2852,7 +2892,7 @@ export default function Transactions({
                                 placeholder="0.00"
                                 value={transferAmount}
                                 onChange={(e) => setTransferAmount(e.target.value)}
-                                className="w-full pl-8 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono text-base font-black focus:border-indigo-650 outline-none"
+                                className="w-full pl-8 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono text-base font-black focus:border-indigo-600 outline-none"
                               />
                             </div>
                           </div>
@@ -2933,7 +2973,7 @@ export default function Transactions({
                       required
                       value={date}
                       onChange={(e) => setDate(e.target.value)}
-                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-205 rounded-xl font-semibold outline-none"
+                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold outline-none"
                     />
                   </div>
 
@@ -2946,7 +2986,7 @@ export default function Transactions({
                       placeholder="e.g. Bank Loan, Uncle Rafiq, Corporate credit"
                       value={subCategory}
                       onChange={(e) => setSubCategory(e.target.value)}
-                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-205 rounded-xl text-xs font-semibold outline-none focus:border-slate-800"
+                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none focus:border-slate-800"
                     />
                   </div>
 
@@ -2961,7 +3001,7 @@ export default function Transactions({
                           placeholder="0.00"
                           value={amount}
                           onChange={(e) => setAmount(e.target.value)}
-                          className="w-full pl-8 pr-3 py-2 bg-slate-50 border border-slate-205 rounded-xl font-mono text-base font-black focus:border-slate-900 outline-none"
+                          className="w-full pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-base font-black focus:border-slate-900 outline-none"
                         />
                       </div>
                     </div>
@@ -2972,7 +3012,7 @@ export default function Transactions({
                         type="text"
                         readOnly
                         value="Cash hand Drawer"
-                        className="w-full px-4 py-2.5 bg-slate-100 border border-slate-205 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-not-allowed"
+                        className="w-full px-4 py-2.5 bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-not-allowed"
                       />
                     </div>
                   </div>
@@ -2985,7 +3025,7 @@ export default function Transactions({
                       placeholder="Special agreements, collateral reference, etc."
                       value={notes}
                       onChange={(e) => setNotes(e.target.value)}
-                      className="w-full px-4 py-2 bg-slate-50 border border-slate-205 rounded-xl text-xs"
+                      className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
                     />
                   </div>
 
@@ -3004,7 +3044,7 @@ export default function Transactions({
                 {/* Loans log details */}
                 <div className="md:col-span-5 space-y-4">
                   <div className="p-4 bg-slate-50 border rounded-2xl space-y-3">
-                    <h4 className="text-[10px] font-black text-slate-505 uppercase tracking-widest">Active Debts and loans log</h4>
+                    <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Active Debts and loans log</h4>
                     
                     {/* Filter and search */}
                     <input
@@ -3012,7 +3052,7 @@ export default function Transactions({
                       placeholder="Filter lender name..."
                       value={loanSearch}
                       onChange={(e) => setLoanSearch(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-205 rounded-lg text-xs outline-none focus:border-slate-800"
+                      className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs outline-none focus:border-slate-800"
                     />
 
                     <div className="space-y-2 max-h-[290px] overflow-y-auto">
@@ -3049,7 +3089,14 @@ export default function Transactions({
                   <h3 className="text-xl font-black text-slate-900 tracking-tight">Main Ledger Journal</h3>
                   <p className="text-xs font-semibold text-slate-400 uppercase tracking-widest mt-0.5">Chronologically sorted immutable registers log</p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <YearMonthFilter
+                    compact
+                    selectedYear={selectedYear}
+                    selectedMonth={selectedMonth}
+                    onYearChange={setSelectedYear}
+                    onMonthChange={setSelectedMonth}
+                  />
                   <div className="relative">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 font-semibold" />
                     <input 
@@ -3057,13 +3104,13 @@ export default function Transactions({
                       placeholder="Search memo..." 
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
-                      className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-205 rounded-xl text-xs font-semibold w-36 focus:w-48 transition-all outline-none"
+                      className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold w-36 focus:w-48 transition-all outline-none"
                     />
                   </div>
                   <select
                     value={filterType}
                     onChange={(e) => setFilterType(e.target.value as any)}
-                    className="px-2 py-1.5 bg-slate-50 border border-slate-205 rounded-xl text-[10px] font-black uppercase tracking-wider select-none outline-none cursor-pointer"
+                    className="px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-[10px] font-black uppercase tracking-wider select-none outline-none cursor-pointer"
                   >
                     <option value="all">Filters: All</option>
                     <option value="income">Inflows Only</option>
@@ -3103,7 +3150,7 @@ export default function Transactions({
                               <h4 className="font-extrabold text-xs text-slate-800 tracking-tight truncate leading-none capitalize">{tx.category}</h4>
                               
                               {tx.subCategory && (
-                                <span className="text-[8px] font-black uppercase bg-slate-100 text-slate-505 border border-slate-200/50 px-1.5 py-0.5 rounded-md leading-none">
+                                <span className="text-[8px] font-black uppercase bg-slate-100 text-slate-500 border border-slate-200/50 px-1.5 py-0.5 rounded-md leading-none">
                                   {tx.subCategory}
                                 </span>
                               )}
@@ -3165,14 +3212,14 @@ export default function Transactions({
             <div>
               <h3 className="text-lg font-black text-slate-900 tracking-tight">Annihilate record?</h3>
               <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mt-1">This operation is irrecoverable</p>
-              <p className="text-sm text-slate-550 mt-2.5 leading-relaxed font-semibold">
+              <p className="text-sm text-slate-600 mt-2.5 leading-relaxed font-semibold">
                 Are you sure you want to delete the <strong className="text-slate-800 font-extrabold">{transactionToDelete.category}</strong> ledger entry of <strong className="text-rose-600 font-mono font-bold">{formatCurrency(transactionToDelete.amount)}</strong>?
               </p>
             </div>
             <div className="grid grid-cols-2 gap-3 pt-3">
               <button
                 onClick={() => setTransactionToDelete(null)}
-                className="py-3 bg-slate-50 border border-slate-205 text-slate-600 rounded-xl font-bold text-xs uppercase cursor-pointer hover:bg-slate-100 transition-all font-semibold"
+                className="py-3 bg-slate-50 border border-slate-200 text-slate-600 rounded-xl font-bold text-xs uppercase cursor-pointer hover:bg-slate-100 transition-all font-semibold"
               >
                 No, cancel
               </button>

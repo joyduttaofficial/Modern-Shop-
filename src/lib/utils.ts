@@ -176,11 +176,101 @@ export function compressImage(
           return;
         }
 
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
         const compressedBase64 = canvas.toDataURL("image/jpeg", quality);
         resolve(compressedBase64);
       };
       img.src = e.target?.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Compresses & normalizes shop brand logos cleanly while preserving transparency
+ * for crisp PNG/SVG logos and guaranteeing the output stays safely under Firestore's 1 MiB limit.
+ */
+export function compressLogoImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith("image/")) {
+      reject(new Error("Please upload a valid image file (PNG, JPG, WEBP, SVG)."));
+      return;
+    }
+
+    if (file.type === "image/svg+xml") {
+      if (file.size > 450 * 1024) {
+        reject(new Error("SVG logo file must be under 450 KB."));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onloadend = () => resolve((reader.result as string) || "");
+      reader.onerror = () => reject(new Error("Failed to read SVG logo file."));
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Failed to read image file."));
+    reader.onload = (e) => {
+      const rawDataUrl = e.target?.result as string;
+      const img = new Image();
+      img.onerror = () => resolve(rawDataUrl);
+      img.onload = () => {
+        const maxDim = 420;
+        let width = img.naturalWidth || img.width || maxDim;
+        let height = img.naturalHeight || img.height || maxDim;
+
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.max(1, Math.round((height * maxDim) / width));
+            width = maxDim;
+          } else {
+            width = Math.max(1, Math.round((width * maxDim) / height));
+            height = maxDim;
+          }
+        }
+
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const isAlphaFormat = file.type === "image/png" || file.type === "image/webp";
+        if (isAlphaFormat) {
+          const pngUrl = canvas.toDataURL("image/png");
+          if (pngUrl.length <= 320 * 1024) {
+            resolve(pngUrl);
+            return;
+          }
+        }
+
+        // Fill crisp white backing so JPEG fallback never turns transparency black
+        ctx.clearRect(0, 0, width, height);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let jpegUrl = canvas.toDataURL("image/jpeg", 0.88);
+        if (jpegUrl.length > 350 * 1024) {
+          jpegUrl = canvas.toDataURL("image/jpeg", 0.72);
+        }
+        if (jpegUrl.length > 350 * 1024) {
+          jpegUrl = canvas.toDataURL("image/jpeg", 0.56);
+        }
+        resolve(jpegUrl);
+      };
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   });
@@ -267,3 +357,119 @@ export function sortSuppliersByCode(suppliersList: Supplier[]): Supplier[] {
     return (a.name || "").localeCompare(b.name || "");
   });
 }
+
+export const DATA_START_YEAR = 2026;
+export type MonthFilterValue = "all" | number;
+
+export function getDefaultFilterYear(): number {
+  return Math.max(DATA_START_YEAR, new Date().getFullYear());
+}
+
+/**
+ * Extracts local calendar { year, month (1..12) } safely from "YYYY-MM-DD", ISO timestamp strings,
+ * Date instances, or Firestore Timestamp objects.
+ */
+export function getRecordYearMonth(val?: any): { year: number; month: number } | null {
+  if (!val) return null;
+
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    const dateOnlyMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (dateOnlyMatch) {
+      const y = parseInt(dateOnlyMatch[1], 10);
+      const m = parseInt(dateOnlyMatch[2], 10);
+      if (y >= 1900 && y <= 2100 && m >= 1 && m <= 12) {
+        return { year: y, month: m };
+      }
+    }
+
+    const parsed = new Date(trimmed);
+    if (!isNaN(parsed.getTime())) {
+      return { year: parsed.getFullYear(), month: parsed.getMonth() + 1 };
+    }
+
+    const prefixMatch = trimmed.match(/^(\d{4})-(\d{2})/);
+    if (prefixMatch) {
+      const y = parseInt(prefixMatch[1], 10);
+      const m = parseInt(prefixMatch[2], 10);
+      if (y >= 1900 && y <= 2100 && m >= 1 && m <= 12) {
+        return { year: y, month: m };
+      }
+    }
+    return null;
+  }
+
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return { year: val.getFullYear(), month: val.getMonth() + 1 };
+  }
+
+  if (typeof val === "object") {
+    if (typeof val.toDate === "function") {
+      const d = val.toDate();
+      if (d instanceof Date && !isNaN(d.getTime())) {
+        return { year: d.getFullYear(), month: d.getMonth() + 1 };
+      }
+    }
+    if (typeof val.seconds === "number") {
+      const d = new Date(val.seconds * 1000);
+      if (!isNaN(d.getTime())) {
+        return { year: d.getFullYear(), month: d.getMonth() + 1 };
+      }
+    }
+  }
+
+  return null;
+}
+
+export function matchesYearMonth(val: any, year: number, month: MonthFilterValue): boolean {
+  const ym = getRecordYearMonth(val);
+  if (!ym) return false;
+  if (ym.year !== year) return false;
+  if (month !== "all" && ym.month !== month) return false;
+  return true;
+}
+
+export function getAvailableYears(dates: any[] = [], startYear = DATA_START_YEAR): number[] {
+  const years = new Set<number>();
+  const minEnd = Math.max(getDefaultFilterYear() + 4, 2030);
+  for (let y = startYear; y <= minEnd; y++) {
+    years.add(y);
+  }
+  dates.forEach((d) => {
+    const ym = getRecordYearMonth(d);
+    if (ym && ym.year >= startYear) {
+      years.add(ym.year);
+    }
+  });
+  return Array.from(years).sort((a, b) => a - b);
+}
+
+/**
+ * Returns timezone-padded YYYY-MM-DD / \uffff string bounds for single-field Firestore
+ * `where("date", ">=", startStr)` and `where("date", "<=", endStr)` queries without requiring composite indexes.
+ */
+export function getYearMonthFirestoreRange(
+  year: number,
+  month: MonthFilterValue = "all"
+): { startStr: string; endStr: string } {
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  const fmt = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+
+  if (month === "all") {
+    return {
+      startStr: `${year - 1}-12-30`,
+      endStr: `${year + 1}-01-02\uffff`,
+    };
+  }
+
+  const startDate = new Date(year, month - 1, 1);
+  startDate.setDate(startDate.getDate() - 2);
+  const endDate = new Date(year, month, 0);
+  endDate.setDate(endDate.getDate() + 2);
+
+  return {
+    startStr: fmt(startDate),
+    endStr: `${fmt(endDate)}\uffff`,
+  };
+}
+

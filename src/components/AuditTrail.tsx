@@ -28,8 +28,7 @@ import {
 import { subscribeToSupabaseTable } from "../lib/supabaseDb";
 import { cn } from "../lib/utils";
 import { format, isToday, isWithinInterval, subDays, startOfDay, endOfDay } from "date-fns";
-import { jsPDF } from "jspdf";
-import autoTable from "jspdf-autotable";
+import { exportStructuredPdf } from "@/src/lib/pdfExport";
 
 interface AuditTrailProps {
   currentUserId: string;
@@ -173,62 +172,55 @@ export default function AuditTrail({
   };
 
   // Export PDF Report
-  const handleExportPDF = () => {
+  const handleExportPDF = async () => {
     if (filteredLogs.length === 0) return;
-    const doc = new jsPDF("l", "mm", "a4");
-
-    // Header
-    doc.setFillColor(15, 23, 42); // slate-900
-    doc.rect(0, 0, doc.internal.pageSize.width, 24, "F");
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(14);
-    doc.setTextColor(255, 255, 255);
-    doc.text("SUPER ADMIN AUDIT TRAIL & ACTIVITY LOG", 14, 12);
-
-    doc.setFontSize(9);
-    doc.setFont("helvetica", "normal");
-    doc.setTextColor(203, 213, 225);
-    doc.text(`Generated on: ${format(new Date(), "yyyy-MM-dd HH:mm:ss")} | Total Entries: ${filteredLogs.length}`, 14, 18);
-
-    const tableColumns = ["Timestamp", "User", "Role", "Menu", "Action", "Title", "Activity Note"];
-    const tableRows = filteredLogs.map(n => [
-      format(new Date(n.timestamp), "yyyy-MM-dd HH:mm"),
-      n.userName || "",
-      (n.userRole || "").toUpperCase(),
-      n.menuLabel || "",
-      n.action.toUpperCase(),
-      n.title || "",
-      n.note || ""
-    ]);
-
-    autoTable(doc, {
-      startY: 28,
-      head: [tableColumns],
-      body: tableRows,
-      theme: "striped",
-      headStyles: {
-        fillColor: [15, 23, 42],
-        textColor: [255, 255, 255],
-        fontSize: 8,
-        fontStyle: "bold"
-      },
-      styles: {
-        fontSize: 7.5,
-        cellPadding: 2.5
-      },
-      columnStyles: {
-        0: { cellWidth: 28 },
-        1: { cellWidth: 26 },
-        2: { cellWidth: 18 },
-        3: { cellWidth: 32 },
-        4: { cellWidth: 20 },
-        5: { cellWidth: 40 },
-        6: { cellWidth: "auto" }
-      }
+    await exportStructuredPdf({
+      fileName: `super_admin_audit_report_${format(new Date(), "yyyy-MM-dd")}.pdf`,
+      title: "SUPER ADMIN AUDIT TRAIL & ACTIVITY LOG",
+      subtitle: "System-wide Security & Activity Audit Ledger",
+      docType: "AUDIT LOG",
+      accentColor: "#0f172a",
+      orientation: "landscape",
+      metaRight: [
+        { label: "Generated", value: format(new Date(), "yyyy-MM-dd HH:mm:ss") },
+        { label: "Total Entries", value: `${filteredLogs.length}` },
+      ],
+      tables: [
+        {
+          title: "Recorded User Activity & Audit Entries",
+          columns: [
+            { header: "Timestamp", width: "110px", mono: true },
+            { header: "User", width: "110px" },
+            { header: "Role", width: "75px", align: "center" },
+            { header: "Menu", width: "120px" },
+            { header: "Action", width: "75px", align: "center" },
+            { header: "Title", width: "160px" },
+            { header: "Activity Note" },
+          ],
+          rows: filteredLogs.map((n) => [
+            { text: format(new Date(n.timestamp), "yyyy-MM-dd HH:mm"), mono: true },
+            n.userName || "",
+            { text: (n.userRole || "").toUpperCase(), bold: true, align: "center" },
+            n.menuLabel || "",
+            {
+              text: n.action.toUpperCase(),
+              bold: true,
+              align: "center",
+              color:
+                n.action === "delete"
+                  ? "#be123c"
+                  : n.action === "create"
+                  ? "#047857"
+                  : n.action === "edit"
+                  ? "#b45309"
+                  : "#0369a1",
+            },
+            { text: n.title || "", bold: true },
+            n.note || "",
+          ]),
+        },
+      ],
     });
-
-    doc.save(`super_admin_audit_report_${format(new Date(), "yyyy-MM-dd")}.pdf`);
   };
 
   // Metrics

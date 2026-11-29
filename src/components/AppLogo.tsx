@@ -34,19 +34,26 @@ export default function AppLogo({
   rounded = "xl",
   withBorder = true,
 }: AppLogoProps) {
-  const [imgSrc, setImgSrc] = React.useState<string>(src || defaultStoreLogo);
+  const normalizedSrc = React.useMemo(() => {
+    if (!src || typeof src !== "string") return defaultStoreLogo;
+    const trimmed = src.trim();
+    if (!trimmed || trimmed === "null" || trimmed === "undefined" || trimmed === "/logo.png") {
+      return defaultStoreLogo;
+    }
+    return trimmed;
+  }, [src]);
+
+  const [imgSrc, setImgSrc] = React.useState<string>(normalizedSrc);
 
   React.useEffect(() => {
-    if (src) {
-      setImgSrc(src);
-    } else {
-      setImgSrc(defaultStoreLogo);
-    }
-  }, [src]);
+    setImgSrc(normalizedSrc);
+  }, [normalizedSrc]);
 
   const sizeClass = SIZE_MAP[size] || SIZE_MAP.md;
   const roundedClass = ROUNDED_MAP[rounded] || ROUNDED_MAP.xl;
-  const borderClass = withBorder ? "border border-slate-100 shadow-xs bg-white" : "bg-white";
+  const borderClass = withBorder
+    ? "logo-emblem border border-slate-200 shadow-xs p-0.5"
+    : "logo-emblem";
 
   return (
     <img

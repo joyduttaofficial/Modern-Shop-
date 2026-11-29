@@ -1192,7 +1192,7 @@ export default function Employees({
                       </button>
                     </div>
                   ) : (
-                    <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-gray-450 hover:text-blue-500 transition-colors">
+                    <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-blue-500 transition-colors">
                       <Image className="w-8 h-8 mb-2 text-gray-300 group-hover:text-blue-400" />
                       <span className="text-xs font-black uppercase tracking-wider">Upload Front Side</span>
                       <span className="text-[10px] text-gray-400 mt-0.5">Click or drag image</span>
@@ -1223,7 +1223,7 @@ export default function Employees({
                       </button>
                     </div>
                   ) : (
-                    <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-gray-450 hover:text-blue-500 transition-colors">
+                    <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-blue-500 transition-colors">
                       <Image className="w-8 h-8 mb-2 text-gray-300 group-hover:text-blue-400" />
                       <span className="text-xs font-black uppercase tracking-wider">Upload Back Side</span>
                       <span className="text-[10px] text-gray-400 mt-0.5">Click or drag image</span>
@@ -1254,7 +1254,7 @@ export default function Employees({
                       </button>
                     </div>
                   ) : (
-                    <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-gray-450 hover:text-blue-500 transition-colors">
+                    <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-blue-500 transition-colors">
                       <Image className="w-8 h-8 mb-2 text-gray-300 group-hover:text-blue-400" />
                       <span className="text-xs font-black uppercase tracking-wider">Upload Certificate</span>
                       <span className="text-[10px] text-gray-400 mt-0.5">Click or drag image</span>
@@ -1625,7 +1625,7 @@ export default function Employees({
                             </button>
                           </div>
                         ) : (
-                          <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-gray-450 hover:text-blue-500 transition-colors">
+                          <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-blue-500 transition-colors">
                             <Image className="w-8 h-8 mb-2 text-gray-300 group-hover:text-blue-400" />
                             <span className="text-xs font-black uppercase tracking-wider">Upload Front Side</span>
                             <span className="text-[10px] text-gray-400 mt-0.5">Click or camera photo</span>
@@ -1656,7 +1656,7 @@ export default function Employees({
                             </button>
                           </div>
                         ) : (
-                          <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-gray-450 hover:text-blue-500 transition-colors">
+                          <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-blue-500 transition-colors">
                             <Image className="w-8 h-8 mb-2 text-gray-300 group-hover:text-blue-400" />
                             <span className="text-xs font-black uppercase tracking-wider">Upload Back Side</span>
                             <span className="text-[10px] text-gray-400 mt-0.5">Click or camera photo</span>
@@ -1687,7 +1687,7 @@ export default function Employees({
                             </button>
                           </div>
                         ) : (
-                          <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-gray-450 hover:text-blue-500 transition-colors">
+                          <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-gray-400 hover:text-blue-500 transition-colors">
                             <Image className="w-8 h-8 mb-2 text-gray-300 group-hover:text-blue-400" />
                             <span className="text-xs font-black uppercase tracking-wider">Upload Certificate</span>
                             <span className="text-[10px] text-gray-400 mt-0.5">Click or camera photo</span>
@@ -1765,7 +1765,7 @@ export default function Employees({
         )}
       </AnimatePresence>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
         {loading ? (
           <div className="col-span-full py-20 text-center text-gray-400 font-medium">Crunching employee data...</div>
         ) : employees.length === 0 ? (
@@ -1812,14 +1812,14 @@ export default function Employees({
                   <div className="flex gap-1">
                     <button 
                       onClick={() => startEdit(emp)}
-                      className="p-[8px] text-gray-300 hover:text-blue-500 hover:bg-blue-51 rounded-xl transition-all"
+                      className="p-[8px] text-gray-300 hover:text-blue-500 hover:bg-blue-50 rounded-xl transition-all"
                     >
                       <Pencil className="w-4 h-4" />
                     </button>
                     {isSuperAdmin && (
                       <button 
                         onClick={() => setEmployeeToDelete(emp.id!)}
-                        className="p-[8px] text-gray-300 hover:text-red-500 hover:bg-red-51 rounded-xl transition-all"
+                        className="p-[8px] text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-xl transition-all"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -1828,57 +1828,57 @@ export default function Employees({
                 </div>
 
                 <div className="space-y-4 mb-6">
-                  <div className="flex justify-between items-center px-4 py-3 bg-gray-50 rounded-2xl">
-                    <div className="flex items-center gap-2">
-                      <Wallet className="w-4 h-4 text-gray-400" />
+                  <div className="flex flex-wrap justify-between items-center gap-2 px-4 py-3 bg-gray-50 rounded-2xl kpi-card">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Wallet className="w-4 h-4 text-gray-400 shrink-0" />
                       <span className="text-xs font-bold text-gray-500 uppercase tracking-tight">Main Salary</span>
                       {isSuperAdmin && (
-                        <span className="text-[9px] font-black text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded flex items-center gap-0.5">
+                        <span className="text-[9px] font-black text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded flex items-center gap-0.5 shrink-0">
                           <Crown className="w-2.5 h-2.5 text-amber-500" /> Super Admin
                         </span>
                       )}
                     </div>
-                    <span className="font-black text-gray-900">{canSeeAmounts ? formatCurrency(emp.salary) : "***"}</span>
+                    <span className="font-mono font-black text-gray-900 tabular-nums break-words">{canSeeAmounts ? formatCurrency(emp.salary) : "***"}</span>
                   </div>
                   
                   {/* Advance Summary Grid: Other Advance & Advance Received */}
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-2xl flex flex-col justify-between">
+                  <div className="grid grid-cols-1 min-[380px]:grid-cols-2 gap-2">
+                    <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-2xl flex flex-col justify-between kpi-card">
                       <span className="text-[10px] font-black text-amber-800 uppercase tracking-tight flex items-center gap-1">
-                        <Coins className="w-3 h-3 text-amber-600" /> অন্যান্য অগ্রিম
+                        <Coins className="w-3 h-3 text-amber-600 shrink-0" /> অন্যান্য অগ্রিম
                       </span>
-                      <span className="font-mono font-black text-sm sm:text-base text-amber-900 mt-1">
+                      <span className="kpi-value-dense font-mono font-black text-amber-900 mt-1">
                         {canSeeAmounts ? formatCurrency(stats.totalOtherAdvance) : "***"}
                       </span>
                     </div>
-                    <div className="p-3 bg-teal-50/70 border border-teal-200/80 rounded-2xl flex flex-col justify-between">
+                    <div className="p-3 bg-teal-50/70 border border-teal-200/80 rounded-2xl flex flex-col justify-between kpi-card">
                       <span className="text-[10px] font-black text-teal-800 uppercase tracking-tight flex items-center gap-1">
-                        <ArrowDownLeft className="w-3 h-3 text-teal-600" /> রিসিভকৃত অগ্রিম
+                        <ArrowDownLeft className="w-3 h-3 text-teal-600 shrink-0" /> রিসিভকৃত অগ্রিম
                       </span>
-                      <span className="font-mono font-black text-sm sm:text-base text-teal-900 mt-1">
+                      <span className="kpi-value-dense font-mono font-black text-teal-900 mt-1">
                         {canSeeAmounts ? formatCurrency(stats.advanceReceived) : "***"}
                       </span>
                     </div>
                   </div>
 
                   {/* Financial Status Summary */}
-                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
+                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2 kpi-card">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
                       <span className="text-slate-500 font-bold">মোট প্রদত্ত (বেতন ও অগ্রিম):</span>
-                      <span className="font-mono font-black text-slate-800">
+                      <span className="font-mono font-black text-slate-800 tabular-nums break-words">
                         {canSeeAmounts ? formatCurrency(stats.totalPaid) : "***"}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-200/50">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-xs pt-1 border-t border-slate-200/50">
                       <span className="text-rose-700 font-black">বকেয়া মোট অগ্রিম:</span>
-                      <span className="font-mono font-black text-rose-700">
+                      <span className="font-mono font-black text-rose-700 tabular-nums break-words">
                         {canSeeAmounts ? formatCurrency(stats.netAdvanceBalance) : "***"}
                       </span>
                     </div>
                     {emp.salary > 0 && canSeeAmounts && (
-                      <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200/50">
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] pt-1 border-t border-slate-200/50">
                         <span className="text-slate-500 font-semibold">অবশিষ্ট বেতন:</span>
-                        <span className="font-mono font-bold text-slate-700">
+                        <span className="font-mono font-bold text-slate-700 tabular-nums break-words">
                           {formatCurrency(stats.remainingSalaryDue)}
                         </span>
                       </div>
@@ -1895,7 +1895,7 @@ export default function Employees({
                           const rem = stats.remainingSalaryDue;
                           setPayAmount(rem > 0 ? rem.toString() : ""); 
                         }}
-                        className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-xs active:scale-98 transition-all cursor-pointer"
+                        className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.98] transition-all cursor-pointer"
                         title="কর্মীর বেতন বা বেতন বাবদ অগ্রিম প্রদান করুন"
                       >
                         <Coins className="w-3.5 h-3.5" /> বেতন প্রদান
@@ -1907,7 +1907,7 @@ export default function Employees({
                           setQuickPay({ empId: emp.id!, type: "Other Advance" }); 
                           setPayAmount(""); 
                         }}
-                        className="py-2.5 px-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-xs active:scale-98 transition-all cursor-pointer"
+                        className="py-2.5 px-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.98] transition-all cursor-pointer"
                         title="কর্মীকে অতিরিক্ত বা অন্যান্য কাজের অগ্রিম প্রদান করুন"
                       >
                         <Plus className="w-3.5 h-3.5" /> অন্যান্য অগ্রিম
@@ -1922,7 +1922,7 @@ export default function Employees({
                         const remAdv = stats.netAdvanceBalance;
                         setPayAmount(remAdv > 0 ? remAdv.toString() : ""); 
                       }}
-                      className="w-full py-2.5 px-4 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-sm shadow-teal-600/20 active:scale-98 transition-all cursor-pointer"
+                      className="w-full py-2.5 px-4 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-sm shadow-teal-600/20 active:scale-[0.98] transition-all cursor-pointer"
                       title="কর্মী থেকে পূর্বের অগ্রিম বা অন্যান্য অগ্রিমের অর্থ ফেরত গ্রহণ / রিসিভ করুন"
                     >
                       <ArrowDownLeft className="w-4 h-4" /> অগ্রিম রিসিভ / ফেরত গ্রহণ (Receive Option)
@@ -2021,7 +2021,7 @@ export default function Employees({
               </div>
 
               {/* Profile Nav Tab Bar */}
-              <div className="bg-white px-8 py-1 border-b border-gray-150 flex gap-1 flex-wrap shrink-0">
+              <div className="bg-white px-8 py-1 border-b border-gray-200 flex gap-1 flex-wrap shrink-0">
                 <button
                   type="button"
                   onClick={() => setProfileTab("kyc")}
@@ -2298,22 +2298,22 @@ export default function Employees({
                         return (
                           <>
                             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                              <div className="bg-white p-5 rounded-3xl border border-gray-150/70 shadow-2xs">
+                              <div className="bg-white p-5 rounded-3xl border border-gray-200/70 shadow-2xs">
                                 <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1.5 font-sans">Shift Presence Rate</p>
                                 <p className="text-2xl font-black text-blue-600">{attStats.present} Logged Days</p>
                                 <p className="text-[10px] text-gray-400 font-bold mt-1">Absents Logged: {attStats.absent} | Leaves: {attStats.leave}</p>
                               </div>
-                              <div className="bg-white p-5 rounded-3xl border border-gray-150/70 shadow-2xs">
+                              <div className="bg-white p-5 rounded-3xl border border-gray-200/70 shadow-2xs">
                                 <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1.5 font-sans">On-Time Arrival Rate</p>
                                 <p className="text-2xl font-black text-emerald-600">{percentageOnTime > 100 ? 100 : percentageOnTime}% On-Time</p>
                                 <p className="text-[10px] text-gray-400 font-bold mt-1">Total Lates: <span className="text-red-500 font-black">{attStats.late} times</span></p>
                               </div>
-                              <div className="bg-white p-5 rounded-3xl border border-gray-150/70 shadow-2xs">
+                              <div className="bg-white p-5 rounded-3xl border border-gray-200/70 shadow-2xs">
                                 <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1.5 font-sans">Average Clock-In Hour</p>
                                 <p className="text-2xl font-black text-slate-800 font-mono">{avgCheckIn}</p>
                                 <p className="text-[10px] text-gray-400 font-bold mt-1">Daily Official Schedule: 09:00 AM</p>
                               </div>
-                              <div className="bg-white p-5 rounded-3xl border border-gray-150/70 shadow-2xs">
+                              <div className="bg-white p-5 rounded-3xl border border-gray-200/70 shadow-2xs">
                                 <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1.5 font-bold font-sans">Lunch Break Compliance</p>
                                 <p className="text-2xl font-black text-amber-600">{avgLunchDuration}m Avg</p>
                                 <p className="text-[10px] text-gray-400 font-bold mt-1">Breach Violations: <span className="text-red-500 font-black">{attStats.lunchBreaches} incidents</span></p>
@@ -2355,7 +2355,7 @@ export default function Employees({
                                 <h3 className="font-extrabold text-slate-900 border-l-4 border-blue-600 pl-3 uppercase text-xs tracking-wider">
                                   Chronological Shift Logs Report (All Days Active)
                                 </h3>
-                                <span className="text-[10px] font-black text-gray-500 uppercase tracking-widest bg-gray-250 px-3 py-1 rounded-full">
+                                <span className="text-[10px] font-black text-gray-500 uppercase tracking-widest bg-gray-200 px-3 py-1 rounded-full">
                                   Total logs archived: {profileAttendance.length}
                                 </span>
                               </div>
@@ -2372,7 +2372,7 @@ export default function Employees({
                                     return (
                                       <div key={rec.id} className="bg-white p-5 rounded-2xl flex flex-col md:flex-row md:items-center justify-between border border-gray-100 gap-4 shadow-2xs hover:border-blue-100 transition-all">
                                         <div className="flex items-center gap-4">
-                                          <div className="w-12 h-12 rounded-[16px] bg-slate-50 flex flex-col items-center justify-center font-bold text-gray-600 border border-gray-150 shadow-2xs">
+                                          <div className="w-12 h-12 rounded-[16px] bg-slate-50 flex flex-col items-center justify-center font-bold text-gray-600 border border-gray-200 shadow-2xs">
                                             <p className="text-xs font-black font-mono leading-none">{format(new Date(rec.date), "dd")}</p>
                                             <p className="text-[8px] font-black uppercase tracking-wider text-gray-400 mt-1">{format(new Date(rec.date), "MMM")}</p>
                                           </div>
@@ -2400,7 +2400,7 @@ export default function Employees({
 
                                         <div className="flex items-center gap-3 justify-end shrink-0">
                                           {rec.notes && (
-                                            <span className="text-[10px] text-gray-500 bg-gray-55 border border-gray-100 max-w-[200px] truncate px-2.5 py-1 rounded-lg italic font-bold" title={rec.notes}>
+                                            <span className="text-[10px] text-gray-500 bg-gray-100 border border-gray-100 max-w-[200px] truncate px-2.5 py-1 rounded-lg italic font-bold" title={rec.notes}>
                                               📝 {rec.notes}
                                             </span>
                                           )}
@@ -2410,7 +2410,7 @@ export default function Employees({
                                             rec.status === "late" && "bg-orange-50 text-orange-700 border-orange-100",
                                             rec.status === "absent" && "bg-red-50 text-red-700 border-red-100",
                                             rec.status === "leave" && "bg-indigo-50 text-indigo-700 border-indigo-100",
-                                            rec.status === "half-day" && "bg-yellow-50 text-yellow-700 border-yellow-10 border-yellow-110",
+                                            rec.status === "half-day" && "bg-yellow-50 text-yellow-700 border-yellow-200",
                                             rec.status === "holiday" && "bg-emerald-50 text-emerald-700 border-emerald-100",
                                           )}>
                                             {rec.status}
@@ -2454,7 +2454,7 @@ export default function Employees({
                       <p className="text-2xl font-black text-emerald-600">{canSeeAmounts ? formatCurrency(getEmployeeStats(viewingProfile.id!).totalPaid + getEmployeeStats(viewingProfile.id!).totalAdvance) : "***"}</p>
                       <p className="text-[10px] text-slate-400 font-bold mt-1">Paid salary is an advance amount</p>
                     </div>
-                    <div className="bg-white p-6 rounded-3xl border border-gray-150 shadow-sm">
+                    <div className="bg-white p-6 rounded-3xl border border-gray-200 shadow-sm">
                       <p className="text-xs font-bold text-amber-700 uppercase tracking-widest mb-2 flex items-center gap-2">
                         <History className="w-4 h-4 text-amber-500" /> Current Outstanding Due
                       </p>
@@ -2964,7 +2964,7 @@ export default function Employees({
                   type="submit"
                   disabled={isPaying || !payAmount || parseFloat(payAmount) <= 0}
                   className={cn(
-                    "w-full py-4 sm:py-5 rounded-2xl font-black text-base sm:text-lg shadow-xl transition-all active:scale-98 disabled:opacity-50 text-white cursor-pointer flex items-center justify-center gap-2",
+                    "w-full py-4 sm:py-5 rounded-2xl font-black text-base sm:text-lg shadow-xl transition-all active:scale-[0.98] disabled:opacity-50 text-white cursor-pointer flex items-center justify-center gap-2",
                     isReceiving 
                       ? "bg-teal-600 hover:bg-teal-700 shadow-teal-700/20" 
                       : isOtherAdvance 

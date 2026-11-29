@@ -3,15 +3,16 @@ import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, setDoc, getDocs } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
 import { Category, Bank, TransactionType, UserRole, UserProfile } from "@/src/types";
-import { cn } from "@/src/lib/utils";
+import { cn, compressLogoImage } from "@/src/lib/utils";
 import { Plus, Trash2, Landmark, Tag, Briefcase, PlusCircle, LayoutGrid, Users, ShieldAlert, Archive, Download, FileText, Database, RefreshCw, CheckCircle2, Upload, Image, Pencil, Check, X } from "lucide-react";
 import { format } from "date-fns";
-import { jsPDF } from "jspdf";
-import autoTable from "jspdf-autotable";
+import { exportStructuredPdf, PdfTableColumn, PdfCellInput } from "@/src/lib/pdfExport";
 import { clearAllOfflineData } from "@/src/lib/indexedDbFallback";
 import SupabaseSqlHub from "./SupabaseSqlHub";
 import AppLogo, { defaultStoreLogo } from "./AppLogo";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
+import { isSupabaseConfigured } from "@/src/lib/supabase";
+import { saveCompanySettingsToSupabase } from "@/src/lib/supabaseDb";
 
 export default function Settings({ user, role }: { user: User; role: UserRole }) {
   const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
@@ -142,7 +143,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
     }
   };
 
-  const handleDrop = (e: React.DragEvent) => {
+  const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
@@ -150,46 +151,30 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
-      alert("Please upload a valid image file (PNG, JPG, SVG, WEBP).");
-      return;
-    }
-
-    if (file.size > 800 * 1024) {
-      alert("Please upload a smaller image file (under 800 KB) for the logo to ensure high performance and sync stability.");
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      if (event.target?.result) {
-        setCompanyLogoUrl(event.target.result as string);
+    try {
+      const optimizedLogo = await compressLogoImage(file);
+      if (optimizedLogo) {
+        setCompanyLogoUrl(optimizedLogo);
       }
-    };
-    reader.readAsDataURL(file);
+    } catch (err: any) {
+      alert(err?.message || "Please upload a valid image file (PNG, JPG, SVG, WEBP).");
+    }
   };
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
-      alert("Please upload a valid image file (PNG, JPG, SVG, WEBP).");
-      return;
-    }
-
-    if (file.size > 800 * 1024) {
-      alert("Please upload a smaller image file (under 800 KB) for the logo to ensure high performance and sync stability.");
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      if (event.target?.result) {
-        setCompanyLogoUrl(event.target.result as string);
+    try {
+      const optimizedLogo = await compressLogoImage(file);
+      if (optimizedLogo) {
+        setCompanyLogoUrl(optimizedLogo);
       }
-    };
-    reader.readAsDataURL(file);
+    } catch (err: any) {
+      alert(err?.message || "Please upload a valid image file (PNG, JPG, SVG, WEBP).");
+    } finally {
+      e.target.value = "";
+    }
   };
 
   // Departments & Employee ID Rule State
@@ -364,161 +349,187 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
     document.body.removeChild(link);
   };
 
-  const downloadPDF2 = (colName: string, title: string, data: any[]) => {
+  const downloadPDF2 = async (colName: string, title: string, data: any[]) => {
     if (data.length === 0) {
       alert("No records found in this data pool to export.");
       return;
     }
-    
-    const doc = new jsPDF("p", "mm", "a4");
-    const pageWidth = doc.internal.pageSize.getWidth();
-    
-    // Draw Corporate Banner Header
-    doc.setFillColor(15, 23, 42); 
-    doc.rect(0, 0, pageWidth, 42, "F");
-    
-    // Title
-    doc.setTextColor(255, 255, 255);
-    doc.setFont("Helvetica", "bold");
-    doc.setFontSize(20);
-    doc.text(companyName.toUpperCase(), 14, 16);
-    
-    doc.setFont("Helvetica", "normal");
-    doc.setFontSize(9);
-    doc.setTextColor(200, 200, 200);
-    doc.text(`${companyAddress} | Email: ${companyEmail} | Phone: ${companyPhone}`, 14, 22);
-    doc.text(`Archival Report Type: ${title}`, 14, 27);
-    doc.text(`Backup Compiled Date: ${new Date().toISOString().replace('T', ' ').substring(0, 19)} UTC`, 14, 32);
 
-    // Line accent
-    doc.setFillColor(209, 39, 101); 
-    doc.rect(0, 40, pageWidth, 2, "F");
+    let columns: PdfTableColumn[] = [];
+    let rows: PdfCellInput[][] = [];
 
-    // Bottom system credit
-    doc.setFont("Helvetica", "oblique");
-    doc.setFontSize(8);
-    doc.setTextColor(150, 150, 150);
-    doc.text("ModernManager Compliance Daily Backup System Sandbox. Confidential.", 14, 287);
-
-    // AutoTable Mapping
-    let columns: string[] = [];
-    let rows: any[][] = [];
-    
     if (colName === "transactions") {
-      columns = ["Date", "Type", "Category", "Sub-Category", "Amount", "Payment", "Created By"];
-      rows = data.map(item => [
+      columns = [
+        { header: "Date", mono: true },
+        { header: "Type", align: "center" },
+        { header: "Category" },
+        { header: "Sub-Category" },
+        { header: "Amount", align: "right", mono: true },
+        { header: "Payment" },
+        { header: "Created By" },
+      ];
+      rows = data.map((item) => [
         item.date ? item.date.substring(0, 10) : "",
-        (item.type || "").toUpperCase(),
+        { text: (item.type || "").toUpperCase(), bold: true, align: "center" },
         item.category || "",
         item.subCategory || "--",
-        `BDT ${Number(item.amount || 0).toLocaleString()}`,
+        { text: `৳${Number(item.amount || 0).toLocaleString()}`, bold: true },
         item.paymentMethod || "",
-        item.createdBy || ""
+        item.createdBy || "",
       ]);
     } else if (colName === "employees") {
-      columns = ["ID", "Name", "Role", "Salary", "Status", "Joined"];
-      rows = data.map(item => [
+      columns = [
+        { header: "ID", mono: true },
+        { header: "Name" },
+        { header: "Role" },
+        { header: "Salary", align: "right", mono: true },
+        { header: "Status", align: "center" },
+        { header: "Joined", mono: true },
+      ];
+      rows = data.map((item) => [
         item.id || item.employeeId || "",
-        item.name || "",
+        { text: item.name || "", bold: true },
         item.role || "",
-        `BDT ${Number(item.salary || 0).toLocaleString()}`,
-        (item.status || "").toUpperCase(),
-        item.joinedDate ? item.joinedDate.substring(0, 10) : ""
+        { text: `৳${Number(item.salary || 0).toLocaleString()}`, bold: true },
+        { text: (item.status || "").toUpperCase(), align: "center" },
+        item.joinedDate ? item.joinedDate.substring(0, 10) : "",
       ]);
     } else if (colName === "attendance") {
-      columns = ["Date", "Name", "Status", "Check-In", "Check-Out", "Lunch Duration"];
-      rows = data.map(item => {
+      columns = [
+        { header: "Date", mono: true },
+        { header: "Name" },
+        { header: "Status", align: "center" },
+        { header: "Check-In", align: "center", mono: true },
+        { header: "Check-Out", align: "center", mono: true },
+        { header: "Lunch Duration", align: "center" },
+      ];
+      rows = data.map((item) => {
         let lDur = "--";
         if (item.lunchOut && item.lunchIn) {
           try {
             const [oH, oM] = item.lunchOut.split(":").map(Number);
             const [iH, iM] = item.lunchIn.split(":").map(Number);
-            const diff = (iH * 60 + iM) - (oH * 65 + oM);
+            const diff = iH * 60 + iM - (oH * 60 + oM);
             lDur = diff > 0 ? `${diff} mins` : "--";
           } catch {}
         }
         return [
           item.date ? item.date.split("T")[0] : "",
-          item.employeeName || "",
-          (item.status || "").toUpperCase(),
+          { text: item.employeeName || "", bold: true },
+          { text: (item.status || "").toUpperCase(), align: "center" },
           item.checkIn || "--:--",
           item.checkOut || "--:--",
-          lDur
+          lDur,
         ];
       });
     } else if (colName === "suppliers") {
-      columns = ["Code", "Name", "Mobile", "Country", "Purchase Due", "Status"];
-      rows = data.map(item => [
+      columns = [
+        { header: "Code", mono: true },
+        { header: "Supplier Name" },
+        { header: "Mobile", mono: true },
+        { header: "Country" },
+        { header: "Purchase Due", align: "right", mono: true },
+        { header: "Status", align: "center" },
+      ];
+      rows = data.map((item) => [
         item.code || "",
-        item.name || "",
+        { text: item.name || "", bold: true, subtext: item.address || undefined },
         item.mobile || "",
         item.country || "",
-        `BDT ${Number(item.purchaseDue || 0).toLocaleString()}`,
-        (item.status || "").toUpperCase()
+        { text: `৳${Number(item.purchaseDue || 0).toLocaleString()}`, bold: true },
+        { text: (item.status || "").toUpperCase(), align: "center" },
       ]);
     } else if (colName === "purchases") {
-      columns = ["Date", "Ref No", "Supplier", "Total", "Paid", "Due", "Payment"];
-      rows = data.map(item => [
+      columns = [
+        { header: "Date", mono: true },
+        { header: "Ref No", mono: true },
+        { header: "Supplier" },
+        { header: "Total", align: "right", mono: true },
+        { header: "Paid", align: "right", mono: true },
+        { header: "Due", align: "right", mono: true },
+        { header: "Payment" },
+      ];
+      rows = data.map((item) => [
         item.date || "",
         item.refNo || "",
-        item.supplierName || "",
-        `BDT ${Number(item.totalAmount || 0).toLocaleString()}`,
-        `BDT ${Number(item.paidAmount || 0).toLocaleString()}`,
-        `BDT ${Number(item.dueAmount || 0).toLocaleString()}`,
-        item.paymentMethod || ""
+        { text: item.supplierName || "", bold: true },
+        { text: `৳${Number(item.totalAmount || 0).toLocaleString()}`, bold: true },
+        { text: `৳${Number(item.paidAmount || 0).toLocaleString()}`, color: "#047857" },
+        { text: `৳${Number(item.dueAmount || 0).toLocaleString()}`, color: "#be123c" },
+        item.paymentMethod || "",
       ]);
     } else if (colName === "supplierTransactions") {
-      columns = ["Date", "Type", "Ref No", "Total", "Paid", "Due", "Payment"];
-      rows = data.map(item => [
+      columns = [
+        { header: "Date", mono: true },
+        { header: "Type", align: "center" },
+        { header: "Ref No", mono: true },
+        { header: "Total", align: "right", mono: true },
+        { header: "Paid", align: "right", mono: true },
+        { header: "Due", align: "right", mono: true },
+        { header: "Payment" },
+      ];
+      rows = data.map((item) => [
         item.date ? item.date.substring(0, 10) : "",
-        (item.type || "").toUpperCase(),
+        { text: (item.type || "").toUpperCase(), bold: true, align: "center" },
         item.refNo || "",
-        `BDT ${Number(item.totalAmount || 0).toLocaleString()}`,
-        `BDT ${Number(item.paidAmount || 0).toLocaleString()}`,
-        `BDT ${Number(item.dueAmount || 0).toLocaleString()}`,
-        item.paymentMethod || ""
+        { text: `৳${Number(item.totalAmount || 0).toLocaleString()}`, bold: true },
+        { text: `৳${Number(item.paidAmount || 0).toLocaleString()}`, color: "#047857" },
+        { text: `৳${Number(item.dueAmount || 0).toLocaleString()}`, color: "#be123c" },
+        item.paymentMethod || "",
       ]);
     } else if (colName === "banks") {
-      columns = ["Account Name", "Current Balance", "Last Synchronized"];
-      rows = data.map(item => [
-        item.name || "",
-        `BDT ${Number(item.balance || 0).toLocaleString()}`,
-        item.lastUpdated ? item.lastUpdated.substring(0, 16).replace('T', ' ') : ""
+      columns = [
+        { header: "Account Name" },
+        { header: "Current Balance", align: "right", mono: true },
+        { header: "Last Synchronized", mono: true },
+      ];
+      rows = data.map((item) => [
+        { text: item.name || "", bold: true },
+        { text: `৳${Number(item.balance || 0).toLocaleString()}`, bold: true },
+        item.lastUpdated ? item.lastUpdated.substring(0, 16).replace("T", " ") : "",
       ]);
     } else if (colName === "categories") {
-      columns = ["Category Name", "Transaction Type"];
-      rows = data.map(item => [
-        item.name || "",
-        (item.type || "").toUpperCase()
+      columns = [
+        { header: "Category Name" },
+        { header: "Transaction Type", align: "center" },
+      ];
+      rows = data.map((item) => [
+        { text: item.name || "", bold: true },
+        { text: (item.type || "").toUpperCase(), align: "center" },
       ]);
     } else if (colName === "departments") {
-      columns = ["Department Title"];
-      rows = data.map(item => [
-        item.name || ""
-      ]);
+      columns = [{ header: "Department Title" }];
+      rows = data.map((item) => [{ text: item.name || "", bold: true }]);
     }
 
-    autoTable(doc, {
-      startY: 48,
-      head: [columns],
-      body: rows,
-      theme: "striped",
-      headStyles: {
-        fillColor: [15, 23, 42],
-        textColor: [255, 255, 255],
-        fontSize: 8,
-        fontStyle: "bold"
+    await exportStructuredPdf({
+      fileName: `${colName}_compliance_backup_${new Date().toISOString().split("T")[0]}.pdf`,
+      title: `COMPLIANCE ARCHIVAL BACKUP: ${title}`,
+      subtitle: `Total Records Exported: ${data.length}`,
+      docType: "BACKUP ARCHIVE",
+      accentColor: "#d12765",
+      company: {
+        companyName,
+        companyTagline,
+        companyLogoUrl,
+        companyPhone,
+        companyEmail,
+        companyAddress,
+        companyPoweredBy,
+        showPoweredBy,
       },
-      styles: {
-        fontSize: 8,
-        cellPadding: 3
-      },
-      alternateRowStyles: {
-        fillColor: [248, 250, 252]
-      }
+      metaRight: [
+        { label: "Dataset", value: title },
+        { label: "Compiled", value: new Date().toISOString().replace("T", " ").substring(0, 19) },
+      ],
+      tables: [
+        {
+          title: `${title} Snapshot Records (${data.length})`,
+          columns,
+          rows,
+        },
+      ],
     });
-
-    doc.save(`${colName}_compliance_backup_${new Date().toISOString().split("T")[0]}.pdf`);
   };
 
   const handleExportPool = async (colName: string, format: "csv" | "pdf", label: string) => {
@@ -530,7 +541,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
       if (format === "csv") {
         downloadCSV(colName, `${colName}_snapshot_${new Date().toISOString().split("T")[0]}`, items);
       } else {
-        downloadPDF2(colName, label.toUpperCase(), items);
+        await downloadPDF2(colName, label.toUpperCase(), items);
       }
     } catch (e) {
       console.error("Backup export error:", e);
@@ -651,19 +662,27 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
   const saveCompanySettings = async () => {
     setIsUpdatingBranding(true);
     setBrandingSuccess(false);
+    const payload = {
+      companyName: companyName.trim() || "Modern Cloth Store",
+      companyTagline: companyTagline.trim(),
+      companyLogoUrl: companyLogoUrl.trim(),
+      companyPhone: companyPhone.trim(),
+      companyEmail: companyEmail.trim(),
+      companyAddress: companyAddress.trim(),
+      companyPoweredBy: companyPoweredBy.trim(),
+      showPoweredBy,
+      lastUpdated: new Date().toISOString(),
+      updatedBy: user.uid
+    };
     try {
-      await setDoc(doc(db, "settings", "company"), {
-        companyName: companyName.trim(),
-        companyTagline: companyTagline.trim(),
-        companyLogoUrl: companyLogoUrl.trim(),
-        companyPhone: companyPhone.trim(),
-        companyEmail: companyEmail.trim(),
-        companyAddress: companyAddress.trim(),
-        companyPoweredBy: companyPoweredBy.trim(),
-        showPoweredBy,
-        lastUpdated: new Date().toISOString(),
-        updatedBy: user.uid
-      });
+      await setDoc(doc(db, "settings", "company"), payload);
+      try {
+        localStorage.setItem("mcs_company_settings", JSON.stringify(payload));
+        window.dispatchEvent(new CustomEvent("mcs-company-branding-updated", { detail: payload }));
+      } catch {}
+      if (isSupabaseConfigured()) {
+        saveCompanySettingsToSupabase(payload).catch(() => {});
+      }
       setBrandingSuccess(true);
       setTimeout(() => setBrandingSuccess(false), 4000);
     } catch (e) {
@@ -881,7 +900,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                   onDrop={handleDrop}
                   className={cn(
                     "mt-1 p-5 border-2 border-dashed rounded-2xl flex flex-col items-center justify-center transition-all relative group cursor-pointer text-center",
-                    dragActive ? "border-blue-500 bg-blue-50/50" : "border-gray-200 bg-gray-50/50 hover:border-gray-300 hover:bg-gray-55"
+                    dragActive ? "border-blue-500 bg-blue-50/50" : "border-gray-200 bg-gray-50/50 hover:border-gray-300 hover:bg-gray-100"
                   )}
                 >
                   <input
@@ -892,14 +911,9 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                     className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
                   />
                   {companyLogoUrl ? (
-                    <div className="flex flex-col items-center">
-                      <img 
-                        src={companyLogoUrl} 
-                        alt="Uploaded logo preview" 
-                        className="w-16 h-16 object-contain rounded-xl bg-white border border-gray-100 p-1 shadow-xs mb-3"
-                        referrerPolicy="no-referrer"
-                      />
-                      <p className="text-xs font-bold text-gray-700">Logo Uploaded Successfully</p>
+                    <div className="flex flex-col items-center relative z-10 pointer-events-none">
+                      <AppLogo src={companyLogoUrl} size="lg" rounded="xl" className="mb-3" />
+                      <p className="text-xs font-bold text-gray-800">Logo Ready (Click Save Branding below)</p>
                       <button 
                         type="button"
                         onClick={(e) => {
@@ -907,18 +921,18 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                           e.stopPropagation();
                           setCompanyLogoUrl("");
                         }}
-                        className="text-red-500 hover:text-red-700 text-[11px] font-bold mt-2 transition-colors inline-flex items-center gap-1 bg-red-50 hover:bg-red-100 px-2.5 py-1 rounded-lg"
+                        className="pointer-events-auto text-red-600 hover:text-red-700 text-[11px] font-bold mt-2 transition-colors inline-flex items-center gap-1 bg-red-50 hover:bg-red-100 px-2.5 py-1 rounded-lg cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" /> Remove Image
                       </button>
                     </div>
                   ) : (
                     <div className="flex flex-col items-center">
-                      <div className="p-3 bg-white rounded-full border border-gray-100 shadow-xs text-gray-400 mb-2 group-hover:scale-110 transition-transform duration-200">
+                      <div className="p-3 bg-white rounded-full border border-gray-200 shadow-xs text-gray-500 mb-2 group-hover:scale-110 transition-transform duration-200">
                         <Upload className="w-5 h-5" />
                       </div>
                       <p className="text-xs font-semibold text-gray-700">Drag & drop your logo here, or <span className="text-blue-600 font-bold underline">browse</span></p>
-                      <p className="text-[10px] text-gray-400 mt-1">Supports PNG, JPG, WEBP, SVG (Max 800 KB)</p>
+                      <p className="text-[10px] text-gray-500 mt-1">Supports PNG, JPG, WEBP, SVG (Auto-optimized)</p>
                     </div>
                   )}
                 </div>
@@ -967,14 +981,14 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                 </div>
               </div>
 
-              <div className="space-y-4 pt-4 border-t border-gray-150">
+              <div className="space-y-4 pt-4 border-t border-gray-200">
                 <div>
                   <label className="text-xs font-bold text-gray-400 uppercase tracking-wider pl-1 font-medium">Billed Address / Header Location</label>
                   <input 
                     value={companyAddress}
                     onChange={e => setCompanyAddress(e.target.value)}
                     placeholder="e.g. Block C, Banani, Dhaka"
-                    className="w-full px-4 py-3 bg-white border border-gray-150 rounded-xl focus:ring-2 focus:ring-gray-200 mt-1 font-medium text-xs outline-none text-slate-800"
+                    className="w-full px-4 py-3 bg-white border border-gray-200 rounded-xl focus:ring-2 focus:ring-gray-200 mt-1 font-medium text-xs outline-none text-slate-800"
                   />
                 </div>
 
@@ -1000,7 +1014,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                         value={companyPoweredBy}
                         onChange={e => setCompanyPoweredBy(e.target.value)}
                         placeholder="e.g. Powered by Dhaka Apparel Group"
-                        className="w-full px-3 py-2 bg-white border border-gray-150 rounded-xl focus:ring-2 focus:ring-gray-200 mt-1 font-semibold text-xs outline-none text-slate-800"
+                        className="w-full px-3 py-2 bg-white border border-gray-200 rounded-xl focus:ring-2 focus:ring-gray-200 mt-1 font-semibold text-xs outline-none text-slate-800"
                       />
                     </div>
                   )}
@@ -1081,7 +1095,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                         </button>
                         <button 
                           onClick={() => setDeleteConfirm(null)}
-                          className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-gray-105 dark:bg-zinc-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-zinc-700/60 rounded-md cursor-pointer transition-all"
+                          className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-zinc-700/60 rounded-md cursor-pointer transition-all"
                         >
                           Cancel
                         </button>
@@ -1224,13 +1238,13 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                             <div className="flex items-center gap-1 shrink-0 animate-in fade-in duration-100">
                               <button 
                                 onClick={() => executeDelete("banks", bank.id!)}
-                                className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-red-650 hover:bg-red-750 text-white rounded-md cursor-pointer transition-all"
+                                className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-red-600 hover:bg-red-700 text-white rounded-md cursor-pointer transition-all"
                               >
                                 Confirm
                               </button>
                               <button 
                                 onClick={() => setDeleteConfirm(null)}
-                                className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-gray-150 dark:bg-zinc-850 text-gray-600 dark:text-gray-400 hover:bg-gray-250 dark:hover:bg-zinc-750 rounded-md cursor-pointer transition-all"
+                                className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-zinc-700 rounded-md cursor-pointer transition-all"
                               >
                                 Cancel
                               </button>
@@ -1288,7 +1302,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                         <div className="flex items-center gap-1 shrink-0 animate-in fade-in duration-100">
                           <button 
                             onClick={() => executeDelete("departments", dept.id!)}
-                            className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-red-605 hover:bg-red-705 text-white rounded-md cursor-pointer transition-all"
+                            className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-red-600 hover:bg-red-700 text-white rounded-md cursor-pointer transition-all"
                           >
                             Confirm
                           </button>
@@ -1504,7 +1518,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
             <div className="py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-1">
                 <p className="font-extrabold text-sm text-gray-900 uppercase tracking-tight">Half-Day Arrival Threshold</p>
-                <p className="text-xs text-gray-450">Checking in after this time automatically sets the marker to <span className="font-bold text-yellow-600">"Half Day"</span> status.</p>
+                <p className="text-xs text-gray-400">Checking in after this time automatically sets the marker to <span className="font-bold text-yellow-600">"Half Day"</span> status.</p>
               </div>
               <input 
                 type="time"
@@ -1518,7 +1532,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
             <div className="py-4 last:pb-0 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-1">
                 <p className="font-extrabold text-sm text-gray-900 uppercase tracking-tight">Allowed Lunch Duration (Minutes)</p>
-                <p className="text-xs text-gray-450">The official time given for lunch. Anyone exceeding this limit will trigger an <span className="font-bold text-red-500">Overtime Breach</span> audit flag.</p>
+                <p className="text-xs text-gray-400">The official time given for lunch. Anyone exceeding this limit will trigger an <span className="font-bold text-red-500">Overtime Breach</span> audit flag.</p>
               </div>
               <div className="flex items-center gap-2 max-w-[200px] w-full">
                 <input 
@@ -1534,7 +1548,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
             </div>
           </div>
 
-          <div className="pt-4 border-t border-gray-150 flex justify-end">
+          <div className="pt-4 border-t border-gray-200 flex justify-end">
             <button 
               onClick={saveAttendanceSettings}
               disabled={isUpdatingSettings}
@@ -1620,7 +1634,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
               <Archive className="w-5 h-5 text-indigo-500" />
               Automated Daily Backup & Archival Engine
             </h3>
-            <p className="text-xs text-slate-450 uppercase pl-1 font-semibold tracking-wider">
+            <p className="text-xs text-slate-400 uppercase pl-1 font-semibold tracking-wider">
               Permanent document compliance ledger & direct data extraction exports
             </p>
           </div>
@@ -1629,7 +1643,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
             <button
               onClick={scanDataPools}
               disabled={scanning}
-              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-805 rounded-xl font-bold text-xs uppercase tracking-wide transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold text-xs uppercase tracking-wide transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={cn("w-3.5 h-3.5", scanning && "animate-spin")} />
               {scanning ? "Syncing..." : "Scan DB Stats"}
@@ -1682,7 +1696,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                 id: "attendance",
                 label: "Daily Attendance Records",
                 desc: "Audit logs of daily staff check-ins, lunch timestamps, and checkout markers.",
-                color: "bg-yellow-50 text-yellow-600 border-yellow-105",
+                color: "bg-yellow-50 text-yellow-700 border-yellow-200",
                 badge: "Logistics"
               },
               {

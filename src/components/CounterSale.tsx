@@ -15,9 +15,10 @@ import {
 } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, cleanFirestoreData, updateDoc } from "@/src/lib/firebase";
 import { CounterSale, SlipItem, Bank, UserRole, Transaction, CustomerProfile, CustomerPayment } from "@/src/types";
-import { cn, formatCurrency } from "@/src/lib/utils";
-import { exportHtmlToPdf } from "@/src/lib/pdfExport";
+import { cn, formatCurrency, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange, getRecordYearMonth } from "@/src/lib/utils";
+import { exportHtmlToPdf, escapePdfHtml } from "@/src/lib/pdfExport";
 import { useLanguage } from "../contexts/LanguageContext";
+import YearMonthFilter from "@/src/components/YearMonthFilter";
 import { 
   Receipt, 
   Plus, 
@@ -265,12 +266,20 @@ export default function CounterSaleView({
   const [lastSavedSale, setLastSavedSale] = useState<CounterSale | null>(null);
 
   // Counter Sales Register states
+  const [selectedYear, setSelectedYear] = useState<number>(() => getDefaultFilterYear());
+  const [selectedMonth, setSelectedMonth] = useState<MonthFilterValue>("all");
   const [counterSalesList, setCounterSalesList] = useState<CounterSale[]>([]);
   const [loadingSalesList, setLoadingSalesList] = useState(true);
   const [filterDate, setFilterDate] = useState<string>(format(new Date(), "yyyy-MM-dd"));
   const [searchTerm, setSearchTerm] = useState<string>("");
   const [salesFilterType, setSalesFilterType] = useState<"all" | "balanced" | "due" | "fullDue">("all");
   const [selectedSaleForView, setSelectedSaleForView] = useState<CounterSale | null>(null);
+
+  // Active Date for Day-wise Sequence ID
+  const activeDate = isManualTime ? customDate : format(currentDateTime, "yyyy-MM-dd");
+  const activeEntryYear = getRecordYearMonth(activeDate)?.year ?? getDefaultFilterYear();
+  const effectiveQueryYear = activeTab === "entry" ? activeEntryYear : selectedYear;
+  const effectiveQueryMonth: MonthFilterValue = activeTab === "register" ? selectedMonth : "all";
 
   // Load Banks
   useEffect(() => {
@@ -280,12 +289,21 @@ export default function CounterSaleView({
     return () => unsub();
   }, []);
 
-  // Load Counter Sales from Firestore
+  // Load Counter Sales from Firestore (scoped to selected Year / Month)
   useEffect(() => {
     setLoadingSalesList(true);
-    const q = query(collection(db, "counterSales"), orderBy("dateTime", "desc"));
+    const { startStr, endStr } = getYearMonthFirestoreRange(effectiveQueryYear, effectiveQueryMonth);
+    const q = query(
+      collection(db, "counterSales"),
+      where("date", ">=", startStr),
+      where("date", "<=", endStr),
+      orderBy("date", "desc")
+    );
     const unsub = onSnapshot(q, (snap) => {
-      const list = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as CounterSale));
+      const list = snap.docs
+        .map(doc => ({ id: doc.id, ...doc.data() } as CounterSale))
+        .filter(sale => matchesYearMonth(sale.date || sale.dateTime, effectiveQueryYear, effectiveQueryMonth))
+        .sort((a, b) => (b.dateTime || b.date || "").localeCompare(a.dateTime || a.date || ""));
       setCounterSalesList(list);
       setLoadingSalesList(false);
     }, (err) => {
@@ -293,7 +311,7 @@ export default function CounterSaleView({
       setLoadingSalesList(false);
     });
     return () => unsub();
-  }, []);
+  }, [effectiveQueryYear, effectiveQueryMonth]);
 
   // Load Customers Profiles from Firestore
   useEffect(() => {
@@ -316,9 +334,6 @@ export default function CounterSaleView({
     });
     return () => unsub();
   }, []);
-
-  // Active Date for Day-wise Sequence ID
-  const activeDate = isManualTime ? customDate : format(currentDateTime, "yyyy-MM-dd");
 
   useEffect(() => {
     const nextInfo = getDayBasedId(activeDate, counterSalesList);
@@ -1056,65 +1071,77 @@ export default function CounterSaleView({
   const handleDownloadCollectionReceiptPdf = async (payment: CustomerPayment) => {
     setIsExportingPdf(true);
     try {
+      const receiptNo = payment.receiptNo || "CR-" + payment.date.replace(/-/g, "");
       const html = `
-        <div style="font-family: 'Hind Siliguri', 'Noto Sans Bengali', sans-serif; color: #0f172a; padding: 16px; max-width: 480px; margin: 0 auto; border: 1px solid #cbd5e1; border-radius: 8px;">
-          <div style="text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 12px;">
-            <h2 style="margin: 0; font-size: 20px; font-weight: 900;">${companyName}</h2>
-            <p style="margin: 2px 0; font-size: 11px; color: #64748b;">${companyAddress} • ফোন: ${companyPhone}</p>
-            <div style="display: inline-block; background-color: #047857; color: white; padding: 3px 12px; border-radius: 4px; font-size: 11px; font-weight: bold; margin-top: 4px;">
-              বাকি আদায়ের মানি রিসিট (COLLECTION RECEIPT)
-            </div>
-          </div>
-
-          <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; font-size: 11px; margin-bottom: 12px;">
-            <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
-              <span><strong>রিসিট নং:</strong> ${payment.receiptNo || 'CR-' + payment.date.replace(/-/g, '')}</span>
-              <span><strong>তারিখ:</strong> ${payment.date} ${payment.time || ''}</span>
-            </div>
-            <div style="margin-bottom: 3px;"><strong>গ্রাহক নাম:</strong> ${payment.customerName}</div>
-            ${payment.customerPhone ? `<div style="margin-bottom: 3px;"><strong>মোবাইল:</strong> ${payment.customerPhone}</div>` : ''}
-            ${payment.customerAddress ? `<div style="margin-bottom: 3px;"><strong>ঠিকানা:</strong> ${payment.customerAddress}</div>` : ''}
-            <div><strong>পেমেন্ট মাধ্যম:</strong> ${payment.paymentMethod}</div>
-            ${payment.notes ? `<div><strong>মন্তব্য:</strong> ${payment.notes}</div>` : ''}
-          </div>
-
-          <div style="background-color: #ecfdf5; border: 2px solid #059669; border-radius: 8px; padding: 12px; text-align: center; margin-bottom: 12px;">
-            <div style="font-size: 10px; font-weight: bold; color: #065f46; text-transform: uppercase;">আদায়কৃত মোট টাকা (Collected Amount)</div>
-            <div style="font-size: 24px; font-weight: 900; font-family: monospace; color: #047857; margin-top: 2px;">
+        <div style="max-width: 560px; margin: 0 auto;">
+          <div class="pdf-keep-together" style="background-color: rgba(236, 253, 245, 0.92); border: 2px solid #059669; border-radius: 10px; padding: 14px; text-align: center; margin-bottom: 14px;">
+            <div style="font-size: 10px; font-weight: 800; color: #065f46; text-transform: uppercase;">আদায়কৃত মোট টাকা (Collected Amount)</div>
+            <div class="font-mono" style="font-size: 26px; font-weight: 900; color: #047857; margin-top: 3px;">
               ৳ ${payment.amount.toLocaleString()}
             </div>
+            ${payment.notes ? `<div style="margin-top: 6px; font-size: 10.5px; color: #334155;"><strong>মন্তব্য:</strong> ${escapePdfHtml(payment.notes)}</div>` : ""}
           </div>
 
-          <div style="font-size: 11px; padding: 8px; background: white; border: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 24px;">
+          <div class="pdf-keep-together" style="font-size: 11.5px; padding: 12px 14px; background: rgba(248, 250, 252, 0.92); border: 1px solid #cbd5e1; border-radius: 8px; margin-bottom: 24px;">
             ${payment.previousDue !== undefined ? `
-            <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
-              <span style="color: #64748b;">পূর্বের মোট বাকি:</span>
-              <span style="font-weight: bold; font-family: monospace;">৳ ${payment.previousDue.toLocaleString()}</span>
-            </div>` : ''}
-            <div style="display: flex; justify-content: space-between; margin-bottom: 3px; color: #047857; font-weight: bold;">
+            <div style="display: flex; justify-content: space-between; margin-bottom: 5px;">
+              <span style="color: #64748b; font-weight: 600;">পূর্বের মোট বাকি:</span>
+              <span class="font-mono" style="font-weight: 700;">৳ ${payment.previousDue.toLocaleString()}</span>
+            </div>` : ""}
+            <div style="display: flex; justify-content: space-between; margin-bottom: 5px; color: #047857; font-weight: 700;">
               <span>জমা প্রদান:</span>
-              <span style="font-family: monospace;">- ৳ ${payment.amount.toLocaleString()}</span>
+              <span class="font-mono">- ৳ ${payment.amount.toLocaleString()}</span>
             </div>
             ${payment.remainingDue !== undefined ? `
-            <div style="display: flex; justify-content: space-between; border-top: 1px dashed #cbd5e1; padding-top: 4px; font-weight: 900; color: ${payment.remainingDue > 0 ? '#b45309' : '#047857'}; font-size: 12px;">
+            <div style="display: flex; justify-content: space-between; border-top: 1px dashed #cbd5e1; padding-top: 6px; margin-top: 4px; font-weight: 900; color: ${payment.remainingDue > 0 ? "#b45309" : "#047857"}; font-size: 13px;">
               <span>বর্তমান অবশিষ্ট বাকি:</span>
-              <span style="font-family: monospace;">৳ ${payment.remainingDue.toLocaleString()}</span>
-            </div>` : ''}
+              <span class="font-mono">৳ ${payment.remainingDue.toLocaleString()}</span>
+            </div>` : ""}
           </div>
 
-          <div style="display: flex; justify-content: space-between; margin-top: 32px; font-size: 10px;">
+          <div class="pdf-keep-together" style="display: flex; justify-content: space-between; margin-top: 36px; padding: 0 12px; font-size: 10px;">
             <div style="text-align: center;">
-              <div style="border-top: 1px dashed #64748b; width: 120px; margin-bottom: 4px;"></div>
-              <span>গ্রাহকের স্বাক্ষর</span>
+              <div style="border-top: 1px dashed #64748b; width: 135px; margin-bottom: 4px;"></div>
+              <span style="font-weight: 700; color: #475569;">গ্রাহকের স্বাক্ষর</span>
             </div>
             <div style="text-align: center;">
-              <div style="border-top: 1px dashed #64748b; width: 120px; margin-bottom: 4px;"></div>
-              <span>আদায়কারীর স্বাক্ষর</span>
+              <div style="border-top: 1px dashed #64748b; width: 135px; margin-bottom: 4px;"></div>
+              <span style="font-weight: 700; color: #475569;">আদায়কারীর স্বাক্ষর</span>
             </div>
           </div>
         </div>
       `;
-      await exportHtmlToPdf(html, `Collection_Receipt_${payment.receiptNo || payment.customerName}`);
+      await exportHtmlToPdf(html, `Collection_Receipt_${payment.receiptNo || payment.customerName}`, {
+        company: { companyName, companyLogoUrl, companyPhone, companyAddress },
+        padHeader: {
+          docType: "COLLECTION RECEIPT",
+          title: "বাকি আদায়ের মানি রিসিট",
+          subtitle: `রিসিট নং: ${receiptNo}`,
+          accentColor: "#059669",
+          metaRight: [
+            { label: "রিসিট নং", value: receiptNo },
+            { label: "তারিখ ও সময়", value: `${payment.date} ${payment.time || ""}`.trim() },
+            { label: "মাধ্যম", value: payment.paymentMethod || "Cash" },
+          ],
+        },
+        partyDetails: {
+          heading: "CUSTOMER DETAILS / গ্রাহকের তথ্য",
+          name: payment.customerName,
+          badge: payment.paymentMethod || "Cash",
+          accentColor: "#059669",
+          fields: [
+            { label: "মোবাইল", value: payment.customerPhone || "দেওয়া হয়নি", mono: true },
+            { label: "ঠিকানা", value: payment.customerAddress || "দেওয়া হয়নি" },
+            { label: "আদায়কৃত টাকা", value: `৳${payment.amount.toLocaleString()}`, highlight: "green", mono: true },
+            {
+              label: "বর্তমান বাকি",
+              value: payment.remainingDue !== undefined ? `৳${payment.remainingDue.toLocaleString()}` : "—",
+              highlight: (payment.remainingDue || 0) > 0 ? "amber" : "green",
+              mono: true,
+            },
+          ],
+        },
+      });
     } catch (err) {
       console.error("Failed to export collection receipt PDF:", err);
       alert("রিসিট পিডিএফ তৈরি করতে সমস্যা হয়েছে।");
@@ -1225,15 +1252,15 @@ export default function CounterSaleView({
             const payable = s.netPayable ?? (s.totalSlipsAmount - (s.discountAmount || 0));
             return `
               <tr>
-                <td style="font-family: monospace;">${idx + 1}</td>
-                <td>${s.date} ${s.time || ''}</td>
-                <td style="font-family: monospace; font-weight: bold;">${s.saleId}</td>
-                <td style="font-size: 10px;">${slipsDesc}</td>
-                <td style="text-align: right; font-family: monospace;">৳${s.totalSlipsAmount.toLocaleString()}</td>
-                <td style="text-align: right; font-family: monospace; color: #b91c1c;">${discText}</td>
-                <td style="text-align: right; font-family: monospace; font-weight: bold;">৳${payable.toLocaleString()}</td>
-                <td style="text-align: right; font-family: monospace; color: #047857;">৳${s.receivedAmount.toLocaleString()}</td>
-                <td style="text-align: right; font-family: monospace; font-weight: bold; color: ${s.dueAmount > 0 ? '#b45309' : '#047857'};">
+                <td class="font-mono" style="text-align: center;">${idx + 1}</td>
+                <td>${escapePdfHtml(s.date)} ${escapePdfHtml(s.time || '')}</td>
+                <td class="font-mono" style="font-weight: bold;">${escapePdfHtml(s.saleId)}</td>
+                <td style="font-size: 9.5px;">${escapePdfHtml(slipsDesc)}</td>
+                <td class="font-mono" style="text-align: right;">৳${s.totalSlipsAmount.toLocaleString()}</td>
+                <td class="font-mono" style="text-align: right; color: #b91c1c;">${escapePdfHtml(discText)}</td>
+                <td class="font-mono" style="text-align: right; font-weight: bold;">৳${payable.toLocaleString()}</td>
+                <td class="font-mono" style="text-align: right; color: #047857;">৳${s.receivedAmount.toLocaleString()}</td>
+                <td class="font-mono" style="text-align: right; font-weight: bold; color: ${s.dueAmount > 0 ? '#b45309' : '#047857'};">
                   ${s.dueAmount > 0 ? `৳${s.dueAmount.toLocaleString()}` : 'পরিশোধিত ✓'}
                 </td>
               </tr>
@@ -1244,72 +1271,53 @@ export default function CounterSaleView({
         ? `<tr><td colspan="5" style="text-align: center; color: #64748b; padding: 12px;">কোন বাকি আদায় রেকর্ড পাওয়া যায়নি</td></tr>`
         : custPayments.map((p, idx) => `
             <tr>
-              <td style="font-family: monospace;">${idx + 1}</td>
-              <td>${p.date}</td>
-              <td style="text-align: right; font-family: monospace; font-weight: bold; color: #047857;">৳${p.amount.toLocaleString()}</td>
-              <td>${p.paymentMethod || 'Cash'}</td>
-              <td>${p.notes || '-'}</td>
+              <td class="font-mono" style="text-align: center;">${idx + 1}</td>
+              <td>${escapePdfHtml(p.date)}</td>
+              <td class="font-mono" style="text-align: right; font-weight: bold; color: #047857;">৳${p.amount.toLocaleString()}</td>
+              <td>${escapePdfHtml(p.paymentMethod || 'Cash')}</td>
+              <td>${escapePdfHtml(p.notes || '-')}</td>
             </tr>
           `).join("");
 
       const html = `
-        <div style="font-family: 'Hind Siliguri', 'Noto Sans Bengali', sans-serif; color: #0f172a; padding: 10px;">
-          <!-- Header -->
-          <div style="text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px;">
-            <h1 style="margin: 0; font-size: 24px; text-transform: uppercase; font-weight: 800;">${companyName}</h1>
-            <p style="margin: 2px 0; font-size: 12px; color: #475569;">${companyAddress} • ফোন: ${companyPhone}</p>
-            <div style="display: inline-block; background-color: #0f172a; color: white; padding: 4px 14px; border-radius: 6px; font-size: 12px; font-weight: bold; margin-top: 6px;">
-              গ্রাহক হিসাব খাতা ও পূর্ণাঙ্গ লেজার স্টেটমেন্ট (Customer Ledger)
+        <div>
+          <!-- KPI Strip -->
+          <div class="pdf-keep-together" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px;">
+            <div style="border: 1px solid #cbd5e1; border-top: 3px solid #0f172a; border-radius: 8px; padding: 8px; background: rgba(248, 250, 252, 0.9); text-align: center;">
+              <div style="font-size: 9.5px; color: #64748b; font-weight: bold;">মোট কেনাকাটা</div>
+              <div class="font-mono" style="font-size: 14px; font-weight: 800; color: #0f172a;">৳${cust.totalPurchases.toLocaleString()}</div>
             </div>
-          </div>
-
-          <!-- Customer Info & Balance Card -->
-          <div style="display: flex; justify-content: space-between; align-items: stretch; gap: 12px; margin-bottom: 20px;">
-            <div style="flex: 1; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; background-color: #f8fafc;">
-              <h3 style="margin: 0 0 6px 0; font-size: 14px; color: #0f172a;">গ্রাহক বিবরণী:</h3>
-              <p style="margin: 3px 0; font-size: 12px;"><strong>নাম:</strong> ${cust.name}</p>
-              <p style="margin: 3px 0; font-size: 12px;"><strong>মোবাইল:</strong> ${cust.phone || 'দেওয়া হয়নি'}</p>
-              <p style="margin: 3px 0; font-size: 12px;"><strong>ঠিকানা:</strong> ${cust.address || 'দেওয়া হয়নি'}</p>
-              <p style="margin: 3px 0; font-size: 11px; color: #64748b;">রিপোর্ট তারিখ: ${format(new Date(), "dd MMMM yyyy, hh:mm a")}</p>
+            <div style="border: 1px solid #fecdd3; border-top: 3px solid #e11d48; border-radius: 8px; padding: 8px; background: rgba(255, 241, 242, 0.9); text-align: center;">
+              <div style="font-size: 9.5px; color: #9f1239; font-weight: bold;">মোট ডিসকাউন্ট</div>
+              <div class="font-mono" style="font-size: 14px; font-weight: 800; color: #b91c1c;">৳${(cust.totalDiscount || 0).toLocaleString()}</div>
             </div>
-
-            <div style="flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-              <div style="border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px; background: white; text-align: center;">
-                <div style="font-size: 10px; color: #64748b; font-weight: bold;">মোট কেনাকাটা</div>
-                <div style="font-size: 16px; font-weight: 800; font-family: monospace; color: #0f172a;">৳${cust.totalPurchases.toLocaleString()}</div>
-              </div>
-              <div style="border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px; background: white; text-align: center;">
-                <div style="font-size: 10px; color: #64748b; font-weight: bold;">মোট ডিসকাউন্ট</div>
-                <div style="font-size: 16px; font-weight: 800; font-family: monospace; color: #b91c1c;">৳${(cust.totalDiscount || 0).toLocaleString()}</div>
-              </div>
-              <div style="border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px; background: white; text-align: center;">
-                <div style="font-size: 10px; color: #64748b; font-weight: bold;">মোট পরিশোধ</div>
-                <div style="font-size: 16px; font-weight: 800; font-family: monospace; color: #047857;">৳${cust.totalPaid.toLocaleString()}</div>
-              </div>
-              <div style="border: 2px solid ${cust.totalDue > 0 ? '#b45309' : '#047857'}; border-radius: 8px; padding: 8px; background: #fffbeb; text-align: center;">
-                <div style="font-size: 10px; color: #b45309; font-weight: 900;">বর্তমান অবশিষ্ট বাকি</div>
-                <div style="font-size: 18px; font-weight: 900; font-family: monospace; color: #b45309;">৳${cust.totalDue.toLocaleString()}</div>
-              </div>
+            <div style="border: 1px solid #a7f3d0; border-top: 3px solid #059669; border-radius: 8px; padding: 8px; background: rgba(236, 253, 245, 0.9); text-align: center;">
+              <div style="font-size: 9.5px; color: #065f46; font-weight: bold;">মোট পরিশোধ</div>
+              <div class="font-mono" style="font-size: 14px; font-weight: 800; color: #047857;">৳${cust.totalPaid.toLocaleString()}</div>
+            </div>
+            <div style="border: 1px solid ${cust.totalDue > 0 ? '#fde68a' : '#a7f3d0'}; border-top: 3px solid ${cust.totalDue > 0 ? '#d97706' : '#059669'}; border-radius: 8px; padding: 8px; background: ${cust.totalDue > 0 ? 'rgba(255, 251, 235, 0.92)' : 'rgba(236, 253, 245, 0.92)'}; text-align: center;">
+              <div style="font-size: 9.5px; color: ${cust.totalDue > 0 ? '#92400e' : '#065f46'}; font-weight: 900;">বর্তমান অবশিষ্ট বাকি</div>
+              <div class="font-mono" style="font-size: 15px; font-weight: 900; color: ${cust.totalDue > 0 ? '#b45309' : '#047857'};">৳${cust.totalDue.toLocaleString()}</div>
             </div>
           </div>
 
           <!-- Table 1: Sales / Purchases -->
-          <div style="margin-bottom: 24px;">
-            <h3 style="font-size: 13px; font-weight: bold; margin-bottom: 6px; text-transform: uppercase; color: #0f172a; border-left: 4px solid #0f172a; padding-left: 8px;">
+          <div style="margin-bottom: 18px;">
+            <h3 style="font-size: 11.5px; font-weight: 800; margin: 0 0 6px 0; text-transform: uppercase; color: #0f172a; border-left: 4px solid #0f172a; padding-left: 8px;">
               ১. কেনাবেচা ও স্লিপের বিস্তারিত হিসাব (${custSales.length} টি ভাউচার)
             </h3>
-            <table style="width: 100%; border-collapse: collapse; font-size: 11px;">
+            <table style="width: 100%; border-collapse: collapse; font-size: 10px;">
               <thead>
-                <tr style="background-color: #0f172a; color: white;">
-                  <th style="padding: 6px; text-align: left;">#</th>
-                  <th style="padding: 6px; text-align: left;">তারিখ</th>
-                  <th style="padding: 6px; text-align: left;">সেল আইডি</th>
-                  <th style="padding: 6px; text-align: left;">স্লিপসমূহ</th>
-                  <th style="padding: 6px; text-align: right;">মোট স্লিপ</th>
-                  <th style="padding: 6px; text-align: right;">ছাড়</th>
-                  <th style="padding: 6px; text-align: right;">প্রদেয়</th>
-                  <th style="padding: 6px; text-align: right;">পরিশোধ</th>
-                  <th style="padding: 6px; text-align: right;">বাকি</th>
+                <tr>
+                  <th style="text-align: center;">#</th>
+                  <th style="text-align: left;">তারিখ</th>
+                  <th style="text-align: left;">সেল আইডি</th>
+                  <th style="text-align: left;">স্লিপসমূহ</th>
+                  <th style="text-align: right;">মোট স্লিপ</th>
+                  <th style="text-align: right;">ছাড়</th>
+                  <th style="text-align: right;">প্রদেয়</th>
+                  <th style="text-align: right;">পরিশোধ</th>
+                  <th style="text-align: right;">বাকি</th>
                 </tr>
               </thead>
               <tbody>
@@ -1319,18 +1327,18 @@ export default function CounterSaleView({
           </div>
 
           <!-- Table 2: Due Payments Collected -->
-          <div style="margin-bottom: 24px;">
-            <h3 style="font-size: 13px; font-weight: bold; margin-bottom: 6px; text-transform: uppercase; color: #0f172a; border-left: 4px solid #047857; padding-left: 8px;">
+          <div style="margin-bottom: 20px;">
+            <h3 style="font-size: 11.5px; font-weight: 800; margin: 0 0 6px 0; text-transform: uppercase; color: #0f172a; border-left: 4px solid #047857; padding-left: 8px;">
               ২. পরবর্তীতে বাকি আদায় ও পরিশোধের ইতিহাস (${custPayments.length} টি কিস্তি/পেমেন্ট)
             </h3>
-            <table style="width: 100%; border-collapse: collapse; font-size: 11px;">
+            <table style="width: 100%; border-collapse: collapse; font-size: 10px;">
               <thead>
-                <tr style="background-color: #047857; color: white;">
-                  <th style="padding: 6px; text-align: left;">#</th>
-                  <th style="padding: 6px; text-align: left;">আদায়ের তারিখ</th>
-                  <th style="padding: 6px; text-align: right;">আদায়কৃত টাকা</th>
-                  <th style="padding: 6px; text-align: left;">পেমেন্ট মাধ্যম</th>
-                  <th style="padding: 6px; text-align: left;">মন্তব্য</th>
+                <tr>
+                  <th style="text-align: center;">#</th>
+                  <th style="text-align: left;">আদায়ের তারিখ</th>
+                  <th style="text-align: right;">আদায়কৃত টাকা</th>
+                  <th style="text-align: left;">পেমেন্ট মাধ্যম</th>
+                  <th style="text-align: left;">মন্তব্য</th>
                 </tr>
               </thead>
               <tbody>
@@ -1340,20 +1348,45 @@ export default function CounterSaleView({
           </div>
 
           <!-- Signatures -->
-          <div style="margin-top: 40px; display: flex; justify-content: space-between; padding: 0 20px;">
+          <div class="pdf-keep-together" style="margin-top: 34px; display: flex; justify-content: space-between; padding: 0 20px;">
             <div style="text-align: center;">
               <div style="border-top: 1px dashed #64748b; width: 160px; margin-bottom: 4px;"></div>
-              <span style="font-size: 10px; color: #64748b;">গ্রাহকের স্বাক্ষর</span>
+              <span style="font-size: 10px; font-weight: 700; color: #475569;">গ্রাহকের স্বাক্ষর</span>
             </div>
             <div style="text-align: center;">
               <div style="border-top: 1px dashed #64748b; width: 160px; margin-bottom: 4px;"></div>
-              <span style="font-size: 10px; color: #64748b;">ম্যানেজার / ক্যাশিয়ারের স্বাক্ষর</span>
+              <span style="font-size: 10px; font-weight: 700; color: #475569;">ম্যানেজার / ক্যাশিয়ারের স্বাক্ষর</span>
             </div>
           </div>
         </div>
       `;
 
-      await exportHtmlToPdf(html, `${cust.name.replace(/[^a-zA-Z0-9\u0980-\u09FF]/g, '_')}_Khata_Ledger`);
+      await exportHtmlToPdf(html, `${cust.name.replace(/[^a-zA-Z0-9\u0980-\u09FF]/g, '_')}_Khata_Ledger`, {
+        company: { companyName, companyLogoUrl, companyPhone, companyAddress },
+        padHeader: {
+          docType: "CUSTOMER LEDGER",
+          title: "গ্রাহক হিসাব খাতা ও পূর্ণাঙ্গ লেজার স্টেটমেন্ট",
+          subtitle: `গ্রাহক: ${cust.name}`,
+          accentColor: "#0284c7",
+          metaRight: [
+            { label: "তারিখ", value: format(new Date(), "dd MMM yyyy") },
+            { label: "ভাউচার", value: `${custSales.length} টি` },
+            { label: "কিস্তি", value: `${custPayments.length} টি` },
+          ],
+        },
+        partyDetails: {
+          heading: "CUSTOMER DETAILS / গ্রাহকের বিবরণী",
+          name: cust.name,
+          badge: cust.phone || "Regular Customer",
+          accentColor: "#0284c7",
+          fields: [
+            { label: "মোবাইল", value: cust.phone || "দেওয়া হয়নি", mono: true },
+            { label: "ঠিকানা", value: cust.address || "দেওয়া হয়নি" },
+            { label: "মোট কেনাকাটা", value: `৳${cust.totalPurchases.toLocaleString()}`, mono: true },
+            { label: "অবশিষ্ট বাকি", value: `৳${cust.totalDue.toLocaleString()}`, highlight: cust.totalDue > 0 ? "red" : "green", mono: true },
+          ],
+        },
+      });
     } catch (err) {
       console.error("Failed to export customer ledger PDF:", err);
       alert("পিডিএফ তৈরি করতে সমস্যা হয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।");
@@ -1369,35 +1402,21 @@ export default function CounterSaleView({
       const slipsRows = sale.slips.map((s, idx) => `
         <tr>
           <td>স্লিপ #${s.slipNo || idx + 1}</td>
-          <td>${s.notes || '-'}</td>
-          <td style="text-align: right; font-family: monospace; font-weight: bold;">৳ ${s.amount.toLocaleString()}</td>
+          <td>${escapePdfHtml(s.notes || '-')}</td>
+          <td class="font-mono" style="text-align: right; font-weight: bold;">৳ ${s.amount.toLocaleString()}</td>
         </tr>
       `).join("");
 
       const payable = sale.netPayable ?? (sale.totalSlipsAmount - (sale.discountAmount || 0));
 
       const html = `
-        <div style="font-family: 'Hind Siliguri', 'Noto Sans Bengali', sans-serif; color: #0f172a; padding: 16px; max-width: 500px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px;">
-          <div style="text-align: center; border-bottom: 1px solid #cbd5e1; padding-bottom: 10px; margin-bottom: 12px;">
-            <h2 style="margin: 0; font-size: 20px;">${companyName}</h2>
-            <p style="margin: 2px 0; font-size: 11px; color: #64748b;">${companyAddress} • ফোন: ${companyPhone}</p>
-            <div style="margin-top: 6px; font-weight: bold; font-size: 13px;">কাউন্টার সেল ভাউচার</div>
-          </div>
-
-          <div style="font-size: 12px; margin-bottom: 12px; background: #f8fafc; padding: 8px; border-radius: 6px;">
-            <div><strong>স্লিপ কাস্টমার আইডি:</strong> <span style="font-family: monospace; font-weight: bold;">${sale.saleId} ${sale.dailySerial ? `(নং #${sale.dailySerial})` : ''}</span></div>
-            <div><strong>তারিখ ও সময়:</strong> ${sale.date} ${sale.time || ''}</div>
-            ${sale.customerName ? `<div><strong>কাস্টমার:</strong> ${sale.customerName}</div>` : ''}
-            ${sale.customerPhone ? `<div><strong>মোবাইল:</strong> ${sale.customerPhone}</div>` : ''}
-            <div><strong>পেমেন্ট মাধ্যম:</strong> ${sale.paymentMethod}</div>
-          </div>
-
-          <table style="width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 12px;">
+        <div style="max-width: 580px; margin: 0 auto;">
+          <table style="width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 14px;">
             <thead>
-              <tr style="background: #0f172a; color: white;">
-                <th style="padding: 6px;">স্লিপ নং</th>
-                <th style="padding: 6px;">মন্তব্য</th>
-                <th style="padding: 6px; text-align: right;">টাকা</th>
+              <tr>
+                <th>স্লিপ নং</th>
+                <th>মন্তব্য</th>
+                <th style="text-align: right;">টাকা</th>
               </tr>
             </thead>
             <tbody>
@@ -1405,37 +1424,78 @@ export default function CounterSaleView({
             </tbody>
           </table>
 
-          <div style="border-top: 1px solid #000; padding-top: 8px; font-size: 12px; space-y: 4px;">
-            <div style="display: flex; justify-content: space-between; font-weight: bold;">
+          <div class="pdf-keep-together" style="background: rgba(248, 250, 252, 0.92); border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; font-size: 12px;">
+            <div style="display: flex; justify-content: space-between; font-weight: bold; margin-bottom: 4px;">
               <span>সর্বমোট স্লিপ:</span>
-              <span>৳ ${sale.totalSlipsAmount.toLocaleString()}</span>
+              <span class="font-mono">৳ ${sale.totalSlipsAmount.toLocaleString()}</span>
             </div>
             ${(sale.discountAmount && sale.discountAmount > 0) ? `
-            <div style="display: flex; justify-content: space-between; color: #b91c1c;">
+            <div style="display: flex; justify-content: space-between; color: #b91c1c; margin-bottom: 4px;">
               <span>ছাড় / ডিসকাউন্ট ${sale.discountPercent ? `(${sale.discountPercent}%)` : ''}:</span>
-              <span>- ৳ ${sale.discountAmount.toLocaleString()}</span>
+              <span class="font-mono">- ৳ ${sale.discountAmount.toLocaleString()}</span>
             </div>
-            <div style="display: flex; justify-content: space-between; font-weight: 800; font-size: 13px; border-top: 1px dashed #cbd5e1; padding-top: 2px;">
+            <div style="display: flex; justify-content: space-between; font-weight: 800; font-size: 13px; border-top: 1px dashed #cbd5e1; padding-top: 4px; margin-bottom: 4px;">
               <span>মোট প্রদেয়:</span>
-              <span>৳ ${payable.toLocaleString()}</span>
+              <span class="font-mono">৳ ${payable.toLocaleString()}</span>
             </div>` : ''}
-            <div style="display: flex; justify-content: space-between;">
+            <div style="display: flex; justify-content: space-between; margin-bottom: 4px;">
               <span>প্রাপ্ত টাকা:</span>
-              <span>৳ ${sale.receivedAmount.toLocaleString()}</span>
+              <span class="font-mono">৳ ${sale.receivedAmount.toLocaleString()}</span>
             </div>
-            <div style="display: flex; justify-content: space-between; font-weight: bold; color: ${sale.isBalanced ? '#047857' : sale.dueAmount > 0 ? '#b45309' : '#1d4ed8'};">
+            <div style="display: flex; justify-content: space-between; font-weight: 800; border-top: 1px solid #cbd5e1; padding-top: 6px; margin-top: 4px; color: ${sale.isBalanced ? '#047857' : sale.dueAmount > 0 ? '#b45309' : '#1d4ed8'};">
               <span>স্ট্যাটাস:</span>
               <span>${sale.isBalanced ? '✓ সম্পূর্ণ সমান সমান (পরিশোধিত)' : sale.dueAmount > 0 ? `বাকি: ৳${sale.dueAmount.toLocaleString()}` : `ফেরত: ৳${sale.changeAmount.toLocaleString()}`}</span>
             </div>
           </div>
 
-          <div style="text-align: center; margin-top: 20px; font-size: 10px; color: #64748b;">
+          <div class="pdf-keep-together" style="display: flex; justify-content: space-between; margin-top: 34px; padding: 0 12px; font-size: 10px;">
+            <div style="text-align: center;">
+              <div style="border-top: 1px dashed #64748b; width: 130px; margin-bottom: 4px;"></div>
+              <span style="font-weight: 700; color: #475569;">ক্রেতার স্বাক্ষর</span>
+            </div>
+            <div style="text-align: center;">
+              <div style="border-top: 1px dashed #64748b; width: 130px; margin-bottom: 4px;"></div>
+              <span style="font-weight: 700; color: #475569;">ক্যাশিয়ার / বিক্রেতা</span>
+            </div>
+          </div>
+
+          <div style="text-align: center; margin-top: 18px; font-size: 10px; color: #64748b;">
             আমাদের সাথে কেনাকাটা করার জন্য ধন্যবাদ!
           </div>
         </div>
       `;
 
-      await exportHtmlToPdf(html, `Voucher_${sale.saleId}`);
+      await exportHtmlToPdf(html, `Voucher_${sale.saleId}`, {
+        company: { companyName, companyLogoUrl, companyPhone, companyAddress },
+        padHeader: {
+          docType: "COUNTER SALE VOUCHER",
+          title: "কাউন্টার সেল ভাউচার",
+          subtitle: `সেল আইডি: ${sale.saleId}${sale.dailySerial ? ` (নং #${sale.dailySerial})` : ""}`,
+          accentColor: "#0f172a",
+          metaRight: [
+            { label: "সেল আইডি", value: sale.saleId },
+            { label: "তারিখ ও সময়", value: `${sale.date} ${sale.time || ""}`.trim() },
+            { label: "পেমেন্ট", value: sale.paymentMethod || "Cash" },
+          ],
+        },
+        partyDetails: {
+          heading: "CUSTOMER DETAILS / ক্রেতার তথ্য",
+          name: sale.customerName || "ওয়াক-ইন কাস্টমার (Counter Customer)",
+          badge: sale.dailySerial ? `#${sale.dailySerial}` : sale.saleId,
+          accentColor: "#0f172a",
+          fields: [
+            { label: "মোবাইল", value: sale.customerPhone || "দেওয়া হয়নি", mono: true },
+            { label: "পেমেন্ট মাধ্যম", value: sale.paymentMethod || "Cash" },
+            { label: "মোট বিল", value: `৳${payable.toLocaleString()}`, mono: true },
+            {
+              label: "বাকি / স্ট্যাটাস",
+              value: sale.dueAmount > 0 ? `বাকি ৳${sale.dueAmount.toLocaleString()}` : "পরিশোধিত",
+              highlight: sale.dueAmount > 0 ? "amber" : "green",
+              mono: true,
+            },
+          ],
+        },
+      });
     } catch (e) {
       console.error(e);
       alert("ভাউচার পিডিএফ তৈরিতে সমস্যা হয়েছে।");
@@ -1592,6 +1652,7 @@ export default function CounterSaleView({
 
   // Filtering for Register tab
   const filteredSales = counterSalesList.filter(sale => {
+    if (!matchesYearMonth(sale.date || sale.dateTime, selectedYear, selectedMonth)) return false;
     const matchesDate = filterDate ? sale.date === filterDate : true;
     const matchesSearch = searchTerm 
       ? sale.saleId.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -2244,11 +2305,11 @@ export default function CounterSaleView({
               </div>
 
               {/* Total Slips Big Display */}
-              <div className="p-4 bg-white rounded-2xl border border-gray-200 space-y-1 shadow-2xs">
-                <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider">
+              <div className="p-4 bg-white rounded-2xl border border-gray-200 space-y-1 shadow-2xs kpi-card">
+                <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider block">
                   সর্বমোট স্লিপের টাকা (Total Slips)
                 </span>
-                <div className="text-2xl sm:text-3xl font-black font-mono text-gray-900">
+                <div className="kpi-value-lg font-black font-mono text-gray-900">
                   ৳ {totalSlipsAmount.toLocaleString()}
                 </div>
                 <div className="text-[11px] text-gray-500 pt-1">
@@ -2567,7 +2628,7 @@ export default function CounterSaleView({
                   disabled={isSubmitting || totalSlipsAmount <= 0}
                   onClick={handleSaveCounterSale}
                   className={cn(
-                    "w-full py-4 disabled:opacity-40 rounded-2xl font-black text-base transition-all shadow-sm active:scale-98 flex items-center justify-center gap-2 cursor-pointer",
+                    "w-full py-4 disabled:opacity-40 rounded-2xl font-black text-base transition-all shadow-sm active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer",
                     isFullDue
                       ? "bg-amber-600 hover:bg-amber-700 text-white shadow-amber-200"
                       : "bg-gray-900 hover:bg-black text-white"
@@ -2608,13 +2669,13 @@ export default function CounterSaleView({
       {activeTab === "register" && (
         <div className="space-y-6">
           {/* Daily Tally Summary Bento Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+          <div className="grid grid-cols-1 min-[440px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3.5">
             {/* Card 1: Today's Total Counter Sales */}
-            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-2">
-              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider">
+            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-2 kpi-card">
+              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider block">
                 ফিল্টারকৃত মোট সেল
               </span>
-              <div className="text-2xl font-black font-mono text-gray-900">
+              <div className="kpi-value-dense font-black font-mono text-gray-900">
                 ৳ {dailyTotalSales.toLocaleString()}
               </div>
               <p className="text-xs text-gray-400">
@@ -2623,11 +2684,11 @@ export default function CounterSaleView({
             </div>
 
             {/* Card 2: Cash Received */}
-            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-2">
-              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider">
+            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-2 kpi-card">
+              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider block">
                 প্রাপ্ত ক্যাশ/পেমেন্ট (Cash In)
               </span>
-              <div className="text-2xl font-black font-mono text-emerald-700">
+              <div className="kpi-value-dense font-black font-mono text-emerald-700">
                 ৳ {dailyTotalReceived.toLocaleString()}
               </div>
               <p className="text-xs text-gray-400">
@@ -2638,19 +2699,19 @@ export default function CounterSaleView({
             {/* Card 3: Full Due Sales */}
             <div 
               onClick={() => setSalesFilterType("fullDue")}
-              className="bg-white p-5 rounded-3xl border border-amber-300 bg-amber-50/30 shadow-sm space-y-2 cursor-pointer hover:bg-amber-50 hover:border-amber-400 transition-all"
+              className="bg-white p-5 rounded-3xl border border-amber-300 bg-amber-50/30 shadow-sm space-y-2 cursor-pointer hover:bg-amber-50 hover:border-amber-400 transition-all kpi-card"
               title="সম্পূর্ণ বাকি সেলগুলো দেখতে ক্লিক করুন"
             >
-              <span className="text-[11px] font-black uppercase text-amber-800 tracking-wider flex items-center justify-between">
+              <span className="text-[11px] font-black uppercase text-amber-800 tracking-wider flex flex-wrap items-center justify-between gap-1">
                 <span className="flex items-center gap-1">
-                  <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                   <span>সম্পূর্ণ বাকি সেল (Full Due)</span>
                 </span>
-                <span className="text-[9px] bg-amber-200 text-amber-900 font-extrabold px-1.5 py-0.5 rounded">
+                <span className="text-[9px] bg-amber-200 text-amber-900 font-extrabold px-1.5 py-0.5 rounded shrink-0">
                   ফিল্টার 🔍
                 </span>
               </span>
-              <div className="text-2xl font-black font-mono text-amber-900">
+              <div className="kpi-value-dense font-black font-mono text-amber-900">
                 ৳ {dailyFullDueAmount.toLocaleString()}
               </div>
               <p className="text-xs text-amber-700 font-medium">
@@ -2659,11 +2720,11 @@ export default function CounterSaleView({
             </div>
 
             {/* Card 4: Total Slips Logged */}
-            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-2">
-              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider">
+            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-2 kpi-card">
+              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider block">
                 মোট স্লিপ সংখ্যা (Slips)
               </span>
-              <div className="text-2xl font-black font-mono text-gray-900">
+              <div className="kpi-value-dense font-black font-mono text-gray-900">
                 {dailyTotalSlipsCount} টি
               </div>
               <p className="text-xs text-gray-400">
@@ -2672,8 +2733,8 @@ export default function CounterSaleView({
             </div>
 
             {/* Card 5: Daily Balance / Tally Status */}
-            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-2">
-              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider">
+            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-2 kpi-card min-[440px]:col-span-2 md:col-span-1">
+              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider block">
                 ক্যাশ ও স্লিপ সমীকরণ
               </span>
               <div className={cn(
@@ -2746,6 +2807,20 @@ export default function CounterSaleView({
                   <span>⚠️ সম্পূর্ণ বাকি</span>
                 </button>
               </div>
+
+              <YearMonthFilter
+                compact
+                selectedYear={selectedYear}
+                selectedMonth={selectedMonth}
+                onYearChange={(yr) => {
+                  setSelectedYear(yr);
+                  setFilterDate("");
+                }}
+                onMonthChange={(m) => {
+                  setSelectedMonth(m);
+                  setFilterDate("");
+                }}
+              />
 
               <div className="flex items-center gap-2">
                 <Calendar className="w-4 h-4 text-gray-400" />
@@ -2986,12 +3061,12 @@ export default function CounterSaleView({
       {activeTab === "customers" && (
         <div className="space-y-6">
           {/* Summary Bento Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-1">
-              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-1 kpi-card">
+              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider block">
                 মোট বাকিদার গ্রাহক
               </span>
-              <div className="text-2xl font-black font-mono text-gray-900">
+              <div className="kpi-value font-black font-mono text-gray-900">
                 {customersWithDue.length} জন
               </div>
               <p className="text-xs text-gray-400">
@@ -2999,11 +3074,11 @@ export default function CounterSaleView({
               </p>
             </div>
 
-            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-1">
-              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider">
+            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-1 kpi-card">
+              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider block">
                 সর্বমোট বকেয়া / বাকি
               </span>
-              <div className="text-2xl font-black font-mono text-gray-900">
+              <div className="kpi-value font-black font-mono text-gray-900">
                 ৳ {totalOutstandingDue.toLocaleString()}
               </div>
               <p className="text-xs text-amber-700 font-bold">
@@ -3011,11 +3086,11 @@ export default function CounterSaleView({
               </p>
             </div>
 
-            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-1">
-              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider">
+            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-1 kpi-card">
+              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider block">
                 মোট পরিশোধকৃত টাকা
               </span>
-              <div className="text-2xl font-black font-mono text-gray-900">
+              <div className="kpi-value font-black font-mono text-gray-900">
                 ৳ {totalCustomerPaid.toLocaleString()}
               </div>
               <p className="text-xs text-emerald-700 font-bold">
@@ -3023,11 +3098,11 @@ export default function CounterSaleView({
               </p>
             </div>
 
-            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-1">
-              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider">
+            <div className="bg-white p-5 rounded-3xl border border-gray-200 shadow-sm space-y-1 kpi-card">
+              <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider block">
                 মোট ডিসকাউন্ট / ছাড়
               </span>
-              <div className="text-2xl font-black font-mono text-gray-900">
+              <div className="kpi-value font-black font-mono text-gray-900">
                 ৳ {totalCustomerDiscount.toLocaleString()}
               </div>
               <p className="text-xs text-gray-400">

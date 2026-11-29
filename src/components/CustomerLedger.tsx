@@ -14,9 +14,10 @@ import {
 } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, cleanFirestoreData, updateDoc } from "@/src/lib/firebase";
 import { CustomerProfile, CustomerPayment, CounterSale, Bank, Transaction } from "@/src/types";
-import { cn, formatCurrency } from "@/src/lib/utils";
-import { exportHtmlToPdf } from "@/src/lib/pdfExport";
+import { cn, formatCurrency, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
+import { exportHtmlToPdf, escapePdfHtml } from "@/src/lib/pdfExport";
 import { useLanguage } from "../contexts/LanguageContext";
+import YearMonthFilter from "@/src/components/YearMonthFilter";
 import { 
   Users, 
   Search, 
@@ -91,6 +92,8 @@ export default function CustomerLedger({
   const [loading, setLoading] = useState(true);
 
   // Selection & Filtering
+  const [selectedYear, setSelectedYear] = useState<number>(() => getDefaultFilterYear());
+  const [selectedMonth, setSelectedMonth] = useState<MonthFilterValue>("all");
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(initialCustomerId || "");
   const [searchTerm, setSearchTerm] = useState<string>("");
   const [statusFilter, setStatusFilter] = useState<"all" | "due" | "clear">("all");
@@ -142,29 +145,47 @@ export default function CustomerLedger({
     return () => unsub();
   }, []);
 
-  // 2. Listen for Counter Sales
+  // 2. Listen for Counter Sales (scoped to selected Year / Month)
   useEffect(() => {
-    const q = query(collection(db, "counterSales"), orderBy("createdAt", "desc"));
+    const { startStr, endStr } = getYearMonthFirestoreRange(selectedYear, selectedMonth);
+    const q = query(
+      collection(db, "counterSales"),
+      where("date", ">=", startStr),
+      where("date", "<=", endStr),
+      orderBy("date", "desc")
+    );
     const unsub = onSnapshot(q, (snap) => {
-      const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as CounterSale));
+      const list = snap.docs
+        .map(d => ({ id: d.id, ...d.data() } as CounterSale))
+        .filter(s => matchesYearMonth(s.date || s.dateTime || s.createdAt, selectedYear, selectedMonth))
+        .sort((a, b) => (b.createdAt || b.date || "").localeCompare(a.createdAt || a.date || ""));
       setCounterSales(list);
     }, (err) => {
       console.warn("Could not fetch counterSales in CustomerLedger:", err);
     });
     return () => unsub();
-  }, []);
+  }, [selectedYear, selectedMonth]);
 
-  // 3. Listen for Customer Payments
+  // 3. Listen for Customer Payments (scoped to selected Year / Month)
   useEffect(() => {
-    const q = query(collection(db, "customerPayments"), orderBy("createdAt", "desc"));
+    const { startStr, endStr } = getYearMonthFirestoreRange(selectedYear, selectedMonth);
+    const q = query(
+      collection(db, "customerPayments"),
+      where("date", ">=", startStr),
+      where("date", "<=", endStr),
+      orderBy("date", "desc")
+    );
     const unsub = onSnapshot(q, (snap) => {
-      const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as CustomerPayment));
+      const list = snap.docs
+        .map(d => ({ id: d.id, ...d.data() } as CustomerPayment))
+        .filter(p => matchesYearMonth(p.date || p.createdAt, selectedYear, selectedMonth))
+        .sort((a, b) => (b.createdAt || b.date || "").localeCompare(a.createdAt || a.date || ""));
       setCustomerPayments(list);
     }, (err) => {
       console.warn("Could not fetch customerPayments in CustomerLedger:", err);
     });
     return () => unsub();
-  }, []);
+  }, [selectedYear, selectedMonth]);
 
   // 4. Listen for Banks
   useEffect(() => {
@@ -217,23 +238,25 @@ export default function CustomerLedger({
   const customerSpecificSales = useMemo(() => {
     if (!selectedCustomer) return [];
     return counterSales.filter(s => {
+      if (!matchesYearMonth(s.date || s.dateTime || s.createdAt, selectedYear, selectedMonth)) return false;
       if (selectedCustomer.id && s.customerId === selectedCustomer.id) return true;
       if (selectedCustomer.phone && s.customerPhone && s.customerPhone.trim() === selectedCustomer.phone.trim()) return true;
       if (s.customerName && selectedCustomer.name && s.customerName.trim().toLowerCase() === selectedCustomer.name.trim().toLowerCase()) return true;
       return false;
     });
-  }, [counterSales, selectedCustomer]);
+  }, [counterSales, selectedCustomer, selectedYear, selectedMonth]);
 
   // Specific customer transactions: Payments
   const customerSpecificPayments = useMemo(() => {
     if (!selectedCustomer) return [];
     return customerPayments.filter(p => {
+      if (!matchesYearMonth(p.date || p.createdAt, selectedYear, selectedMonth)) return false;
       if (selectedCustomer.id && p.customerId === selectedCustomer.id) return true;
       if (selectedCustomer.phone && p.customerPhone && p.customerPhone.trim() === selectedCustomer.phone.trim()) return true;
       if (p.customerName && selectedCustomer.name && p.customerName.trim().toLowerCase() === selectedCustomer.name.trim().toLowerCase()) return true;
       return false;
     });
-  }, [customerPayments, selectedCustomer]);
+  }, [customerPayments, selectedCustomer, selectedYear, selectedMonth]);
 
   // Chronological Unified Ledger (Sales + Payments)
   interface LedgerEntry {
@@ -879,109 +902,121 @@ export default function CustomerLedger({
     setIsExportingPdf(true);
     try {
       let runningBalance = 0;
-      const rowsHtml = unifiedLedgerEntries.map((entry, idx) => {
+      const rowsHtml = unifiedLedgerEntries.map((entry) => {
         runningBalance += entry.dueImpact;
         const isSale = entry.type === "sale";
         return `
-          <tr style="border-bottom: 1px solid #e2e8f0; font-size: 10px;">
-            <td style="padding: 6px 8px; font-family: monospace;">${entry.date}</td>
-            <td style="padding: 6px 8px; font-family: monospace; font-weight: bold; color: ${isSale ? "#0f172a" : "#047857"};">
-              ${entry.refNo}
+          <tr style="font-size: 10px;">
+            <td class="font-mono">${escapePdfHtml(entry.date)}</td>
+            <td class="font-mono" style="font-weight: bold; color: ${isSale ? "#0f172a" : "#047857"};">
+              ${escapePdfHtml(entry.refNo)}
             </td>
-            <td style="padding: 6px 8px;">
-              <span style="font-weight: bold;">${entry.particulars}</span>
-              ${entry.method ? `<span style="color: #64748b; font-size: 9px; display: block;">(${entry.method})</span>` : ""}
+            <td>
+              <span style="font-weight: bold;">${escapePdfHtml(entry.particulars)}</span>
+              ${entry.method ? `<span style="color: #64748b; font-size: 9px; display: block;">(${escapePdfHtml(entry.method)})</span>` : ""}
             </td>
-            <td style="padding: 6px 8px; text-align: right; font-family: monospace; font-weight: bold; color: #0f172a;">
+            <td class="font-mono" style="text-align: right; font-weight: bold; color: #0f172a;">
               ${entry.debit > 0 ? `৳${entry.debit.toLocaleString()}` : "—"}
             </td>
-            <td style="padding: 6px 8px; text-align: right; font-family: monospace; font-weight: bold; color: #047857;">
+            <td class="font-mono" style="text-align: right; font-weight: bold; color: #047857;">
               ${entry.credit > 0 ? `৳${entry.credit.toLocaleString()}` : "—"}
             </td>
-            <td style="padding: 6px 8px; text-align: right; font-family: monospace; font-weight: 800; color: ${runningBalance > 0 ? "#b45309" : "#047857"};">
+            <td class="font-mono" style="text-align: right; font-weight: 800; color: ${runningBalance > 0 ? "#b45309" : "#047857"};">
               ৳${runningBalance.toLocaleString()}
             </td>
           </tr>
         `;
       }).join("");
 
+      const salesCount = unifiedLedgerEntries.filter(e => e.type === "sale").length;
+      const paymentsCount = unifiedLedgerEntries.filter(e => e.type === "payment").length;
+
       const html = `
-        <div style="font-family: 'Hind Siliguri', sans-serif; padding: 12px; color: #0f172a; max-width: 760px; margin: 0 auto;">
-          <!-- Shop Header -->
-          <div style="text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 16px;">
-            <div style="font-size: 20px; font-weight: 900; letter-spacing: 0.5px;">${companyName}</div>
-            <div style="font-size: 11px; color: #475569; margin-top: 2px;">${companyAddress} • ফোন: ${companyPhone}</div>
-            <div style="display: inline-block; background-color: #0f172a; color: #ffffff; padding: 3px 12px; border-radius: 4px; font-size: 11px; font-weight: 800; margin-top: 6px; letter-spacing: 0.5px;">
-              গ্রাহকের পূর্ণাঙ্গ হিসাব খাতা ও স্টেটমেন্ট (CUSTOMER STATEMENT)
-            </div>
-          </div>
-
-          <!-- Customer Meta Box -->
-          <div style="display: flex; justify-content: space-between; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin-bottom: 16px; font-size: 11px;">
-            <div>
-              <div style="font-size: 14px; font-weight: 800; color: #0f172a;">${selectedCustomer.name}</div>
-              ${selectedCustomer.phone ? `<div style="color: #475569; font-family: monospace; margin-top: 2px;">📞 ${selectedCustomer.phone}</div>` : ""}
-              ${selectedCustomer.address ? `<div style="color: #64748b; margin-top: 2px;">📍 ${selectedCustomer.address}</div>` : ""}
-            </div>
-            <div style="text-align: right;">
-              <div><strong>স্টেটমেন্ট প্রকাশের তারিখ:</strong> ${format(new Date(), "yyyy-MM-dd")}</div>
-              <div><strong>মোট কেনাকাটা:</strong> ${unifiedLedgerEntries.filter(e => e.type === "sale").length} বার</div>
-              <div><strong>মোট পেমেন্ট:</strong> ${unifiedLedgerEntries.filter(e => e.type === "payment").length} বার</div>
-            </div>
-          </div>
-
+        <div>
           <!-- Financial Snapshot Bento -->
-          <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px;">
-            <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; text-align: center;">
+          <div class="pdf-keep-together" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px;">
+            <div style="background-color: rgba(248, 250, 252, 0.9); border: 1px solid #cbd5e1; border-top: 3px solid #0f172a; border-radius: 6px; padding: 8px; text-align: center;">
               <span style="font-size: 9px; text-transform: uppercase; color: #64748b; font-weight: bold;">মোট কেনাকাটা</span>
-              <div style="font-size: 14px; font-weight: 800; font-family: monospace; color: #0f172a;">৳${selectedCustomer.totalPurchases.toLocaleString()}</div>
+              <div class="font-mono" style="font-size: 13px; font-weight: 800; color: #0f172a; margin-top: 2px;">৳${selectedCustomer.totalPurchases.toLocaleString()}</div>
             </div>
-            <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 6px; padding: 8px; text-align: center;">
+            <div style="background-color: rgba(236, 253, 245, 0.9); border: 1px solid #a7f3d0; border-top: 3px solid #059669; border-radius: 6px; padding: 8px; text-align: center;">
               <span style="font-size: 9px; text-transform: uppercase; color: #065f46; font-weight: bold;">মোট পরিশোধ</span>
-              <div style="font-size: 14px; font-weight: 800; font-family: monospace; color: #047857;">৳${selectedCustomer.totalPaid.toLocaleString()}</div>
+              <div class="font-mono" style="font-size: 13px; font-weight: 800; color: #047857; margin-top: 2px;">৳${selectedCustomer.totalPaid.toLocaleString()}</div>
             </div>
-            <div style="background-color: #fef3c7; border: 1px solid #fde68a; border-radius: 6px; padding: 8px; text-align: center;">
+            <div style="background-color: rgba(255, 251, 235, 0.9); border: 1px solid #fde68a; border-top: 3px solid #d97706; border-radius: 6px; padding: 8px; text-align: center;">
               <span style="font-size: 9px; text-transform: uppercase; color: #92400e; font-weight: bold;">মোট ছাড়</span>
-              <div style="font-size: 14px; font-weight: 800; font-family: monospace; color: #b45309;">৳${(selectedCustomer.totalDiscount || 0).toLocaleString()}</div>
+              <div class="font-mono" style="font-size: 13px; font-weight: 800; color: #b45309; margin-top: 2px;">৳${(selectedCustomer.totalDiscount || 0).toLocaleString()}</div>
             </div>
-            <div style="background-color: #fff1f2; border: 2px solid #fda4af; border-radius: 6px; padding: 8px; text-align: center;">
+            <div style="background-color: rgba(255, 241, 242, 0.9); border: 1px solid #fda4af; border-top: 3px solid #e11d48; border-radius: 6px; padding: 8px; text-align: center;">
               <span style="font-size: 9px; text-transform: uppercase; color: #9f1239; font-weight: 800;">বর্তমান অবশিষ্ট বাকি</span>
-              <div style="font-size: 16px; font-weight: 900; font-family: monospace; color: #e11d48;">৳${selectedCustomer.totalDue.toLocaleString()}</div>
+              <div class="font-mono" style="font-size: 14px; font-weight: 900; color: #e11d48; margin-top: 2px;">৳${selectedCustomer.totalDue.toLocaleString()}</div>
             </div>
           </div>
 
           <!-- Transaction Table -->
-          <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+          <div style="font-size: 11px; font-weight: 800; color: #0f172a; text-transform: uppercase; border-left: 4px solid #0284c7; padding-left: 8px; margin-bottom: 6px;">
+            লেনদেনের বিস্তারিত বিবরণী (${unifiedLedgerEntries.length} টি এন্ট্রি)
+          </div>
+          <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
             <thead>
-              <tr style="background-color: #0f172a; color: #ffffff; font-size: 10px; text-transform: uppercase; font-weight: bold;">
-                <th style="padding: 8px; text-align: left;">তারিখ</th>
-                <th style="padding: 8px; text-align: left;">ভাউচার / রিসিট</th>
-                <th style="padding: 8px; text-align: left;">বিবরণ</th>
-                <th style="padding: 8px; text-align: right;">ডেবিট (+বাকি/বিল)</th>
-                <th style="padding: 8px; text-align: right;">ক্রেডিট (-জমা)</th>
-                <th style="padding: 8px; text-align: right;">অবশিষ্ট বকেয়া</th>
+              <tr>
+                <th style="text-align: left;">তারিখ</th>
+                <th style="text-align: left;">ভাউচার / রিসিট</th>
+                <th style="text-align: left;">বিবরণ</th>
+                <th style="text-align: right;">ডেবিট (+বাকি/বিল)</th>
+                <th style="text-align: right;">ক্রেডিট (-জমা)</th>
+                <th style="text-align: right;">অবশিষ্ট বকেয়া</th>
               </tr>
             </thead>
             <tbody>
-              ${rowsHtml || `<tr><td colspan="6" style="padding: 20px; text-align: center; color: #94a3b8;">কোন লেনদেনের রেকর্ড পাওয়া যায়নি</td></tr>`}
+              ${rowsHtml || `<tr><td colspan="6" style="padding: 16px; text-align: center; color: #94a3b8;">কোন লেনদেনের রেকর্ড পাওয়া যায়নি</td></tr>`}
             </tbody>
           </table>
 
           <!-- Signatures -->
-          <div style="display: flex; justify-content: space-between; margin-top: 40px; font-size: 10px;">
+          <div class="pdf-keep-together" style="display: flex; justify-content: space-between; margin-top: 34px; padding: 0 16px; font-size: 10px;">
             <div style="text-align: center;">
-              <div style="border-top: 1px dashed #64748b; width: 140px; margin-bottom: 4px;"></div>
-              <span>গ্রাহকের স্বাক্ষর</span>
+              <div style="border-top: 1px dashed #64748b; width: 150px; margin-bottom: 4px;"></div>
+              <span style="font-weight: 700; color: #475569;">গ্রাহকের স্বাক্ষর</span>
             </div>
             <div style="text-align: center;">
-              <div style="border-top: 1px dashed #64748b; width: 140px; margin-bottom: 4px;"></div>
-              <span>ম্যানেজার / হিসাব রক্ষক</span>
+              <div style="border-top: 1px dashed #64748b; width: 150px; margin-bottom: 4px;"></div>
+              <span style="font-weight: 700; color: #475569;">ম্যানেজার / হিসাব রক্ষক</span>
             </div>
           </div>
         </div>
       `;
 
-      await exportHtmlToPdf(html, `Statement_${selectedCustomer.name.replace(/\s+/g, "_")}`);
+      await exportHtmlToPdf(html, `Statement_${selectedCustomer.name.replace(/\s+/g, "_")}`, {
+        company: {
+          companyName,
+          companyPhone,
+          companyAddress,
+        },
+        padHeader: {
+          docType: "CUSTOMER STATEMENT",
+          title: "গ্রাহকের পূর্ণাঙ্গ হিসাব খাতা ও স্টেটমেন্ট",
+          subtitle: `গ্রাহক: ${selectedCustomer.name}`,
+          accentColor: "#0284c7",
+          metaRight: [
+            { label: "Statement Date", value: format(new Date(), "yyyy-MM-dd") },
+            { label: "Purchases", value: `${salesCount} বার` },
+            { label: "Payments", value: `${paymentsCount} বার` },
+          ],
+        },
+        partyDetails: {
+          heading: "CUSTOMER DETAILS / গ্রাহকের তথ্য",
+          name: selectedCustomer.name,
+          badge: selectedCustomer.phone || undefined,
+          accentColor: "#0284c7",
+          fields: [
+            { label: "মোবাইল", value: selectedCustomer.phone || "দেওয়া হয়নি", mono: true },
+            { label: "ঠিকানা", value: selectedCustomer.address || "দেওয়া হয়নি" },
+            { label: "মোট কেনাকাটা", value: `৳${selectedCustomer.totalPurchases.toLocaleString()}`, mono: true },
+            { label: "বর্তমান বাকি", value: `৳${selectedCustomer.totalDue.toLocaleString()}`, highlight: selectedCustomer.totalDue > 0 ? "red" : "green", mono: true },
+          ],
+        },
+      });
     } catch (err) {
       console.error("PDF export error:", err);
       alert("স্টেটমেন্ট পিডিএফ তৈরিতে সমস্যা হয়েছে।");
@@ -1011,6 +1046,13 @@ export default function CustomerLedger({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
+          <YearMonthFilter
+            compact
+            selectedYear={selectedYear}
+            selectedMonth={selectedMonth}
+            onYearChange={setSelectedYear}
+            onMonthChange={setSelectedMonth}
+          />
           <button
             type="button"
             onClick={() => setIsAddCustomerModalOpen(true)}
@@ -1034,37 +1076,37 @@ export default function CustomerLedger({
       </div>
 
       {/* Quick KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
-        <div className="bg-white p-4 rounded-2xl border border-gray-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-black uppercase text-gray-400 tracking-wider">মোট নথিভুক্ত গ্রাহক</span>
-          <div className="text-xl sm:text-2xl font-black font-mono text-gray-900">
+      <div className="grid grid-cols-1 min-[440px]:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
+        <div className="bg-white p-4 rounded-2xl border border-gray-200 shadow-2xs space-y-1 kpi-card">
+          <span className="text-[10px] font-black uppercase text-gray-400 tracking-wider block">মোট নথিভুক্ত গ্রাহক</span>
+          <div className="kpi-value font-black font-mono text-gray-900">
             {overallKpi.totalCustomersCount} জন
           </div>
-          <span className="text-[11px] text-gray-500 font-medium">সিস্টেমের মোট ক্রেতা</span>
+          <span className="text-[11px] text-gray-500 font-medium block">সিস্টেমের মোট ক্রেতা</span>
         </div>
 
-        <div className="bg-white p-4 rounded-2xl border border-gray-200 shadow-2xs space-y-1">
-          <span className="text-[10px] font-black uppercase text-amber-700 tracking-wider">বাকিদার গ্রাহক</span>
-          <div className="text-xl sm:text-2xl font-black font-mono text-amber-900">
+        <div className="bg-white p-4 rounded-2xl border border-gray-200 shadow-2xs space-y-1 kpi-card">
+          <span className="text-[10px] font-black uppercase text-amber-700 tracking-wider block">বাকিদার গ্রাহক</span>
+          <div className="kpi-value font-black font-mono text-amber-900">
             {overallKpi.customersWithDueCount} জন
           </div>
-          <span className="text-[11px] text-amber-700 font-medium">যাদের বকেয়া রয়েছে</span>
+          <span className="text-[11px] text-amber-700 font-medium block">যাদের বকেয়া রয়েছে</span>
         </div>
 
-        <div className="bg-white p-4 rounded-2xl border border-amber-200 bg-amber-50/40 shadow-2xs space-y-1">
-          <span className="text-[10px] font-black uppercase text-amber-800 tracking-wider">সর্বমোট বকেয়া বাকি</span>
-          <div className="text-xl sm:text-2xl font-black font-mono text-amber-900">
+        <div className="bg-white p-4 rounded-2xl border border-amber-200 bg-amber-50/40 shadow-2xs space-y-1 kpi-card">
+          <span className="text-[10px] font-black uppercase text-amber-800 tracking-wider block">সর্বমোট বকেয়া বাকি</span>
+          <div className="kpi-value font-black font-mono text-amber-900">
             ৳ {overallKpi.totalOutstandingDue.toLocaleString()}
           </div>
-          <span className="text-[11px] text-amber-800 font-semibold">গ্রাহকদের কাছে মোট পাওনা</span>
+          <span className="text-[11px] text-amber-800 font-semibold block">গ্রাহকদের কাছে মোট পাওনা</span>
         </div>
 
-        <div className="bg-white p-4 rounded-2xl border border-emerald-200 bg-emerald-50/40 shadow-2xs space-y-1">
-          <span className="text-[10px] font-black uppercase text-emerald-800 tracking-wider">মোট আদায় ও জমা</span>
-          <div className="text-xl sm:text-2xl font-black font-mono text-emerald-800">
+        <div className="bg-white p-4 rounded-2xl border border-emerald-200 bg-emerald-50/40 shadow-2xs space-y-1 kpi-card">
+          <span className="text-[10px] font-black uppercase text-emerald-800 tracking-wider block">মোট আদায় ও জমা</span>
+          <div className="kpi-value font-black font-mono text-emerald-800">
             ৳ {overallKpi.totalCollections.toLocaleString()}
           </div>
-          <span className="text-[11px] text-emerald-700 font-semibold">বাকি থেকে সংগৃহীত ক্যাশ</span>
+          <span className="text-[11px] text-emerald-700 font-semibold block">বাকি থেকে সংগৃহীত ক্যাশ</span>
         </div>
       </div>
 
@@ -1293,10 +1335,10 @@ export default function CustomerLedger({
                 </div>
 
                 {/* 4-Bento Financial Overview */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className="p-3.5 bg-amber-50 rounded-2xl border border-amber-200 space-y-0.5">
-                    <span className="text-[10px] font-black uppercase text-amber-800">বর্তমান অবশিষ্ট বাকি</span>
-                    <p className="text-xl font-black font-mono text-amber-950">
+                <div className="grid grid-cols-1 min-[440px]:grid-cols-2 xl:grid-cols-4 gap-3">
+                  <div className="p-3.5 bg-amber-50 rounded-2xl border border-amber-200 space-y-0.5 kpi-card">
+                    <span className="text-[10px] font-black uppercase text-amber-800 block">বর্তমান অবশিষ্ট বাকি</span>
+                    <p className="kpi-value-dense font-black font-mono text-amber-950">
                       ৳ {(selectedCustomer.totalDue || 0).toLocaleString()}
                     </p>
                     <span className="text-[10px] text-amber-900 font-bold block">
@@ -1304,9 +1346,9 @@ export default function CustomerLedger({
                     </span>
                   </div>
 
-                  <div className="p-3.5 bg-gray-50 rounded-2xl border border-gray-200 space-y-0.5">
-                    <span className="text-[10px] font-black uppercase text-gray-500">মোট কেনাকাটা</span>
-                    <p className="text-xl font-black font-mono text-gray-900">
+                  <div className="p-3.5 bg-gray-50 rounded-2xl border border-gray-200 space-y-0.5 kpi-card">
+                    <span className="text-[10px] font-black uppercase text-gray-500 block">মোট কেনাকাটা</span>
+                    <p className="kpi-value-dense font-black font-mono text-gray-900">
                       ৳ {(selectedCustomer.totalPurchases || 0).toLocaleString()}
                     </p>
                     <span className="text-[10px] text-gray-500 font-bold block">
@@ -1314,9 +1356,9 @@ export default function CustomerLedger({
                     </span>
                   </div>
 
-                  <div className="p-3.5 bg-emerald-50 rounded-2xl border border-emerald-200 space-y-0.5">
-                    <span className="text-[10px] font-black uppercase text-emerald-800">মোট পরিশোধ</span>
-                    <p className="text-xl font-black font-mono text-emerald-800">
+                  <div className="p-3.5 bg-emerald-50 rounded-2xl border border-emerald-200 space-y-0.5 kpi-card">
+                    <span className="text-[10px] font-black uppercase text-emerald-800 block">মোট পরিশোধ</span>
+                    <p className="kpi-value-dense font-black font-mono text-emerald-800">
                       ৳ {(selectedCustomer.totalPaid || 0).toLocaleString()}
                     </p>
                     <span className="text-[10px] text-emerald-800 font-bold block">
@@ -1324,9 +1366,9 @@ export default function CustomerLedger({
                     </span>
                   </div>
 
-                  <div className="p-3.5 bg-gray-50 rounded-2xl border border-gray-200 space-y-0.5">
-                    <span className="text-[10px] font-black uppercase text-gray-500">মোট ছাড় / ডিসকাউন্ট</span>
-                    <p className="text-xl font-black font-mono text-rose-600">
+                  <div className="p-3.5 bg-gray-50 rounded-2xl border border-gray-200 space-y-0.5 kpi-card">
+                    <span className="text-[10px] font-black uppercase text-gray-500 block">মোট ছাড় / ডিসকাউন্ট</span>
+                    <p className="kpi-value-dense font-black font-mono text-rose-600">
                       ৳ {(selectedCustomer.totalDiscount || 0).toLocaleString()}
                     </p>
                     <span className="text-[10px] text-gray-400 font-bold block">

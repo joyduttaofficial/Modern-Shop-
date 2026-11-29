@@ -587,10 +587,11 @@ export async function fetchCompanySettingsFromSupabase(): Promise<any> {
   const rows = await fetchFromSupabase<any>("company_settings", { limit: 1 });
   if (rows.length > 0) {
     const cs = rows[0];
+    const rawLogo = cs.logoUrl || cs.logo_url || "";
     return {
       companyName: cs.companyName || cs.company_name || "Modern Cloth Store",
       companyTagline: cs.tagline || "Since : 1983 - POS & Inventory",
-      companyLogoUrl: cs.logoUrl || cs.logo_url || "/logo.png",
+      companyLogoUrl: rawLogo === "/logo.png" ? "" : rawLogo,
       companyPhone: cs.phone || "+88 01711157698",
       companyEmail: cs.email || "modernclothstore1983@gmail.com",
       companyAddress: cs.address || "H.M.M Road Jashore 7400, Bangladesh",
@@ -614,7 +615,7 @@ export async function saveCompanySettingsToSupabase(settings: {
   const row = {
     company_name: settings.companyName || "Modern Cloth Store",
     tagline: settings.companyTagline || "Since : 1983 - POS & Inventory",
-    logo_url: settings.companyLogoUrl || "/logo.png",
+    logo_url: settings.companyLogoUrl || null,
     phone: settings.companyPhone || "+88 01711157698",
     email: settings.companyEmail || "modernclothstore1983@gmail.com",
     address: settings.companyAddress || "H.M.M Road Jashore 7400, Bangladesh",

@@ -3,10 +3,12 @@ import { User } from "firebase/auth";
 import { collection, onSnapshot, query, orderBy, deleteDoc, doc, increment, writeBatch, where, getDocs, getDoc } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
 import { Transaction, Bank, UserRole, Employee } from "@/src/types";
-import { cn, formatCurrency } from "@/src/lib/utils";
+import { cn, formatCurrency, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { getTransactionsFromIndexedDB } from "@/src/lib/indexedDbFallback";
 import { useLanguage } from "../contexts/LanguageContext";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
+import YearMonthFilter from "@/src/components/YearMonthFilter";
+import AppLogo from "@/src/components/AppLogo";
 import { 
   Search, 
   Calendar, 
@@ -29,7 +31,7 @@ import {
 } from "lucide-react";
 import { format, isWithinInterval, startOfDay, endOfDay } from "date-fns";
 import { motion, AnimatePresence } from "motion/react";
-import { exportHtmlToPdf } from "@/src/lib/pdfExport";
+import { exportHtmlToPdf, escapePdfHtml } from "@/src/lib/pdfExport";
 
 interface SalesListProps {
   user: User;
@@ -90,6 +92,8 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
   const [loading, setLoading] = useState(true);
 
   // Search & Filter state
+  const [selectedYear, setSelectedYear] = useState<number>(() => getDefaultFilterYear());
+  const [selectedMonth, setSelectedMonth] = useState<MonthFilterValue>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -101,14 +105,21 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
   const canDelete = isSuperAdminUser(role, user?.email || undefined);
 
   useEffect(() => {
-    // Sync Transactions (both income and sales-related)
-    const q = query(collection(db, "transactions"), orderBy("date", "desc"));
+    setLoading(true);
+    const { startStr, endStr } = getYearMonthFirestoreRange(selectedYear, selectedMonth);
+    const q = query(
+      collection(db, "transactions"),
+      where("date", ">=", startStr),
+      where("date", "<=", endStr),
+      orderBy("date", "desc")
+    );
     const unsubTxs = onSnapshot(q, (snapshot) => {
       const allTx = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Transaction));
       
-      // Filter for Sales & Deposit categories we interest in grouping
+      // Filter for Sales & Deposit categories for the selected Year/Month
       const salesTx = allTx.filter(tx => 
         tx.type === "income" && 
+        matchesYearMonth(tx.date, selectedYear, selectedMonth) &&
         (tx.category === "Employee Sales" || 
          tx.category === "Wholesale Sales" || 
          tx.category === "Total Deposit" ||
@@ -125,6 +136,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
         if (cachedAll.length > 0) {
           const salesTx = cachedAll.filter(tx => 
             tx.type === "income" && 
+            matchesYearMonth(tx.date, selectedYear, selectedMonth) &&
             (tx.category === "Employee Sales" || 
              tx.category === "Wholesale Sales" || 
              tx.category === "Total Deposit" ||
@@ -140,6 +152,13 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
       setLoading(false);
       handleFirestoreError(error, OperationType.LIST, "transactions");
     });
+
+    return () => {
+      unsubTxs();
+    };
+  }, [selectedYear, selectedMonth]);
+
+  useEffect(() => {
 
     // Sync Banks to safely revert balance if a transaction is deleted
     const unsubBanks = onSnapshot(collection(db, "banks"), (snapshot) => {
@@ -192,7 +211,6 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
     }, (error) => handleFirestoreError(error, OperationType.LIST, "employees"));
 
     return () => {
-      unsubTxs();
       unsubBanks();
       unsubEmps();
     };
@@ -200,32 +218,23 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
 
   const downloadTransactionPDF = async (tx: Transaction) => {
     const htmlContent = `
-      <div style="font-size: 12px; color: #0f172a; line-height: 1.5;">
-        <!-- Header Banner -->
-        <div style="background-color: #0f172a; color: #ffffff; padding: 20px 24px; border-radius: 8px 8px 0 0;">
-          <h1 style="margin: 0 0 6px 0; font-size: 24px; font-weight: 900; letter-spacing: 0.5px; text-transform: uppercase; color: #ffffff;">${companyName}</h1>
-          <p style="margin: 0 0 4px 0; font-size: 11px; color: #cbd5e1;">${companyTagline} | Phone: ${companyPhone} | Email: ${companyEmail}</p>
-          <p style="margin: 0; font-size: 11px; color: #cbd5e1;">Registered Corporate Address: ${companyAddress}</p>
-          <div style="margin-top: 12px; font-size: 13px; font-weight: 800; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.5px;">OFFICIAL TRANSACTION INVOICE & VOUCHER</div>
-        </div>
-        <div style="height: 4px; background-color: #38bdf8; margin-bottom: 20px;"></div>
-
+      <div style="font-size: 11.5px; color: #0f172a; line-height: 1.5;">
         <!-- Info Split Box -->
-        <div style="display: flex; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; margin-bottom: 20px;">
+        <div class="pdf-keep-together" style="display: flex; background-color: rgba(248, 250, 252, 0.9); border: 1px solid #cbd5e1; border-left: 4px solid #0284c7; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px;">
           <div style="flex: 1; padding-right: 12px; border-right: 1px solid #e2e8f0;">
-            <div style="font-size: 10px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 6px;">VOUCHER & RECORD METADATA:</div>
-            <div style="font-size: 11px;"><strong>Voucher ID:</strong> ${tx.id || "POS-LEDGER-VOUCHER"}</div>
-            <div style="font-size: 11px;"><strong>Category:</strong> ${tx.category}</div>
+            <div style="font-size: 9.5px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 4px;">VOUCHER & RECORD METADATA</div>
+            <div style="font-size: 11px;"><strong>Voucher ID:</strong> <span class="font-mono">${escapePdfHtml(tx.id || "POS-LEDGER-VOUCHER")}</span></div>
+            <div style="font-size: 11px;"><strong>Category:</strong> ${escapePdfHtml(tx.category)}</div>
           </div>
           <div style="flex: 1; padding-left: 12px;">
-            <div style="font-size: 10px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 6px;">RESOURCES & SETTLEMENTS:</div>
+            <div style="font-size: 9.5px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 4px;">RESOURCES & SETTLEMENTS</div>
             <div style="font-size: 11px;"><strong>Transaction Date:</strong> ${format(new Date(tx.date), "dd MMM yyyy (EEEE)")}</div>
-            <div style="font-size: 11px;"><strong>Payment Gateway:</strong> ${tx.paymentMethod || "Cash"}</div>
+            <div style="font-size: 11px;"><strong>Payment Method:</strong> ${escapePdfHtml(tx.paymentMethod || "Cash")}</div>
           </div>
         </div>
 
         <!-- Table -->
-        <div style="margin-bottom: 24px;">
+        <div style="margin-bottom: 18px;">
           <table>
             <thead>
               <tr>
@@ -233,54 +242,70 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
                 <th>Category Class</th>
                 <th>Reference Subcategory</th>
                 <th>Specific Ledger Description / Note Remarks</th>
-                <th style="text-align: right;">Inflow Amount (BDT)</th>
+                <th style="text-align: right;">Inflow Amount (৳)</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <td style="text-align: center; font-weight: bold;">1</td>
-                <td style="font-weight: 700;">${tx.category}</td>
-                <td>${tx.subCategory || "Daily Reconciliation"}</td>
-                <td>${tx.notes || "Store ledger transaction record"}</td>
-                <td style="text-align: right; font-weight: 800; color: #0f172a; font-family: monospace;">BDT ${(tx.amount || 0).toFixed(2)}</td>
+                <td style="font-weight: 700;">${escapePdfHtml(tx.category)}</td>
+                <td>${escapePdfHtml(tx.subCategory || "Daily Reconciliation")}</td>
+                <td>${escapePdfHtml(tx.notes || "Store ledger transaction record")}</td>
+                <td class="font-mono" style="text-align: right; font-weight: 800; color: #0f172a;">৳${(tx.amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
               </tr>
             </tbody>
           </table>
         </div>
 
         <!-- Summary Box -->
-        <div style="display: flex; justify-content: flex-end; margin-bottom: 30px;">
-          <div style="width: 280px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px;">
+        <div class="pdf-keep-together" style="display: flex; justify-content: flex-end; margin-bottom: 24px;">
+          <div style="width: 280px; background-color: rgba(248, 250, 252, 0.92); border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px;">
             <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 11px;">
               <span style="color: #64748b;">Total Value:</span>
-              <span style="font-weight: 700; font-family: monospace;">BDT ${(tx.amount || 0).toFixed(2)}</span>
+              <span class="font-mono" style="font-weight: 700;">৳${(tx.amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
             </div>
             <div style="display: flex; justify-content: space-between; padding: 8px 10px; background-color: #0f172a; color: #ffffff; border-radius: 6px; font-size: 12px; font-weight: 800;">
               <span>Net Cleared Inflow:</span>
-              <span style="color: #38bdf8; font-family: monospace;">BDT ${(tx.amount || 0).toFixed(2)}</span>
+              <span class="font-mono" style="color: #38bdf8;">৳${(tx.amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
             </div>
           </div>
         </div>
 
         <!-- Signatures -->
-        <div style="display: flex; justify-content: space-between; margin-top: 50px; padding-top: 10px;">
-          <div style="width: 220px; text-align: center; border-top: 1px solid #cbd5e1; padding-top: 6px; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">
+        <div class="pdf-keep-together" style="display: flex; justify-content: space-between; margin-top: 38px; padding-top: 10px;">
+          <div style="width: 210px; text-align: center; border-top: 1px dashed #64748b; padding-top: 6px; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">
             PREPARED BY (LEDGER CONTROLLER)
           </div>
-          <div style="width: 220px; text-align: center; border-top: 1px solid #cbd5e1; padding-top: 6px; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">
+          <div style="width: 210px; text-align: center; border-top: 1px dashed #64748b; padding-top: 6px; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">
             APPROVED BY (AUTHORIZED REPRESENTATIVE)
           </div>
-        </div>
-
-        <!-- Security Stamp -->
-        <div style="margin-top: 30px; font-size: 9px; color: #94a3b8; text-align: center; border-top: 1px solid #f1f5f9; padding-top: 8px;">
-          Voucher generated securely on ${format(new Date(), "dd/MM/yyyy HH:mm:ss")} from ${companyName} POS database registry.<br/>
-          Protected by system-wide AES security protocols. Powered by ${companyPoweredBy}.
         </div>
       </div>
     `;
 
-    await exportHtmlToPdf(htmlContent, `Invoice_Sale_Voucher_${tx.id || "tx"}.pdf`);
+    await exportHtmlToPdf(htmlContent, `Invoice_Sale_Voucher_${tx.id || "tx"}.pdf`, {
+      company: {
+        companyName,
+        companyTagline,
+        companyLogoUrl,
+        companyPhone,
+        companyEmail,
+        companyAddress,
+        companyPoweredBy,
+        showPoweredBy,
+      },
+      padHeader: {
+        docType: "TRANSACTION VOUCHER",
+        title: "OFFICIAL TRANSACTION INVOICE & VOUCHER",
+        subtitle: `${tx.category} — ${tx.subCategory || "Daily Reconciliation"}`,
+        accentColor: "#0284c7",
+        metaRight: [
+          { label: "Voucher ID", value: tx.id || "POS-VOUCHER" },
+          { label: "Date", value: tx.date },
+          { label: "Method", value: tx.paymentMethod || "Cash" },
+        ],
+      },
+    });
   };
 
   const downloadDailyReportPDF = async (group: DailySalesGroup) => {
@@ -290,10 +315,10 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
       return `
         <tr>
           <td style="text-align: center; font-weight: bold;">${index + 1}</td>
-          <td style="font-weight: 700; color: #0f172a;">Staff Counter Sale - ${emp.employeeName}</td>
-          <td style="font-weight: 600; text-transform: uppercase;">${roleStr}</td>
+          <td style="font-weight: 700; color: #0f172a;">Staff Counter Sale - ${escapePdfHtml(emp.employeeName)}</td>
+          <td style="font-weight: 600; text-transform: uppercase;">${escapePdfHtml(roleStr)}</td>
           <td>Cash Inflow Entry</td>
-          <td style="text-align: right; font-weight: 800; color: #0f172a; font-family: monospace;">BDT ${emp.amount.toFixed(2)}</td>
+          <td class="font-mono" style="text-align: right; font-weight: 800; color: #0f172a;">৳${emp.amount.toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
         </tr>
       `;
     }).join("");
@@ -309,7 +334,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
           <td style="font-weight: 700; color: #0f172a;">Wholesale Sales Inflow</td>
           <td style="font-weight: 600; text-transform: uppercase;">WHOLESALE DIVISION</td>
           <td>Direct Invoice Settlement</td>
-          <td style="text-align: right; font-weight: 800; color: #0f172a; font-family: monospace;">BDT ${group.totalWholesaleSales.toFixed(2)}</td>
+          <td class="font-mono" style="text-align: right; font-weight: 800; color: #0f172a;">৳${group.totalWholesaleSales.toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
         </tr>
       `;
     }
@@ -322,7 +347,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
           <td style="font-weight: 700; color: #0f172a;">Deposit Deductions</td>
           <td style="font-weight: 600; text-transform: uppercase;">TREASURY</td>
           <td>Due Balance adjustments / store credits</td>
-          <td style="text-align: right; font-weight: 800; color: #ef4444; font-family: monospace;">-BDT ${group.totalDeposit.toFixed(2)}</td>
+          <td class="font-mono" style="text-align: right; font-weight: 800; color: #ef4444;">-৳${group.totalDeposit.toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
         </tr>
       `;
     }
@@ -333,42 +358,33 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
         <tr>
           <td style="text-align: center; font-weight: bold;">${idx + 1}</td>
           <td style="font-weight: 700; color: #0f172a;">${catClass}</td>
-          <td>${tx.subCategory || "Daily Reconciliation"}</td>
-          <td>${tx.notes || "Store ledger transaction record"}</td>
-          <td style="text-align: center;">${tx.paymentMethod || "Cash"}</td>
-          <td style="text-align: right; font-weight: 800; color: #0f172a; font-family: monospace;">BDT ${(tx.amount || 0).toFixed(2)}</td>
+          <td>${escapePdfHtml(tx.subCategory || "Daily Reconciliation")}</td>
+          <td>${escapePdfHtml(tx.notes || "Store ledger transaction record")}</td>
+          <td style="text-align: center;">${escapePdfHtml(tx.paymentMethod || "Cash")}</td>
+          <td class="font-mono" style="text-align: right; font-weight: 800; color: #0f172a;">৳${(tx.amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
         </tr>
       `;
     }).join("");
 
     const htmlContent = `
-      <div style="font-size: 12px; color: #0f172a; line-height: 1.5;">
-        <!-- Header Banner -->
-        <div style="background-color: #0f172a; color: #ffffff; padding: 20px 24px; border-radius: 8px 8px 0 0;">
-          <h1 style="margin: 0 0 6px 0; font-size: 24px; font-weight: 900; letter-spacing: 0.5px; text-transform: uppercase; color: #ffffff;">${companyName}</h1>
-          <p style="margin: 0 0 4px 0; font-size: 11px; color: #cbd5e1;">${companyTagline} | Phone: ${companyPhone} | Email: ${companyEmail}</p>
-          <p style="margin: 0; font-size: 11px; color: #cbd5e1;">Registered Corporate Address: ${companyAddress}</p>
-          <div style="margin-top: 12px; font-size: 13px; font-weight: 800; color: #f43f5e; text-transform: uppercase; letter-spacing: 0.5px;">ALL-IN-ONE DAILY LEDGER & RECONCILIATION STATEMENT</div>
-        </div>
-        <div style="height: 4px; background-color: #f43f5e; margin-bottom: 20px;"></div>
-
+      <div style="font-size: 11.5px; color: #0f172a; line-height: 1.5;">
         <!-- Metadata Box -->
-        <div style="display: flex; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; margin-bottom: 20px;">
+        <div class="pdf-keep-together" style="display: flex; background-color: rgba(248, 250, 252, 0.9); border: 1px solid #cbd5e1; border-left: 4px solid #f43f5e; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px;">
           <div style="flex: 1; padding-right: 12px; border-right: 1px solid #e2e8f0;">
-            <div style="font-size: 10px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 6px;">LEDGER METADATA:</div>
-            <div style="font-size: 11px;"><strong>Reference ID:</strong> INV-SL-${group.dateStr.replace(/-/g, "")}</div>
+            <div style="font-size: 9.5px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 4px;">LEDGER METADATA</div>
+            <div style="font-size: 11px;"><strong>Reference ID:</strong> <span class="font-mono">INV-SL-${group.dateStr.replace(/-/g, "")}</span></div>
             <div style="font-size: 11px;"><strong>Total Transactions Synced:</strong> ${group.transactions.length}</div>
           </div>
           <div style="flex: 1; padding-left: 12px;">
-            <div style="font-size: 10px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 6px;">STATEMENT DETAILS:</div>
+            <div style="font-size: 9.5px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 4px;">STATEMENT DETAILS</div>
             <div style="font-size: 11px;"><strong>Ledger Date:</strong> ${format(new Date(group.dateStr), "dd MMM yyyy (EEEE)")}</div>
-            <div style="font-size: 11px;"><strong>Generated By:</strong> ${user.email} (${role})</div>
+            <div style="font-size: 11px;"><strong>Generated By:</strong> ${escapePdfHtml(user.email || "")} (${escapePdfHtml(role)})</div>
           </div>
         </div>
 
         <!-- Section 1 -->
-        <div style="margin-bottom: 20px;">
-          <h2 style="font-size: 12px; font-weight: 800; color: #0f172a; text-transform: uppercase; margin: 0 0 8px 0; letter-spacing: 0.5px;">
+        <div style="margin-bottom: 18px;">
+          <h2 style="font-size: 11.5px; font-weight: 800; color: #0f172a; text-transform: uppercase; margin: 0 0 8px 0; border-left: 4px solid #0284c7; padding-left: 8px;">
             SECTION 1: RECONCILED CHANNEL BREAKDOWN (SUMMED)
           </h2>
           <table>
@@ -378,7 +394,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
                 <th>Sales Channel / Personnel</th>
                 <th>Class Designation</th>
                 <th>Payment Memo Remarks</th>
-                <th style="text-align: right;">Volume (BDT)</th>
+                <th style="text-align: right;">Volume (৳)</th>
               </tr>
             </thead>
             <tbody>
@@ -389,8 +405,8 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
         </div>
 
         <!-- Section 2 -->
-        <div style="margin-bottom: 20px;">
-          <h2 style="font-size: 12px; font-weight: 800; color: #0f172a; text-transform: uppercase; margin: 0 0 8px 0; letter-spacing: 0.5px;">
+        <div style="margin-bottom: 18px;">
+          <h2 style="font-size: 11.5px; font-weight: 800; color: #0f172a; text-transform: uppercase; margin: 0 0 8px 0; border-left: 4px solid #f43f5e; padding-left: 8px;">
             SECTION 2: ITEMIZED INDIVIDUAL TRANSACTION LEDGER PARTICULARS
           </h2>
           <table>
@@ -401,7 +417,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
                 <th>Ref Account</th>
                 <th>Specific Ledger Notes</th>
                 <th style="text-align: center;">Gateway</th>
-                <th style="text-align: right;">Amount (BDT)</th>
+                <th style="text-align: right;">Amount (৳)</th>
               </tr>
             </thead>
             <tbody>
@@ -411,46 +427,62 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
         </div>
 
         <!-- Summary Box -->
-        <div style="display: flex; justify-content: flex-end; margin-bottom: 30px;">
-          <div style="width: 280px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px;">
+        <div class="pdf-keep-together" style="display: flex; justify-content: flex-end; margin-bottom: 24px;">
+          <div style="width: 280px; background-color: rgba(248, 250, 252, 0.92); border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px;">
             <div style="display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 11px;">
               <span style="color: #64748b;">Summed Staff Sales:</span>
-              <span style="font-weight: 700; font-family: monospace;">BDT ${group.totalEmployeeSales.toFixed(2)}</span>
+              <span class="font-mono" style="font-weight: 700;">৳${group.totalEmployeeSales.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 11px;">
               <span style="color: #64748b;">Wholesale Volume (+):</span>
-              <span style="font-weight: 700; font-family: monospace;">BDT ${group.totalWholesaleSales.toFixed(2)}</span>
+              <span class="font-mono" style="font-weight: 700;">৳${group.totalWholesaleSales.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 11px; padding-bottom: 6px; border-bottom: 1px dashed #cbd5e1;">
               <span style="color: #64748b;">Due Sales (-):</span>
-              <span style="font-weight: 700; color: #ef4444; font-family: monospace;">BDT ${group.totalDeposit.toFixed(2)}</span>
+              <span class="font-mono" style="font-weight: 700; color: #ef4444;">৳${group.totalDeposit.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
             </div>
             <div style="display: flex; justify-content: space-between; padding: 8px 10px; background-color: #0f172a; color: #ffffff; border-radius: 6px; font-size: 12px; font-weight: 800;">
               <span>Grand Net Total:</span>
-              <span style="color: #10b981; font-family: monospace;">BDT ${group.grandTotal.toFixed(2)}</span>
+              <span class="font-mono" style="color: #10b981;">৳${group.grandTotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
             </div>
           </div>
         </div>
 
         <!-- Signatures -->
-        <div style="display: flex; justify-content: space-between; margin-top: 40px; padding-top: 10px;">
-          <div style="width: 220px; text-align: center; border-top: 1px solid #cbd5e1; padding-top: 6px; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">
+        <div class="pdf-keep-together" style="display: flex; justify-content: space-between; margin-top: 34px; padding-top: 10px;">
+          <div style="width: 210px; text-align: center; border-top: 1px dashed #64748b; padding-top: 6px; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">
             PREPARED BY (LEDGER CONTROLLER)
           </div>
-          <div style="width: 220px; text-align: center; border-top: 1px solid #cbd5e1; padding-top: 6px; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">
+          <div style="width: 210px; text-align: center; border-top: 1px dashed #64748b; padding-top: 6px; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">
             APPROVED BY (AUTHORIZED SIGNATURE)
           </div>
-        </div>
-
-        <!-- Audit Footer -->
-        <div style="margin-top: 30px; font-size: 9px; color: #94a3b8; text-align: center; border-top: 1px solid #f1f5f9; padding-top: 8px;">
-          Invoice generated automatically on ${format(new Date(), "dd/MM/yyyy HH:mm:ss")} from ${companyName} Daily Reconciliation Ledger.<br/>
-          Protected by system-wide security protocols. Powered by ${companyPoweredBy}.
         </div>
       </div>
     `;
 
-    await exportHtmlToPdf(htmlContent, `Daily_Sales_Statement_${group.dateStr}.pdf`);
+    await exportHtmlToPdf(htmlContent, `Daily_Sales_Statement_${group.dateStr}.pdf`, {
+      company: {
+        companyName,
+        companyTagline,
+        companyLogoUrl,
+        companyPhone,
+        companyEmail,
+        companyAddress,
+        companyPoweredBy,
+        showPoweredBy,
+      },
+      padHeader: {
+        docType: "DAILY SALES STATEMENT",
+        title: "ALL-IN-ONE DAILY LEDGER & RECONCILIATION",
+        subtitle: `Ledger Date: ${format(new Date(group.dateStr), "dd MMM yyyy (EEEE)")}`,
+        accentColor: "#f43f5e",
+        metaRight: [
+          { label: "Reference ID", value: `INV-SL-${group.dateStr.replace(/-/g, "")}` },
+          { label: "Transactions", value: String(group.transactions.length) },
+          { label: "Net Total", value: `৳${group.grandTotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}` },
+        ],
+      },
+    });
   };
 
   // Soft toggle expand/collapse for a date row
@@ -682,11 +714,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
           {/* Left: Branding & Info */}
           <div className="space-y-1.5 col-span-2">
             <div className="flex items-center gap-3">
-              {companyLogoUrl ? (
-                <img src={companyLogoUrl} alt="Logo" className="w-12 h-12 object-contain rounded-lg" referrerPolicy="no-referrer" />
-              ) : (
-                <img src="/logo.png" alt="Logo" className="w-12 h-12 object-contain rounded-lg border border-slate-100 p-0.5 bg-white" />
-              )}
+              <AppLogo src={companyLogoUrl} size="lg" rounded="lg" className="w-12 h-12" />
               <div>
                 <h1 className="text-2xl font-black text-slate-900 leading-none tracking-tight">{companyName.toUpperCase()}</h1>
                 <p className="text-slate-500 font-bold text-[10px] tracking-wide mt-1.5">{companyTagline}</p>
@@ -715,7 +743,9 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
                     return `Until ${format(new Date(endDate), "dd MMM yyyy")}`;
                   }
                 } catch (err) {}
-                return "Complete Cumulative Ledger";
+                return selectedMonth === "all"
+                  ? `Year ${selectedYear}`
+                  : format(new Date(selectedYear, selectedMonth - 1, 1), "MMMM yyyy");
               })()}</p>
               <p><strong>Generated By:</strong> {user.email} ({role === "admin" ? "Administrator" : "Sales Personnel"})</p>
               <p><strong>Print Timestamp:</strong> {format(new Date(), "dd MMMM yyyy, hh:mm a")} (BST)</p>
@@ -729,7 +759,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b border-slate-100 print:hidden">
         <div>
           <h2 className="text-3xl font-black tracking-tight text-slate-900">{t("Sales Hub")}</h2>
-          <p className="text-xs font-semibold text-slate-455 uppercase tracking-wider mt-0.5">{t("Audit log of counter sales & store ledger")}</p>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mt-0.5">{t("Audit log of counter sales & store ledger")}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -756,7 +786,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
           )}
           <button
             onClick={() => window.print()}
-            className="px-4 py-2.5 bg-white hover:bg-slate-55 text-slate-800 border border-slate-220 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer shadow-sm"
+            className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer shadow-sm"
           >
             <Printer className="w-4 h-4 text-slate-500" />
             {t("Print Ledger")}
@@ -766,61 +796,84 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
             disabled={sortedFilteredGroups.length === 0}
             className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50 cursor-pointer shadow-md"
           >
-            <FileDown className="w-4 h-4 text-slate-350" />
+            <FileDown className="w-4 h-4 text-slate-300" />
             {t("Export CSV Ledger")}
           </button>
         </div>
       </div>
 
       {/* Aggregate KPI Financial Highlight Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
         {/* Total Staff Sales Card */}
-        <div className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200/60 shadow-sm flex items-center gap-2.5 sm:gap-4 hover:shadow-md transition-all">
+        <div className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200/60 shadow-sm flex items-center gap-3 sm:gap-4 hover:shadow-md transition-all kpi-card">
           <div className="w-10 h-10 sm:w-12 sm:h-12 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center shrink-0 border border-emerald-100">
             <ShoppingCart className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
-          <div className="min-w-0">
-            <p className="text-[9px] sm:text-[10px] uppercase font-black tracking-wider text-slate-400 mb-0.5 truncate">{t("Counter Sales")}</p>
-            <h3 className="text-sm sm:text-lg font-black text-slate-850 font-mono tracking-tight truncate">{formatCurrency(aggregateEmployeeSales)}</h3>
+          <div className="min-w-0 flex-1">
+            <p className="text-[9px] sm:text-[10px] uppercase font-black tracking-wider text-slate-500 mb-0.5 leading-snug">{t("Counter Sales")}</p>
+            <h3 className="kpi-value font-black text-slate-900 font-mono tracking-tight">{formatCurrency(aggregateEmployeeSales)}</h3>
           </div>
         </div>
 
         {/* Total Wholesale Card */}
-        <div className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200/60 shadow-sm flex items-center gap-2.5 sm:gap-4 hover:shadow-md transition-all">
+        <div className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200/60 shadow-sm flex items-center gap-3 sm:gap-4 hover:shadow-md transition-all kpi-card">
           <div className="w-10 h-10 sm:w-12 sm:h-12 bg-sky-50 text-sky-600 rounded-xl flex items-center justify-center shrink-0 border border-sky-100">
             <Building2 className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
-          <div className="min-w-0">
-            <p className="text-[9px] sm:text-[10px] uppercase font-black tracking-wider text-slate-400 mb-0.5 truncate">{t("Wholesale")}</p>
-            <h3 className="text-sm sm:text-lg font-black text-slate-850 font-mono tracking-tight truncate">{formatCurrency(aggregateWholesaleSales)}</h3>
+          <div className="min-w-0 flex-1">
+            <p className="text-[9px] sm:text-[10px] uppercase font-black tracking-wider text-slate-500 mb-0.5 leading-snug">{t("Wholesale")}</p>
+            <h3 className="kpi-value font-black text-slate-900 font-mono tracking-tight">{formatCurrency(aggregateWholesaleSales)}</h3>
           </div>
         </div>
 
         {/* Total Deposit Card */}
-        <div className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200/60 shadow-sm flex items-center gap-2.5 sm:gap-4 hover:shadow-md transition-all">
+        <div className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200/60 shadow-sm flex items-center gap-3 sm:gap-4 hover:shadow-md transition-all kpi-card">
           <div className="w-10 h-10 sm:w-12 sm:h-12 bg-rose-50 text-rose-600 rounded-xl flex items-center justify-center shrink-0 border border-rose-100">
             <PiggyBank className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
-          <div className="min-w-0">
-            <p className="text-[9px] sm:text-[10px] uppercase font-black tracking-wider text-slate-400 mb-0.5 truncate">{t("Due Sales")}</p>
-            <h3 className="text-sm sm:text-lg font-black text-slate-850 font-mono tracking-tight truncate">{formatCurrency(aggregateDeposits)}</h3>
+          <div className="min-w-0 flex-1">
+            <p className="text-[9px] sm:text-[10px] uppercase font-black tracking-wider text-slate-500 mb-0.5 leading-snug">{t("Due Sales")}</p>
+            <h3 className="kpi-value font-black text-slate-900 font-mono tracking-tight">{formatCurrency(aggregateDeposits)}</h3>
           </div>
         </div>
 
         {/* Net Cumulative Balance Card */}
-        <div className="bg-slate-900 p-3.5 sm:p-5 rounded-2xl shadow-xl flex items-center gap-2.5 sm:gap-4">
+        <div className="bg-slate-900 p-3.5 sm:p-5 rounded-2xl shadow-xl flex items-center gap-3 sm:gap-4 kpi-card">
           <div className="w-10 h-10 sm:w-12 sm:h-12 bg-white/10 text-white rounded-xl flex items-center justify-center shrink-0">
             <Scale className="w-4 h-4 sm:w-5 sm:h-5 text-slate-300" />
           </div>
-          <div className="min-w-0">
-            <p className="text-[9px] sm:text-[10px] uppercase font-black tracking-wider text-white/50 mb-0.5 truncate">{t("Aggregate Revenue")}</p>
-            <h3 className="text-sm sm:text-lg font-black text-white font-mono tracking-tight truncate">{formatCurrency(cumulativeGrandTotal)}</h3>
+          <div className="min-w-0 flex-1">
+            <p className="text-[9px] sm:text-[10px] uppercase font-black tracking-wider text-white/50 mb-0.5 leading-snug">{t("Aggregate Revenue")}</p>
+            <h3 className="kpi-value font-black text-white font-mono tracking-tight">{formatCurrency(cumulativeGrandTotal)}</h3>
           </div>
         </div>
       </div>
 
       {/* Advanced Filter and Search Controls */}
-      <div className="bg-white p-5 rounded-2xl border border-slate-200/60 shadow-sm space-y-4">
+      <div className="bg-white p-5 rounded-2xl border border-slate-200/60 shadow-sm space-y-4 print:hidden">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-black uppercase tracking-wider text-slate-700">
+              {t("Sales Ledger")} ({selectedMonth === "all" ? formatNumber(selectedYear) : format(new Date(selectedYear, selectedMonth - 1, 1), "MMM yyyy")})
+            </span>
+          </div>
+          <YearMonthFilter
+            compact
+            selectedYear={selectedYear}
+            selectedMonth={selectedMonth}
+            onYearChange={(yr) => {
+              setSelectedYear(yr);
+              setStartDate("");
+              setEndDate("");
+            }}
+            onMonthChange={(m) => {
+              setSelectedMonth(m);
+              setStartDate("");
+              setEndDate("");
+            }}
+          />
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {/* Main search text query */}
           <div className="relative">
@@ -858,13 +911,14 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
         </div>
 
         {/* Clear filter triggers if active */}
-        {(startDate || endDate || searchQuery) && (
+        {(startDate || endDate || searchQuery || selectedMonth !== "all") && (
           <div className="flex justify-end pr-1">
             <button
               onClick={() => {
                 setSearchQuery("");
                 setStartDate("");
                 setEndDate("");
+                setSelectedMonth("all");
               }}
               className="text-xs font-black uppercase tracking-wider text-rose-600 hover:text-rose-700 cursor-pointer transition-colors"
             >

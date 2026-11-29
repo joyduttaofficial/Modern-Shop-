@@ -24,8 +24,9 @@ import {
   Printer
 } from "lucide-react";
 import { format, startOfMonth, endOfMonth, isWithinInterval, parseISO } from "date-fns";
-import { exportHtmlToPdf } from "@/src/lib/pdfExport";
+import { exportStructuredPdf } from "@/src/lib/pdfExport";
 import { isSuperAdminUser, canViewAllAmounts } from "@/src/lib/activityLogger";
+import AppLogo from "@/src/components/AppLogo";
 
 export default function SalarySheet({
   user,
@@ -242,108 +243,103 @@ export default function SalarySheet({
   };
 
   const exportToPDF = async () => {
-    const kpis = [
-      { label: "Base Payroll", value: canSeeAmounts ? `BDT ${totalBasePayroll.toLocaleString()}` : "***" },
-      { label: "Total Paid / Advance", value: canSeeAmounts ? `BDT ${netDisbursement.toLocaleString()}` : "***" },
-      { label: "Remaining Balance", value: canSeeAmounts ? `BDT ${totalRemainingPayrollDue.toLocaleString()}` : "***" }
-    ];
+    const sortedMonthTxs = [...monthTransactions].sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+    );
 
-    const kpiCardsHtml = kpis.map(k => `
-      <div style="flex: 1; background-color: #f9fafb; border: 1px solid #e5e7eb; border-top: 2px solid #334155; border-radius: 6px; padding: 10px 12px; margin-right: 12px;">
-        <div style="font-size: 9px; font-weight: 800; color: #6b7280; text-transform: uppercase; margin-bottom: 4px;">${k.label}</div>
-        <div style="font-size: 13px; font-weight: 800; color: #0f172a; font-family: monospace;">${k.value}</div>
-      </div>
-    `).join("");
-
-    const staffRowsHtml = filteredEmployeeBalances.map((emp) => `
-      <tr>
-        <td style="font-weight: 700; color: #0f172a;">${emp.name}</td>
-        <td>${emp.role}${emp.department ? ` (${emp.department})` : ""}</td>
-        <td style="text-align: right; font-weight: 700; font-family: monospace;">${canSeeAmounts ? `BDT ${emp.salary.toLocaleString()}` : "***"}</td>
-        <td style="text-align: right; font-weight: 700; color: #10b981; font-family: monospace;">${canSeeAmounts ? `BDT ${emp.totalPaid.toLocaleString()}` : "***"}</td>
-        <td style="text-align: right; font-weight: 700; color: #f59e0b; font-family: monospace;">${canSeeAmounts ? `BDT ${emp.remainingDue.toLocaleString()}` : "***"}</td>
-        <td style="text-align: center; font-weight: 800; font-size: 10px; text-transform: uppercase;">${emp.status}</td>
-      </tr>
-    `).join("");
-
-    const sortedMonthTxs = [...monthTransactions].sort((a,b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    const ledgerRowsHtml = sortedMonthTxs.map((tx) => `
-      <tr>
-        <td>${format(parseISO(tx.date), "dd MMM yyyy")}</td>
-        <td style="font-weight: 700; color: #0f172a;">${tx.subCategory}</td>
-        <td>${tx.category === "Staff Salary" ? "Salary Payment" : "Advance Disbursement"}</td>
-        <td>${tx.paymentMethod}</td>
-        <td style="text-align: right; font-weight: 800; color: #0f172a; font-family: monospace;">${canSeeAmounts ? `BDT ${tx.amount.toLocaleString()}` : "***"}</td>
-        <td>${tx.notes || "-"}</td>
-      </tr>
-    `).join("");
-
-    const htmlContent = `
-      <div style="font-size: 12px; color: #0f172a; line-height: 1.5;">
-        <!-- Header Banner -->
-        <div style="background-color: #0f172a; color: #ffffff; padding: 20px 24px; border-radius: 8px 8px 0 0;">
-          <h1 style="margin: 0 0 6px 0; font-size: 22px; font-weight: 900; letter-spacing: 0.5px; text-transform: uppercase; color: #ffffff;">MONTHLY PAYROLL RECONCILIATION</h1>
-          <p style="margin: 0 0 2px 0; font-size: 11px; color: #9ca3af;">Billing Period: ${monthLabelStr}</p>
-          <p style="margin: 0; font-size: 11px; color: #9ca3af;">Generated On: ${format(new Date(), "dd MMM yyyy, hh:mm a")}</p>
-        </div>
-        <div style="height: 4px; background-color: #0ea5e9; margin-bottom: 20px;"></div>
-
-        <!-- KPIs -->
-        <div style="margin-bottom: 24px;">
-          <h2 style="font-size: 11px; font-weight: 800; color: #4b5563; text-transform: uppercase; margin: 0 0 10px 0;">PAYROLL METRICS SUMMARY</h2>
-          <div style="display: flex;">
-            ${kpiCardsHtml}
-          </div>
-        </div>
-
-        <!-- Staff Table -->
-        <div style="margin-bottom: 24px;">
-          <h2 style="font-size: 11px; font-weight: 800; color: #4b5563; text-transform: uppercase; margin: 0 0 10px 0;">STAFF BALANCES & STATS</h2>
-          <table>
-            <thead>
-              <tr>
-                <th>Employee Name</th>
-                <th>Role / Department</th>
-                <th style="text-align: right;">Basic Salary</th>
-                <th style="text-align: right;">Paid to Date</th>
-                <th style="text-align: right;">Advance Given</th>
-                <th style="text-align: center;">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${staffRowsHtml}
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Journal Table -->
-        <div style="margin-bottom: 24px;">
-          <h2 style="font-size: 11px; font-weight: 800; color: #4b5563; text-transform: uppercase; margin: 0 0 10px 0;">RECENT PAYROLL LEDGER TRANSACTION JOURNAL</h2>
-          <table>
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Employee Target</th>
-                <th>Category</th>
-                <th>Payment Method</th>
-                <th style="text-align: right;">Amount Paid</th>
-                <th>Reference Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${ledgerRowsHtml}
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Footer -->
-        <div style="margin-top: 30px; font-size: 9px; color: #9ca3af; font-style: italic; text-align: center; border-top: 1px solid #f3f4f6; padding-top: 8px;">
-          Generated via Smart Payroll Management Ledger Client. Standard audit trails preserved.
-        </div>
-      </div>
-    `;
-
-    await exportHtmlToPdf(htmlContent, `Salary_Sheet_${selectedMonth}.pdf`);
+    await exportStructuredPdf({
+      fileName: `Salary_Sheet_${selectedMonth}.pdf`,
+      docType: "PAYROLL STATEMENT",
+      title: "MONTHLY PAYROLL RECONCILIATION",
+      subtitle: `Billing Period: ${monthLabelStr}`,
+      accentColor: "#0284c7",
+      orientation: "portrait",
+      company: {
+        companyName,
+        companyTagline,
+        companyLogoUrl,
+        companyPhone,
+        companyEmail,
+        companyAddress,
+        companyPoweredBy,
+      },
+      metaRight: [
+        { label: "Billing Period", value: monthLabelStr },
+        { label: "Staff Count", value: String(filteredEmployeeBalances.length) },
+        { label: "Generated", value: format(new Date(), "dd MMM yyyy, hh:mm a") },
+      ],
+      kpis: [
+        {
+          label: "Base Payroll",
+          value: canSeeAmounts ? `৳${totalBasePayroll.toLocaleString()}` : "***",
+          tone: "slate",
+        },
+        {
+          label: "Total Paid / Advance",
+          value: canSeeAmounts ? `৳${netDisbursement.toLocaleString()}` : "***",
+          tone: "emerald",
+        },
+        {
+          label: "Remaining Balance",
+          value: canSeeAmounts ? `৳${totalRemainingPayrollDue.toLocaleString()}` : "***",
+          tone: "amber",
+        },
+      ],
+      tables: [
+        {
+          title: `Staff Balances & Stats (${filteredEmployeeBalances.length})`,
+          accentColor: "#0284c7",
+          columns: [
+            { header: "Employee Name", width: "26%" },
+            { header: "Role / Department", width: "22%" },
+            { header: "Basic Salary", align: "right", mono: true },
+            { header: "Paid to Date", align: "right", mono: true },
+            { header: "Remaining / Adv", align: "right", mono: true },
+            { header: "Status", align: "center" },
+          ],
+          rows: filteredEmployeeBalances.map((emp) => [
+            { text: emp.name, bold: true },
+            `${emp.role}${emp.department ? ` (${emp.department})` : ""}`,
+            { text: canSeeAmounts ? `৳${emp.salary.toLocaleString()}` : "***", mono: true, align: "right" },
+            { text: canSeeAmounts ? `৳${emp.totalPaid.toLocaleString()}` : "***", mono: true, align: "right", color: "#047857", bold: true },
+            { text: canSeeAmounts ? `৳${emp.remainingDue.toLocaleString()}` : "***", mono: true, align: "right", color: "#b45309", bold: true },
+            { text: emp.status.toUpperCase(), align: "center", bold: true },
+          ]),
+          totalsRow: [
+            { text: `TOTAL (${filteredEmployeeBalances.length} STAFF)`, bold: true },
+            "",
+            { text: canSeeAmounts ? `৳${totalBasePayroll.toLocaleString()}` : "***", mono: true, align: "right", bold: true },
+            { text: canSeeAmounts ? `৳${netDisbursement.toLocaleString()}` : "***", mono: true, align: "right", bold: true, color: "#047857" },
+            { text: canSeeAmounts ? `৳${totalRemainingPayrollDue.toLocaleString()}` : "***", mono: true, align: "right", bold: true, color: "#b45309" },
+            "",
+          ],
+        },
+        {
+          title: `Payroll Ledger Transaction Journal (${sortedMonthTxs.length})`,
+          accentColor: "#0f172a",
+          columns: [
+            { header: "Date", mono: true, width: "13%" },
+            { header: "Employee Target", width: "22%" },
+            { header: "Category", width: "18%" },
+            { header: "Method", width: "12%" },
+            { header: "Amount Paid", align: "right", mono: true, width: "15%" },
+            { header: "Reference Notes", width: "20%" },
+          ],
+          rows: sortedMonthTxs.map((tx) => [
+            { text: format(parseISO(tx.date), "dd MMM yyyy"), mono: true },
+            { text: tx.subCategory || "-", bold: true },
+            tx.category === "Staff Salary" ? "Salary Payment" : "Advance / Adjustment",
+            tx.paymentMethod || "Cash",
+            { text: canSeeAmounts ? `৳${tx.amount.toLocaleString()}` : "***", mono: true, align: "right", bold: true },
+            tx.notes || "-",
+          ]),
+          emptyMessage: "No payroll ledger transactions recorded for this period.",
+        },
+      ],
+      showSignatures: true,
+      signatureLeft: "Prepared By (Accounts / HR)",
+      signatureRight: "Approved By (Managing Director)",
+    });
   };
 
   const exportToCSV = () => {
@@ -385,11 +381,7 @@ export default function SalarySheet({
           {/* Left: Branding & Info */}
           <div className="space-y-1.5 col-span-2">
             <div className="flex items-center gap-3">
-              {companyLogoUrl ? (
-                <img src={companyLogoUrl} alt="Logo" className="w-12 h-12 object-contain rounded-lg" referrerPolicy="no-referrer" />
-              ) : (
-                <img src="/logo.png" alt="Logo" className="w-12 h-12 object-contain rounded-lg border border-slate-100 p-0.5 bg-white" />
-              )}
+              <AppLogo src={companyLogoUrl} size="lg" rounded="lg" className="w-12 h-12" />
               <div>
                 <h1 className="text-2xl font-black text-slate-950 leading-none tracking-tight">{companyName.toUpperCase()}</h1>
                 <p className="text-slate-500 font-bold text-[10px] tracking-wide mt-1.5">{companyTagline}</p>
@@ -452,7 +444,7 @@ export default function SalarySheet({
           <div className="flex items-center gap-2 bg-white p-2 rounded-[24px] shadow-sm border border-gray-100">
             <button
               onClick={() => window.print()}
-              className="flex items-center gap-1.5 px-4 py-2 bg-white hover:bg-slate-55 text-slate-800 rounded-[16px] text-xs font-bold transition-all cursor-pointer border border-slate-200 shadow-sm"
+              className="flex items-center gap-1.5 px-4 py-2 bg-white hover:bg-slate-50 text-slate-800 rounded-[16px] text-xs font-bold transition-all cursor-pointer border border-slate-200 shadow-sm"
               title="Print standard monthly salary ledger"
             >
               <Printer className="w-3.5 h-3.5 text-slate-500" />
@@ -479,15 +471,15 @@ export default function SalarySheet({
       </header>
 
       {/* KPI Stats Panel */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Total Base Payroll */}
-        <div className="bg-white p-5 rounded-[24px] border border-gray-100 shadow-sm hover:shadow-md/40 transition-all flex items-center gap-4">
+        <div className="bg-white p-5 rounded-[24px] border border-gray-100 shadow-sm hover:shadow-md/40 transition-all flex items-center gap-4 kpi-card">
           <div className="w-12 h-12 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center shrink-0">
             <Users className="w-6 h-6" />
           </div>
-          <div>
-            <p className="text-[10px] uppercase font-bold tracking-widest text-gray-400 leading-none mb-1">Base Payroll</p>
-            <h3 className="text-xl font-bold text-gray-900 font-mono tracking-tight">
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] uppercase font-bold tracking-widest text-gray-400 leading-snug mb-1">Base Payroll</p>
+            <h3 className="kpi-value font-bold text-gray-900 font-mono tracking-tight">
               {canSeeAmounts ? formatCurrency(totalBasePayroll) : "***"}
             </h3>
             <span className="text-[9px] text-gray-400 font-semibold">{activeStaff.length} active employees</span>
@@ -495,13 +487,13 @@ export default function SalarySheet({
         </div>
 
         {/* Paid This Month */}
-        <div className="bg-white p-5 rounded-[24px] border border-gray-100 shadow-sm hover:shadow-md/40 transition-all flex items-center gap-4">
+        <div className="bg-white p-5 rounded-[24px] border border-gray-100 shadow-sm hover:shadow-md/40 transition-all flex items-center gap-4 kpi-card">
           <div className="w-12 h-12 bg-emerald-50 text-emerald-600 rounded-2xl flex items-center justify-center shrink-0">
             <CheckCircle className="w-6 h-6" />
           </div>
-          <div>
-            <p className="text-[10px] uppercase font-bold tracking-widest text-gray-400 leading-none mb-1">Total Paid / Advance</p>
-            <h3 className="text-xl font-bold text-emerald-600 font-mono tracking-tight">
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] uppercase font-bold tracking-widest text-gray-400 leading-snug mb-1">Total Paid / Advance</p>
+            <h3 className="kpi-value font-bold text-emerald-600 font-mono tracking-tight">
               {canSeeAmounts ? formatCurrency(netDisbursement) : "***"}
             </h3>
             <span className="text-[9px] text-emerald-700 font-semibold">{monthTransactions.length} payments recorded</span>
@@ -509,13 +501,13 @@ export default function SalarySheet({
         </div>
 
         {/* Remaining Due This Month */}
-        <div className="bg-white p-5 rounded-[24px] border border-gray-100 shadow-sm hover:shadow-md/40 transition-all flex items-center gap-4">
+        <div className="bg-white p-5 rounded-[24px] border border-gray-100 shadow-sm hover:shadow-md/40 transition-all flex items-center gap-4 kpi-card">
           <div className="w-12 h-12 bg-amber-50 text-amber-600 rounded-2xl flex items-center justify-center shrink-0">
             <TrendingDown className="w-5 h-5" />
           </div>
-          <div>
-            <p className="text-[10px] uppercase font-bold tracking-widest text-gray-400 leading-none mb-1">Remaining Due</p>
-            <h3 className="text-xl font-bold text-amber-600 font-mono tracking-tight">
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] uppercase font-bold tracking-widest text-gray-400 leading-snug mb-1">Remaining Due</p>
+            <h3 className="kpi-value font-bold text-amber-600 font-mono tracking-tight">
               {canSeeAmounts ? formatCurrency(totalRemainingPayrollDue) : "***"}
             </h3>
             <span className="text-[9px] text-gray-400 font-semibold">Balance to settle</span>
@@ -523,13 +515,13 @@ export default function SalarySheet({
         </div>
 
         {/* Net Monthly Outflow */}
-        <div className="bg-gray-950 p-5 rounded-[24px] shadow-sm flex items-center gap-4">
+        <div className="bg-gray-950 p-5 rounded-[24px] shadow-sm flex items-center gap-4 kpi-card">
           <div className="w-12 h-12 bg-white/10 text-white rounded-2xl flex items-center justify-center shrink-0">
             <Activity className="w-5 h-5 text-gray-200" />
           </div>
-          <div>
-            <p className="text-[10px] uppercase font-bold tracking-widest text-gray-400 leading-none mb-1">Net Cash Expense</p>
-            <h3 className="text-xl font-bold text-white font-mono tracking-tight">
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] uppercase font-bold tracking-widest text-gray-400 leading-snug mb-1">Net Cash Expense</p>
+            <h3 className="kpi-value font-bold text-white font-mono tracking-tight">
               {canSeeAmounts ? formatCurrency(netDisbursement) : "***"}
             </h3>
             <span className="text-[9px] text-gray-400 font-medium">Payroll out in {monthLabelStr}</span>
@@ -586,7 +578,7 @@ export default function SalarySheet({
                             )}
                           </div>
                           <div>
-                            <p className="font-bold text-gray-900 text-sm leading-none mb-1">{emp.name}</p>
+                            <p className="font-bold text-gray-900 text-sm leading-snug mb-1">{emp.name}</p>
                             <p className="text-[9px] font-bold text-gray-400 uppercase tracking-widest">{emp.role} {emp.department ? `• ${emp.department}` : ""}</p>
                             {(emp.baseOtherAdvance > 0 || emp.advanceReceived > 0) && (
                               <div className="flex items-center gap-1.5 mt-1 flex-wrap">

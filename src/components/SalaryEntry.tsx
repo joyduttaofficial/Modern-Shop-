@@ -299,44 +299,44 @@ export default function SalaryEntry({
       </header>
 
       {/* KPI Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+      <div className="grid grid-cols-1 min-[440px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3.5">
         {/* Card 1: Active Staff */}
-        <div className="bg-white p-4 rounded-3xl border border-slate-200/80 shadow-xs space-y-1">
+        <div className="bg-white p-4 rounded-3xl border border-slate-200/80 shadow-xs space-y-1 kpi-card">
           <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">সক্রিয় কর্মী</span>
-          <div className="text-xl font-black text-slate-900 font-mono">
+          <div className="kpi-value-dense font-black text-slate-900 font-mono">
             {employees.length} <span className="text-xs font-semibold text-slate-500">জন</span>
           </div>
           <p className="text-[10px] text-slate-400 font-bold">পে-রোল আর তালিকাভুক্ত</p>
         </div>
 
         {/* Card 2: Total Base Payroll */}
-        <div className="bg-white p-4 rounded-3xl border border-slate-200/80 shadow-xs space-y-1">
+        <div className="bg-white p-4 rounded-3xl border border-slate-200/80 shadow-xs space-y-1 kpi-card">
           <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">মাসিক মূল পে-রোল</span>
-          <div className="text-xl font-black text-slate-900 font-mono">
+          <div className="kpi-value-dense font-black text-slate-900 font-mono">
             {canSeeAmounts ? `৳${totalBasePayroll.toLocaleString()}` : "***"}
           </div>
           <p className="text-[10px] text-slate-400 font-bold">{monthDisplayName}</p>
         </div>
 
         {/* Card 3: Already Paid this Month */}
-        <div className="bg-white p-4 rounded-3xl border border-slate-200/80 shadow-xs space-y-1">
-          <div className="flex items-center justify-between">
+        <div className="bg-white p-4 rounded-3xl border border-slate-200/80 shadow-xs space-y-1 kpi-card">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider block">চলতি মাসে ইতোমধ্যে প্রদেয়</span>
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
           </div>
-          <div className="text-xl font-black text-emerald-700 font-mono">
+          <div className="kpi-value-dense font-black text-emerald-700 font-mono">
             {canSeeAmounts ? `৳${totalAlreadyPaidMonth.toLocaleString()}` : "***"}
           </div>
           <p className="text-[10px] text-slate-400 font-bold">বেতন ও অগ্রিম সমন্বিত</p>
         </div>
 
         {/* Card 4: Today's Total Entry (Highlighted) */}
-        <div className="bg-emerald-500/10 p-4 rounded-3xl border-2 border-emerald-400/80 shadow-xs space-y-1">
-          <div className="flex items-center justify-between">
+        <div className="bg-emerald-500/10 p-4 rounded-3xl border-2 border-emerald-400/80 shadow-xs space-y-1 kpi-card">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] font-black text-emerald-800 uppercase tracking-wider block">আজকের মোট এন্ট্রি</span>
-            <Coins className="w-3.5 h-3.5 text-emerald-600" />
+            <Coins className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
           </div>
-          <div className="text-2xl font-black text-emerald-700 font-mono">
+          <div className="kpi-value-dense font-black text-emerald-700 font-mono">
             ৳{totalEnteredToday.toLocaleString()}
           </div>
           <p className="text-[10px] text-emerald-800 font-bold">
@@ -345,12 +345,12 @@ export default function SalaryEntry({
         </div>
 
         {/* Card 5: Remaining Payroll Balance */}
-        <div className="bg-slate-900 text-white p-4 rounded-3xl border border-slate-800 shadow-xs space-y-1 col-span-2 sm:col-span-1">
-          <div className="flex items-center justify-between">
+        <div className="bg-slate-900 text-white p-4 rounded-3xl border border-slate-800 shadow-xs space-y-1 min-[440px]:col-span-2 md:col-span-1 kpi-card">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] font-black text-slate-300 uppercase tracking-wider block">অবশিষ্ট প্রদেয় বকেয়া</span>
-            <Clock className="w-3.5 h-3.5 text-amber-400" />
+            <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           </div>
-          <div className="text-xl font-black text-amber-400 font-mono">
+          <div className="kpi-value-dense font-black text-amber-400 font-mono">
             {canSeeAmounts ? `৳${netRemainingDue.toLocaleString()}` : "***"}
           </div>
           <p className="text-[10px] text-slate-400 font-bold">মাসিক ব্যালেন্স</p>

@@ -3,14 +3,17 @@ import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, increment, where, getDocs } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
 import { Supplier, Bank, UserRole, Transaction, SupplierTransaction, PurchaseItem, Product, StockLedgerEntry } from "@/src/types";
-import { cn, formatCurrency, computeDynamicPurchases, sortSuppliersByCode } from "@/src/lib/utils";
+import { cn, formatCurrency, computeDynamicPurchases, sortSuppliersByCode, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { 
-  Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw, Camera, CheckCircle2
+  Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw, Camera, CheckCircle2, ZoomIn, Loader2, Upload
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
 import ReceiptPhotoUploader from "@/src/components/ReceiptPhotoUploader";
 import SupplierPaymentSlipModal from "@/src/components/SupplierPaymentSlipModal";
+import PurchaseAttachmentUploader, { dataUrlToBlobUrl, formatBytesCompact } from "@/src/components/PurchaseAttachmentUploader";
+import { exportHtmlToPdf, escapePdfHtml } from "@/src/lib/pdfExport";
+import YearMonthFilter from "@/src/components/YearMonthFilter";
 
 export interface PurchaseModel {
   id?: string;
@@ -24,7 +27,10 @@ export interface PurchaseModel {
   writtenReturn?: number;
   paymentMethod: string;
   notes?: string;
-  invoicePhoto?: string; // base64 representation
+  invoicePhoto?: string; // legacy single base64 photo representation
+  invoicePhotos?: string[]; // compressed multiple invoice photos (base64)
+  invoicePdf?: string; // base64 PDF data URL
+  invoicePdfName?: string; // original PDF filename
   items?: PurchaseItem[]; // itemized purchase entries
   createdAt: string;
 }
@@ -58,7 +64,9 @@ export default function Purchase({
   const [writtenReturn, setWrittenReturn] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("Cash");
   const [notes, setNotes] = useState("");
-  const [invoicePhoto, setInvoicePhoto] = useState("");
+  const [invoicePhotos, setInvoicePhotos] = useState<string[]>([]);
+  const [invoicePdf, setInvoicePdf] = useState("");
+  const [invoicePdfName, setInvoicePdfName] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Itemized optional purchase items states
@@ -165,6 +173,14 @@ export default function Purchase({
 
   // Selected Purchase Modal state (for detail view)
   const [selectedPurchase, setSelectedPurchase] = useState<PurchaseModel | null>(null);
+  const [zoomedInvoicePhoto, setZoomedInvoicePhoto] = useState<string | null>(null);
+  const [showModalPdfPreview, setShowModalPdfPreview] = useState(false);
+  const [isEditingAttachments, setIsEditingAttachments] = useState(false);
+  const [editPhotos, setEditPhotos] = useState<string[]>([]);
+  const [editPdfDataUrl, setEditPdfDataUrl] = useState("");
+  const [editPdfName, setEditPdfName] = useState("");
+  const [isSavingAttachments, setIsSavingAttachments] = useState(false);
+  const [isExportingPoPdf, setIsExportingPoPdf] = useState(false);
 
   // Deletion Confirmation State
   const [purchaseToDelete, setPurchaseToDelete] = useState<PurchaseModel | null>(null);
@@ -172,6 +188,8 @@ export default function Purchase({
   const [paymentToDelete, setPaymentToDelete] = useState<SupplierTransaction | null>(null);
 
   // Search/Filters
+  const [selectedYear, setSelectedYear] = useState<number>(() => getDefaultFilterYear());
+  const [selectedMonth, setSelectedMonth] = useState<MonthFilterValue>("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [entriesLimit, setEntriesLimit] = useState(10);
 
@@ -200,54 +218,239 @@ export default function Purchase({
     }
   }, [viewState, subMenu, refNo]);
 
-  // Load Data
+  // Load Year/Month Scoped Purchases & Supplier Transactions
   useEffect(() => {
-    // 1. Snapshot for purchases
-    const qPurchases = query(collection(db, "purchases"), orderBy("createdAt", "desc"));
+    setLoading(true);
+    const { startStr, endStr } = getYearMonthFirestoreRange(selectedYear, selectedMonth);
+
+    const qPurchases = query(
+      collection(db, "purchases"),
+      where("date", ">=", startStr),
+      where("date", "<=", endStr),
+      orderBy("date", "desc")
+    );
     const unsubPurchases = onSnapshot(qPurchases, (snap) => {
-      setPurchases(snap.docs.map(d => ({ id: d.id, ...d.data() } as PurchaseModel)));
+      const list = snap.docs
+        .map(d => ({ id: d.id, ...d.data() } as PurchaseModel))
+        .filter(p => matchesYearMonth(p.date, selectedYear, selectedMonth))
+        .sort((a, b) => (b.createdAt || b.date || "").localeCompare(a.createdAt || a.date || ""));
+      setPurchases(list);
       setLoading(false);
     }, (error) => handleFirestoreError(error, OperationType.LIST, "purchases"));
 
-    // 2. Snapshot for suppliers
+    const qSTx = query(
+      collection(db, "supplierTransactions"),
+      where("date", ">=", startStr),
+      where("date", "<=", endStr),
+      orderBy("date", "desc")
+    );
+    const unsubSTx = onSnapshot(qSTx, (snap) => {
+      const list = snap.docs
+        .map(d => ({ id: d.id, ...d.data() } as SupplierTransaction))
+        .filter(t => matchesYearMonth(t.date, selectedYear, selectedMonth))
+        .sort((a, b) => (b.createdAt || b.date || "").localeCompare(a.createdAt || a.date || ""));
+      setSupplierTransactions(list);
+    }, (error) => handleFirestoreError(error, OperationType.LIST, "supplierTransactions"));
+
+    return () => {
+      unsubPurchases();
+      unsubSTx();
+    };
+  }, [selectedYear, selectedMonth]);
+
+  // Load Static Reference Collections (Suppliers & Banks)
+  useEffect(() => {
     const unsubSuppliers = onSnapshot(collection(db, "suppliers"), (snap) => {
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as Supplier));
       setSuppliers(sortSuppliersByCode(list));
     }, (error) => handleFirestoreError(error, OperationType.LIST, "suppliers"));
 
-    // 3. Snapshot for banks
     const unsubBanks = onSnapshot(collection(db, "banks"), (snap) => {
       setBanks(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank)));
     }, (error) => handleFirestoreError(error, OperationType.LIST, "banks"));
 
-    // 4. Snapshot for supplier transactions
-    const qSTx = query(collection(db, "supplierTransactions"), orderBy("createdAt", "desc"));
-    const unsubSTx = onSnapshot(qSTx, (snap) => {
-      setSupplierTransactions(snap.docs.map(d => ({ id: d.id, ...d.data() } as SupplierTransaction)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "supplierTransactions"));
-
     return () => {
-      unsubPurchases();
       unsubSuppliers();
       unsubBanks();
-      unsubSTx();
     };
   }, []);
 
-  // Handle invoice image file change
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      // Validate file size (limit base64 to around ~2MB to prevent Firestore limits issue)
-      if (file.size > 2 * 1024 * 1024) {
-        alert("Attached image is too large! Please choose an image smaller than 2MB.");
-        return;
+  const getPurchasePhotos = (p: PurchaseModel | null): string[] => {
+    if (!p) return [];
+    const list: string[] = [];
+    if (Array.isArray(p.invoicePhotos)) {
+      p.invoicePhotos.forEach((src) => {
+        if (src && !list.includes(src)) list.push(src);
+      });
+    }
+    if (p.invoicePhoto && !list.includes(p.invoicePhoto)) {
+      list.unshift(p.invoicePhoto);
+    }
+    return list;
+  };
+
+  const selectedPurchasePdfBlobUrl = React.useMemo(() => {
+    if (!selectedPurchase?.invoicePdf) return null;
+    return dataUrlToBlobUrl(selectedPurchase.invoicePdf);
+  }, [selectedPurchase?.invoicePdf]);
+
+  useEffect(() => {
+    return () => {
+      if (selectedPurchasePdfBlobUrl) {
+        URL.revokeObjectURL(selectedPurchasePdfBlobUrl);
       }
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setInvoicePhoto(reader.result as string);
+    };
+  }, [selectedPurchasePdfBlobUrl]);
+
+  const openPurchaseModal = (p: PurchaseModel) => {
+    const photos = getPurchasePhotos(p);
+    setSelectedPurchase(p);
+    setEditPhotos(photos);
+    setEditPdfDataUrl(p.invoicePdf || "");
+    setEditPdfName(p.invoicePdfName || "");
+    setIsEditingAttachments(false);
+    setShowModalPdfPreview(false);
+    setZoomedInvoicePhoto(null);
+  };
+
+  const handleSaveExistingAttachments = async () => {
+    if (!selectedPurchase?.id) return;
+    setIsSavingAttachments(true);
+    try {
+      const updates: Record<string, any> = {
+        invoicePhoto: editPhotos.length === 1 ? editPhotos[0] : "",
+        invoicePhotos: editPhotos.length > 1 ? editPhotos : [],
+        invoicePdf: editPdfDataUrl || "",
+        invoicePdfName: editPdfDataUrl ? editPdfName || "invoice.pdf" : "",
       };
-      reader.readAsDataURL(file);
+      await updateDoc(doc(db, "purchases", selectedPurchase.id), updates);
+      setSelectedPurchase({
+        ...selectedPurchase,
+        ...updates,
+      });
+      setIsEditingAttachments(false);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, "purchases");
+    } finally {
+      setIsSavingAttachments(false);
+    }
+  };
+
+  const handleDownloadPurchaseOrderPdf = async (p: PurchaseModel) => {
+    setIsExportingPoPdf(true);
+    try {
+      const sup = suppliers.find((s) => s.id === p.supplierId);
+      const supName = p.supplierName || sup?.name || "Unknown Supplier";
+      const itemsRows = (p.items || [])
+        .map(
+          (item, i) => `
+          <tr>
+            <td style="text-align:center;">${i + 1}</td>
+            <td><strong>${escapePdfHtml(item.productName)}</strong>${item.subCategory ? ` <span style="color:#64748b;font-size:9px;">(${escapePdfHtml(item.subCategory)})</span>` : ""}</td>
+            <td>${escapePdfHtml(item.category || "-")}</td>
+            <td style="text-align:right;" class="font-mono">${item.quantity} ${escapePdfHtml(item.unit)}</td>
+            <td style="text-align:right;" class="font-mono">৳${Number(item.unitPrice || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
+            <td style="text-align:right;" class="font-mono"><strong>৳${Number(item.totalAmount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</strong></td>
+          </tr>`
+        )
+        .join("");
+
+      const html = `
+        <div>
+          ${
+            itemsRows
+              ? `<div style="margin-bottom:14px;">
+                  <div style="font-size:11px;font-weight:800;color:#0f172a;text-transform:uppercase;border-left:4px solid #0284c7;padding-left:8px;margin-bottom:8px;">
+                    Itemized Purchase Breakdown (${(p.items || []).length} items)
+                  </div>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th style="width:36px;text-align:center;">#</th>
+                        <th>Product Description</th>
+                        <th>Category</th>
+                        <th style="text-align:right;">Qty</th>
+                        <th style="text-align:right;">Unit Price</th>
+                        <th style="text-align:right;">Line Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>${itemsRows}</tbody>
+                  </table>
+                </div>`
+              : `<div class="pdf-keep-together" style="padding:12px 14px;background:rgba(248,250,252,0.9);border:1px solid #cbd5e1;border-radius:8px;margin-bottom:14px;font-size:11px;color:#475569;">
+                  Direct supplier purchase invoice entry (summary bill without itemized line items).
+                </div>`
+          }
+
+          <div class="pdf-keep-together" style="display:flex;justify-content:flex-end;margin-top:8px;margin-bottom:16px;">
+            <div style="width:280px;background:rgba(248,250,252,0.94);border:1px solid #cbd5e1;border-radius:8px;padding:12px;">
+              <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:5px;">
+                <span style="color:#64748b;font-weight:600;">Gross Purchase Bill:</span>
+                <span style="font-weight:800;color:#0f172a;" class="font-mono">৳${Number(p.totalAmount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:5px;">
+                <span style="color:#64748b;font-weight:600;">Paid Amount:</span>
+                <span style="font-weight:800;color:#047857;" class="font-mono">৳${Number(p.paidAmount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
+              </div>
+              ${
+                (p.writtenReturn || 0) > 0
+                  ? `<div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:5px;">
+                      <span style="color:#64748b;font-weight:600;">Written Return:</span>
+                      <span style="font-weight:800;color:#b45309;" class="font-mono">৳${Number(p.writtenReturn || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
+                    </div>`
+                  : ""
+              }
+              <div style="display:flex;justify-content:space-between;border-top:1px dashed #cbd5e1;padding-top:6px;margin-top:6px;font-size:12px;">
+                <span style="font-weight:800;color:#0f172a;">Remaining Due:</span>
+                <span style="font-weight:900;color:${p.dueAmount > 0 ? "#be123c" : "#047857"};" class="font-mono">৳${Number(p.dueAmount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
+              </div>
+            </div>
+          </div>
+
+          ${
+            p.notes
+              ? `<div class="pdf-keep-together" style="margin-bottom:18px;padding:10px 12px;background:rgba(248,250,252,0.9);border:1px solid #e2e8f0;border-left:4px solid #0284c7;border-radius:6px;font-size:10.5px;color:#334155;">
+                  <strong>Notes / Remarks:</strong> ${escapePdfHtml(p.notes)}
+                </div>`
+              : ""
+          }
+
+          <div class="pdf-keep-together" style="display:flex;justify-content:space-between;margin-top:34px;padding:0 16px;">
+            <div style="width:170px;text-align:center;border-top:1px dashed #64748b;padding-top:5px;font-size:9.5px;font-weight:700;color:#475569;">Supplier / Representative</div>
+            <div style="width:170px;text-align:center;border-top:1px dashed #64748b;padding-top:5px;font-size:9.5px;font-weight:700;color:#475569;">Authorized Signature</div>
+          </div>
+        </div>
+      `;
+
+      await exportHtmlToPdf(html, `Purchase_${p.refNo || p.date}`, {
+        padHeader: {
+          docType: "PURCHASE INVOICE / ORDER",
+          title: `Ref No: ${p.refNo || "-"}`,
+          subtitle: `Purchase Date: ${p.date}`,
+          accentColor: "#0284c7",
+          metaRight: [
+            { label: "Invoice Date", value: p.date },
+            { label: "Method", value: p.paymentMethod || "Cash" },
+            { label: "Items", value: String((p.items || []).length) },
+          ],
+        },
+        partyDetails: {
+          heading: "SUPPLIER DETAILS / সরবরাহকারীর তথ্য",
+          name: supName,
+          badge: sup?.code || undefined,
+          accentColor: "#0284c7",
+          fields: [
+            { label: "Mobile / Phone", value: sup?.mobile || sup?.phone || "N/A", mono: true },
+            { label: "Email", value: sup?.email || "N/A" },
+            { label: "Country", value: sup?.country || "Bangladesh" },
+            { label: "Address", value: sup?.address || "N/A" },
+            { label: "Bill Total", value: `৳${Number(p.totalAmount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}`, mono: true },
+            { label: "Payment Status", value: p.dueAmount <= 0 ? "PAID / পরিশোধিত" : `DUE ৳${Number(p.dueAmount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}`, highlight: p.dueAmount <= 0 ? "green" : "red", mono: true },
+          ],
+        },
+      });
+    } finally {
+      setIsExportingPoPdf(false);
     }
   };
 
@@ -295,7 +498,9 @@ export default function Purchase({
         writtenReturn: returnVal,
         paymentMethod,
         notes: (notes + appendNotes + (returnVal > 0 ? ` (Auto-deducted purchase return: ৳${returnVal.toFixed(2)})` : "")).trim(),
-        invoicePhoto: invoicePhoto || "",
+        invoicePhoto: invoicePhotos.length === 1 ? invoicePhotos[0] : "",
+        ...(invoicePhotos.length > 1 ? { invoicePhotos } : {}),
+        ...(invoicePdf ? { invoicePdf, invoicePdfName: invoicePdfName || "invoice.pdf" } : {}),
         ...(validItems.length > 0 ? { items: validItems } : {}),
         createdAt: new Date().toISOString()
       };
@@ -437,7 +642,9 @@ export default function Purchase({
       setPaidAmount("");
       setWrittenReturn("");
       setNotes("");
-      setInvoicePhoto("");
+      setInvoicePhotos([]);
+      setInvoicePdf("");
+      setInvoicePdfName("");
       setRefNo("");
       setInrTotalAmount("");
       setInrPaidAmount("");
@@ -617,7 +824,9 @@ export default function Purchase({
       setSupplierId("");
       setTotalAmount("");
       setNotes("");
-      setInvoicePhoto("");
+      setInvoicePhotos([]);
+      setInvoicePdf("");
+      setInvoicePdfName("");
       setRefNo("");
       setViewState("list");
 
@@ -812,16 +1021,21 @@ export default function Purchase({
   const dynamicPurchases = computeDynamicPurchases(purchases, supplierTransactions, suppliers);
 
   const filteredPurchases = dynamicPurchases.filter((p) => {
+    if (!matchesYearMonth(p.date, selectedYear, selectedMonth)) return false;
     const text = (p.supplierName + p.refNo + (p.notes || "")).toLowerCase();
     return text.includes(searchTerm.toLowerCase());
   });
 
-  const purchaseReturns = supplierTransactions.filter(t => t.type === "return");
+  const purchaseReturns = supplierTransactions.filter(t => t.type === "return" && matchesYearMonth(t.date, selectedYear, selectedMonth));
   const filteredReturns = purchaseReturns.filter((r) => {
     const sName = suppliers.find(s => s.id === r.supplierId)?.name || "Unknown Supplier";
     const text = (sName + r.refNo + (r.notes || "")).toLowerCase();
     return text.includes(searchTerm.toLowerCase());
   });
+
+  const duePaymentsList = supplierTransactions.filter(
+    t => t.type === "payment" && matchesYearMonth(t.date, selectedYear, selectedMonth)
+  );
 
   // Export purchases list to CSV (Excel compatible)
   const handleExportCSV = () => {
@@ -875,6 +1089,14 @@ export default function Purchase({
               : (subMenu === "purchases" ? "View historical purchase bills and scan uploads" : subMenu === "returns" ? "Track outstanding return value adjustments or direct refunds" : "View historical payments made towards clearing supplier due balances")}
           </p>
         </div>
+        {viewState === "list" && (
+          <YearMonthFilter
+            selectedYear={selectedYear}
+            selectedMonth={selectedMonth}
+            onYearChange={setSelectedYear}
+            onMonthChange={setSelectedMonth}
+          />
+        )}
       </header>
 
       {/* Tab Switcher */}
@@ -1147,41 +1369,17 @@ export default function Purchase({
                       </div>
                     </div>
 
-                    <div>
-                      <label className="block text-sm font-semibold text-gray-700 mb-1 flex items-center justify-between">
-                        <span>Invoice Photo (Skip if none)</span>
-                        {invoicePhoto && (
-                          <button
-                            type="button"
-                            onClick={() => setInvoicePhoto("")}
-                            className="text-xs text-red-500 hover:underline cursor-pointer"
-                          >
-                            Clear
-                          </button>
-                        )}
-                      </label>
-                      <div className="flex items-center gap-3">
-                        <label className="flex-1 flex flex-col items-center justify-center p-3.5 border-2 border-dashed border-gray-200 hover:bg-slate-50 cursor-pointer rounded-2xl text-center group">
-                          <Image className="w-5 h-5 text-gray-400 group-hover:text-gray-600 mb-1" />
-                          <span className="text-xs text-gray-400 font-medium group-hover:text-gray-600">
-                            {invoicePhoto ? "Image selected" : "Click to select invoice photo"}
-                          </span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            onChange={handleFileChange}
-                            className="hidden"
-                          />
-                        </label>
-                        {invoicePhoto && (
-                          <img
-                            src={invoicePhoto}
-                            alt="Invoice Thumbnail"
-                            className="w-14 h-14 object-cover rounded-xl border border-gray-200 shadow-xs"
-                          />
-                        )}
-                      </div>
-                    </div>
+                    <PurchaseAttachmentUploader
+                      photos={invoicePhotos}
+                      pdfDataUrl={invoicePdf}
+                      pdfName={invoicePdfName}
+                      disabled={isSubmitting}
+                      onChange={({ photos, pdfDataUrl, pdfName }) => {
+                        setInvoicePhotos(photos);
+                        setInvoicePdf(pdfDataUrl);
+                        setInvoicePdfName(pdfName);
+                      }}
+                    />
                   </div>
                 </div>
 
@@ -1204,7 +1402,7 @@ export default function Purchase({
                         <p className="text-[11px] text-gray-500 font-medium">Add row-by-row item details to automatically track stock and update inventory reports.</p>
                       </div>
                     </div>
-                    <ChevronDown className={cn("w-5 h-5 text-gray-505 transition-transform duration-250", isItemsExpanded ? "rotate-180" : "")} />
+                    <ChevronDown className={cn("w-5 h-5 text-gray-500 transition-transform duration-250", isItemsExpanded ? "rotate-180" : "")} />
                   </button>
 
                   <AnimatePresence>
@@ -1222,7 +1420,7 @@ export default function Purchase({
                         ) : (
                           <div className="space-y-4 max-h-[350px] overflow-y-auto pr-1">
                             {purchaseItems.map((item, index) => (
-                              <div key={index} className="grid grid-cols-1 md:grid-cols-7 gap-2.5 p-3.5 bg-white rounded-2xl border border-slate-150 relative shadow-xs">
+                              <div key={index} className="grid grid-cols-1 md:grid-cols-7 gap-2.5 p-3.5 bg-white rounded-2xl border border-slate-200 relative shadow-xs">
                                 <div className="space-y-1 md:col-span-2">
                                   <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Product Name *</label>
                                   <input
@@ -1372,8 +1570,13 @@ export default function Purchase({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setViewState("list")}
-                    className="bg-slate-200 hover:bg-slate-300 text-gray-750 font-semibold py-3 px-10 rounded-xl transition-all cursor-pointer text-sm font-bold"
+                    onClick={() => {
+                      setInvoicePhotos([]);
+                      setInvoicePdf("");
+                      setInvoicePdfName("");
+                      setViewState("list");
+                    }}
+                    className="bg-slate-200 hover:bg-slate-300 text-gray-700 font-semibold py-3 px-10 rounded-xl transition-all cursor-pointer text-sm font-bold"
                   >
                     Cancel
                   </button>
@@ -1481,7 +1684,7 @@ export default function Purchase({
                           onClick={() => setAdjustType("due")}
                           className={cn(
                             "flex flex-col items-center justify-center p-3 rounded-xl border transition-all text-xs font-bold gap-1 text-center cursor-pointer",
-                            adjustType === "due" ? "border-sky-505 bg-sky-50 text-sky-750 shadow-xs" : "border-gray-200 text-gray-400 hover:border-gray-300"
+                            adjustType === "due" ? "border-sky-500 bg-sky-50 text-sky-700 shadow-xs" : "border-gray-200 text-gray-400 hover:border-gray-300"
                           )}
                         >
                           <Check className="w-4 h-4" />
@@ -1557,14 +1760,14 @@ export default function Purchase({
                   <button
                     type="submit"
                     disabled={isSubmitting}
-                    className="bg-amber-550 hover:bg-amber-600 text-white font-bold py-3 px-10 rounded-xl transition-all shadow-md cursor-pointer disabled:opacity-50 text-sm"
+                    className="bg-amber-600 hover:bg-amber-600 text-white font-bold py-3 px-10 rounded-xl transition-all shadow-md cursor-pointer disabled:opacity-50 text-sm"
                   >
                     {isSubmitting ? "Saving Return..." : "Save Product Return"}
                   </button>
                   <button
                     type="button"
                     onClick={() => setViewState("list")}
-                    className="bg-slate-200 hover:bg-slate-300 text-gray-750 font-semibold py-3 px-10 rounded-xl transition-all cursor-pointer text-sm font-bold"
+                    className="bg-slate-200 hover:bg-slate-300 text-gray-700 font-semibold py-3 px-10 rounded-xl transition-all cursor-pointer text-sm font-bold"
                   >
                     Cancel
                   </button>
@@ -1792,7 +1995,7 @@ export default function Purchase({
                       setPayReceiptPhotos([]);
                       setViewState("list");
                     }}
-                    className="bg-slate-200 hover:bg-slate-300 text-gray-750 font-semibold py-3 px-10 rounded-xl transition-all cursor-pointer text-sm"
+                    className="bg-slate-200 hover:bg-slate-300 text-gray-700 font-semibold py-3 px-10 rounded-xl transition-all cursor-pointer text-sm"
                   >
                     Cancel
                   </button>
@@ -1817,8 +2020,11 @@ export default function Purchase({
                       setSupplierId("");
                       setTotalAmount("");
                       setPaidAmount("");
+                      setWrittenReturn("");
                       setNotes("");
-                      setInvoicePhoto("");
+                      setInvoicePhotos([]);
+                      setInvoicePdf("");
+                      setInvoicePdfName("");
                       setRefNo("");
                       setViewState("form");
                     }}
@@ -1855,7 +2061,7 @@ export default function Purchase({
                     <button
                       type="button"
                       onClick={handlePrintList}
-                      className="bg-sky-600 hover:bg-sky-750 text-white text-xs font-semibold py-1.5 px-3 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer border border-sky-650"
+                      className="bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold py-1.5 px-3 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer border border-sky-600"
                     >
                       <Printer className="w-4 h-4" /> Print / Save PDF
                     </button>
@@ -1888,7 +2094,7 @@ export default function Purchase({
                         <th className="p-3.5 text-right flex-nowrap">Paid</th>
                         <th className="p-3.5 text-right font-bold">Due Amount</th>
                         <th className="p-3.5">Payment Method</th>
-                        <th className="p-3.5 text-center">Invoice Photo</th>
+                        <th className="p-3.5 text-center">Invoice Photo / PDF</th>
                         <th className="p-3.5 text-center">Actions</th>
                       </tr>
                     </thead>
@@ -1913,7 +2119,7 @@ export default function Purchase({
                             <td className="p-3.5 text-right font-medium text-green-600">
                               {formatCurrency(p.paidAmount)}
                             </td>
-                            <td className="p-3.5 text-right font-semibold text-red-650 font-mono">
+                            <td className="p-3.5 text-right font-semibold text-red-600 font-mono">
                               {formatCurrency(p.dueAmount)}
                             </td>
                             <td className="p-3.5">
@@ -1922,22 +2128,41 @@ export default function Purchase({
                               </span>
                             </td>
                             <td className="p-3.5 text-center">
-                              {p.invoicePhoto ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedPurchase(p)}
-                                  className="inline-flex items-center gap-1.5 text-xs text-blue-600 hover:underline font-bold cursor-pointer"
-                                >
-                                  <Eye className="w-3.5 h-3.5" /> View Photo
-                                </button>
-                              ) : (
-                                <span className="text-xs text-gray-400">No Photo</span>
-                              )}
+                              {(() => {
+                                const photosList = getPurchasePhotos(p);
+                                const hasPdf = Boolean(p.invoicePdf);
+                                if (photosList.length === 0 && !hasPdf) {
+                                  return <span className="text-xs text-gray-400">No File</span>;
+                                }
+                                return (
+                                  <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
+                                    {photosList.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openPurchaseModal(p)}
+                                        className="inline-flex items-center gap-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2 py-1 text-[11px] text-blue-700 font-bold cursor-pointer"
+                                      >
+                                        <Image className="w-3 h-3" />
+                                        {photosList.length > 1 ? `${photosList.length} Photos` : "Photo"}
+                                      </button>
+                                    )}
+                                    {hasPdf && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openPurchaseModal(p)}
+                                        className="inline-flex items-center gap-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2 py-1 text-[11px] text-rose-700 font-bold cursor-pointer"
+                                      >
+                                        <FileText className="w-3 h-3" /> PDF
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className="p-3.5 text-center space-x-2 whitespace-nowrap">
                               <button
                                 type="button"
-                                onClick={() => setSelectedPurchase(p)}
+                                onClick={() => openPurchaseModal(p)}
                                 title="Details"
                                 className="text-blue-500 hover:text-blue-700 inline-block p-1 hover:bg-blue-50 rounded cursor-pointer"
                               >
@@ -1948,7 +2173,7 @@ export default function Purchase({
                                   type="button"
                                   onClick={() => setPurchaseToDelete(p)}
                                   title="Delete"
-                                  className="text-red-550 hover:text-red-750 inline-block p-1 hover:bg-red-50 rounded cursor-pointer"
+                                  className="text-red-600 hover:text-red-700 inline-block p-1 hover:bg-red-50 rounded cursor-pointer"
                                 >
                                   <Trash2 className="w-4 h-4" />
                                 </button>
@@ -2044,7 +2269,7 @@ export default function Purchase({
                     <button
                       type="button"
                       onClick={handlePrintList}
-                      className="bg-sky-600 hover:bg-sky-750 text-white text-xs font-semibold py-1.5 px-3 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer border border-sky-650"
+                      className="bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold py-1.5 px-3 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer border border-sky-600"
                     >
                       <Printer className="w-4 h-4" /> Print / Save PDF
                     </button>
@@ -2102,7 +2327,7 @@ export default function Purchase({
                               <td className="p-3.5">
                                 <span className={cn(
                                   "px-2.5 py-1 rounded text-xs font-bold",
-                                  r.paymentMethod === "Due Adjusted" ? "bg-sky-50 text-sky-750 border border-sky-200" : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                  r.paymentMethod === "Due Adjusted" ? "bg-sky-50 text-sky-700 border border-sky-200" : "bg-emerald-50 text-emerald-700 border border-emerald-200"
                                 )}>
                                   {r.paymentMethod || "Due Adjusted"}
                                 </span>
@@ -2141,24 +2366,24 @@ export default function Purchase({
               className="space-y-6"
             >
               {/* Summary Metrics */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="p-5 bg-gradient-to-br from-emerald-600 to-teal-700 text-white rounded-3xl shadow-sm">
-                  <span className="text-xs uppercase font-extrabold text-emerald-100 tracking-wider block">Total Due Settled</span>
-                  <span className="text-2xl font-black font-mono mt-1 block">
-                    ৳{supplierTransactions.filter(t => t.type === "payment").reduce((acc, p) => acc + (p.totalAmount || 0), 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="p-5 bg-gradient-to-br from-emerald-600 to-teal-700 text-white rounded-3xl shadow-sm kpi-card">
+                  <span className="text-xs uppercase font-extrabold text-emerald-100 tracking-wider block">Total Due Settled ({selectedYear})</span>
+                  <span className="kpi-value font-black font-mono mt-1 block">
+                    ৳{duePaymentsList.reduce((acc, p) => acc + (p.totalAmount || 0), 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                   </span>
-                  <span className="text-xs text-emerald-100 font-medium mt-1 block">Historical due payments sum</span>
+                  <span className="text-xs text-emerald-100 font-medium mt-1 block">Selected period due payments sum</span>
                 </div>
-                <div className="p-5 bg-gradient-to-br from-amber-500 to-orange-600 text-white rounded-3xl shadow-sm">
+                <div className="p-5 bg-gradient-to-br from-amber-500 to-orange-600 text-white rounded-3xl shadow-sm kpi-card">
                   <span className="text-xs uppercase font-extrabold text-amber-100 tracking-wider block">Suppliers With Due Balance</span>
-                  <span className="text-2xl font-black font-mono mt-1 block">
+                  <span className="kpi-value font-black font-mono mt-1 block">
                     {suppliers.filter(s => (s.purchaseDue || 0) > 0).length} Suppliers
                   </span>
                   <span className="text-xs text-amber-100 font-medium mt-1 block">Pending outstanding accounts</span>
                 </div>
-                <div className="p-5 bg-gradient-to-br from-rose-500 to-pink-600 text-white rounded-3xl shadow-sm">
+                <div className="p-5 bg-gradient-to-br from-rose-500 to-pink-600 text-white rounded-3xl shadow-sm kpi-card sm:col-span-2 lg:col-span-1">
                   <span className="text-xs uppercase font-extrabold text-rose-100 tracking-wider block">Total Outstanding Due</span>
-                  <span className="text-2xl font-black font-mono mt-1 block">
+                  <span className="kpi-value font-black font-mono mt-1 block">
                     ৳{suppliers.reduce((acc, s) => acc + (s.purchaseDue || 0), 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                   </span>
                   <span className="text-xs text-rose-100 font-medium mt-1 block">Across all active suppliers</span>
@@ -2238,13 +2463,12 @@ export default function Purchase({
                         <tr>
                           <td colSpan={10} className="p-10 text-center text-gray-400">Loading due payments...</td>
                         </tr>
-                      ) : supplierTransactions.filter(t => t.type === "payment").length === 0 ? (
+                      ) : duePaymentsList.length === 0 ? (
                         <tr>
-                          <td colSpan={10} className="p-6 text-center text-gray-400">No due settlement payments recorded yet.</td>
+                          <td colSpan={10} className="p-6 text-center text-gray-400">No due settlement payments recorded for selected period.</td>
                         </tr>
                       ) : (
-                        supplierTransactions
-                          .filter(t => t.type === "payment")
+                        duePaymentsList
                           .filter(p => {
                             const sName = suppliers.find(s => s.id === p.supplierId)?.name || "Unknown Supplier";
                             const text = (sName + p.refNo + (p.notes || "") + (p.paymentMethod || "")).toLowerCase();
@@ -2341,19 +2565,20 @@ export default function Purchase({
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden border border-gray-100"
+              className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-gray-100"
             >
-              <div className="bg-[#00c0ef] text-white py-4 px-6 flex items-center justify-between">
+              <div className="bg-[#00c0ef] text-white py-4 px-6 flex items-center justify-between shrink-0">
                 <h3 className="text-lg font-bold">Purchase Order Overview</h3>
                 <button
+                  type="button"
                   onClick={() => setSelectedPurchase(null)}
-                  className="text-white/80 hover:text-white transition-colors"
+                  className="text-white/80 hover:text-white transition-colors cursor-pointer"
                 >
                   <X className="w-5 h-5 pointer-events-auto" />
                 </button>
               </div>
 
-              <div className="p-6 space-y-4">
+              <div className="p-6 space-y-4 overflow-y-auto flex-1">
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <span className="text-[10px] text-gray-400 uppercase font-black tracking-widest block">Supplier Name</span>
@@ -2425,34 +2650,212 @@ export default function Purchase({
                   </div>
                 )}
 
-                {selectedPurchase.invoicePhoto ? (
-                  <div>
-                    <span className="text-[10px] text-gray-400 uppercase font-black tracking-widest block mb-1">Attached Invoice Photo</span>
-                    <div className="border border-gray-200 rounded-2xl overflow-hidden shadow-inner bg-slate-100 flex items-center justify-center max-h-[220px]">
-                      <img
-                        src={selectedPurchase.invoicePhoto}
-                        alt="Invoice scan"
-                        referrerPolicy="no-referrer"
-                        className="object-contain max-h-[220px] w-full"
+                {/* Attached Invoice Photos & PDF Section */}
+                <div className="border border-slate-200 rounded-2xl p-3.5 bg-slate-50/50 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-gray-500 uppercase font-black tracking-widest">
+                      Invoice Photos &amp; PDF Attachments
+                    </span>
+                    {selectedPurchase.id && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!isEditingAttachments) {
+                            setEditPhotos(getPurchasePhotos(selectedPurchase));
+                            setEditPdfDataUrl(selectedPurchase.invoicePdf || "");
+                            setEditPdfName(selectedPurchase.invoicePdfName || "");
+                          }
+                          setIsEditingAttachments(!isEditingAttachments);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 cursor-pointer"
+                      >
+                        <Upload className="w-3 h-3 text-sky-600" />
+                        {isEditingAttachments ? "Cancel Edit" : "Add / Edit Files"}
+                      </button>
+                    )}
+                  </div>
+
+                  {isEditingAttachments ? (
+                    <div className="space-y-2.5">
+                      <PurchaseAttachmentUploader
+                        compact
+                        photos={editPhotos}
+                        pdfDataUrl={editPdfDataUrl}
+                        pdfName={editPdfName}
+                        disabled={isSavingAttachments}
+                        onChange={({ photos, pdfDataUrl, pdfName }) => {
+                          setEditPhotos(photos);
+                          setEditPdfDataUrl(pdfDataUrl);
+                          setEditPdfName(pdfName);
+                        }}
                       />
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={isSavingAttachments}
+                          onClick={handleSaveExistingAttachments}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {isSavingAttachments ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Check className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isSavingAttachments ? "Saving..." : "Save Attachments"}</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  <div className="text-center py-4 bg-slate-50 rounded-xl">
-                    <span className="text-xs text-gray-400 font-medium italic">No invoice photo captured/attached.</span>
-                  </div>
-                )}
+                  ) : (
+                    <>
+                      {(() => {
+                        const modalPhotos = getPurchasePhotos(selectedPurchase);
+                        const hasPdf = Boolean(selectedPurchase.invoicePdf);
+
+                        if (modalPhotos.length === 0 && !hasPdf) {
+                          return (
+                            <div className="text-center py-4 bg-white rounded-xl border border-dashed border-slate-200">
+                              <span className="text-xs text-gray-400 font-medium italic">
+                                No invoice photo or PDF attached. Click "Add / Edit Files" to attach.
+                              </span>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div className="space-y-3">
+                            {modalPhotos.length > 0 && (
+                              <div className={cn("grid gap-2.5", modalPhotos.length === 1 ? "grid-cols-1" : "grid-cols-2")}>
+                                {modalPhotos.map((src, idx) => (
+                                  <div
+                                    key={`${idx}-${src.slice(-16)}`}
+                                    className="group relative border border-gray-200 rounded-2xl overflow-hidden bg-white flex items-center justify-center max-h-[220px]"
+                                  >
+                                    <img
+                                      src={src}
+                                      alt={`Invoice scan #${idx + 1}`}
+                                      referrerPolicy="no-referrer"
+                                      onClick={() => setZoomedInvoicePhoto(src)}
+                                      className="object-contain max-h-[210px] w-full cursor-zoom-in"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => setZoomedInvoicePhoto(src)}
+                                      className="absolute bottom-2 right-2 rounded-lg bg-slate-900/75 text-white px-2 py-1 text-[10px] font-bold inline-flex items-center gap-1 opacity-90 hover:opacity-100 cursor-pointer"
+                                    >
+                                      <ZoomIn className="w-3 h-3" /> Zoom
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {hasPdf && (
+                              <div className="space-y-2">
+                                <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-white px-3 py-2.5">
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <div className="w-8 h-8 rounded-lg bg-rose-50 border border-rose-100 flex items-center justify-center shrink-0">
+                                      <FileText className="w-4 h-4 text-rose-600" />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-bold text-slate-800 truncate">
+                                        {selectedPurchase.invoicePdfName || "invoice.pdf"}
+                                      </p>
+                                      <p className="text-[10px] font-semibold text-slate-400">
+                                        Attached Invoice PDF • {formatBytesCompact(Math.floor((selectedPurchase.invoicePdf?.length || 0) * 0.75))}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {selectedPurchasePdfBlobUrl && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => setShowModalPdfPreview(!showModalPdfPreview)}
+                                          className="inline-flex items-center gap-1 rounded-lg bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 cursor-pointer"
+                                        >
+                                          <Eye className="w-3.5 h-3.5" />
+                                          {showModalPdfPreview ? "Hide PDF" : "View PDF"}
+                                        </button>
+                                        <a
+                                          href={selectedPurchasePdfBlobUrl}
+                                          download={selectedPurchase.invoicePdfName || `invoice_${selectedPurchase.refNo}.pdf`}
+                                          className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white px-2.5 py-1.5 text-[11px] font-bold"
+                                        >
+                                          <Download className="w-3.5 h-3.5" /> Download
+                                        </a>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {showModalPdfPreview && selectedPurchasePdfBlobUrl && (
+                                  <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-100 h-[340px]">
+                                    <iframe
+                                      src={selectedPurchasePdfBlobUrl}
+                                      title={selectedPurchase.invoicePdfName || "Invoice PDF"}
+                                      className="w-full h-full"
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </>
+                  )}
+                </div>
               </div>
 
-              <div className="bg-slate-50 px-6 py-4 flex justify-end">
+              <div className="bg-slate-50 px-6 py-4 flex items-center justify-between gap-3 shrink-0 border-t border-slate-100">
                 <button
+                  type="button"
+                  disabled={isExportingPoPdf}
+                  onClick={() => handleDownloadPurchaseOrderPdf(selectedPurchase)}
+                  className="inline-flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs uppercase px-4 py-2.5 rounded-xl transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {isExportingPoPdf ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>Save PO PDF</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSelectedPurchase(null)}
-                  className="bg-gray-900 text-white font-bold text-xs uppercase px-5 py-2.5 rounded-xl block transition-all"
+                  className="bg-gray-900 hover:bg-gray-800 text-white font-bold text-xs uppercase px-5 py-2.5 rounded-xl block transition-all cursor-pointer"
                 >
                   Dismiss
                 </button>
               </div>
             </motion.div>
+          </div>
+        )}
+
+        {/* Lightbox for zoomed invoice photo inside Overview Modal */}
+        {zoomedInvoicePhoto && (
+          <div
+            onClick={() => setZoomedInvoicePhoto(null)}
+            className="fixed inset-0 z-[70] bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-3xl w-full bg-white rounded-2xl p-3 shadow-2xl"
+            >
+              <button
+                type="button"
+                onClick={() => setZoomedInvoicePhoto(null)}
+                className="absolute -top-3 -right-3 rounded-full bg-slate-900 text-white p-1.5 shadow-lg hover:bg-red-600 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <img
+                src={zoomedInvoicePhoto}
+                alt="Zoomed Invoice"
+                className="w-full max-h-[82vh] object-contain rounded-xl bg-slate-50"
+              />
+            </div>
           </div>
         )}
 

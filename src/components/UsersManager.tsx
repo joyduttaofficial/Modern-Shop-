@@ -597,13 +597,13 @@ export default function UsersManager({
       </div>
 
       {successMsg && (
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="p-4 bg-teal-50 text-teal-800 border border-teal-150 rounded-2xl font-semibold text-sm">
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="p-4 bg-teal-50 text-teal-800 border border-teal-200 rounded-2xl font-semibold text-sm">
           {successMsg}
         </motion.div>
       )}
 
       {errorMsg && (
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="p-4 bg-rose-50 text-rose-800 border border-rose-150 rounded-2xl font-semibold text-sm">
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="p-4 bg-rose-50 text-rose-800 border border-rose-200 rounded-2xl font-semibold text-sm">
           {errorMsg}
         </motion.div>
       )}
@@ -1039,13 +1039,13 @@ export default function UsersManager({
                       setUserFormOpen(false);
                       clearUserForm();
                     }}
-                    className="px-5 py-3 bg-slate-100 text-slate-705 ml-3 font-semibold text-xs uppercase tracking-wider rounded-xl hover:bg-slate-200 transition-all cursor-pointer"
+                    className="px-5 py-3 bg-slate-100 text-slate-700 ml-3 font-semibold text-xs uppercase tracking-wider rounded-xl hover:bg-slate-200 transition-all cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="px-6 py-3 bg-slate-950 text-white font-bold text-xs uppercase tracking-wider rounded-xl hover:bg-slate-850 active:scale-95 transition-all flex items-center gap-1 cursor-pointer"
+                    className="px-6 py-3 bg-slate-950 text-white font-bold text-xs uppercase tracking-wider rounded-xl hover:bg-slate-900 active:scale-95 transition-all flex items-center gap-1 cursor-pointer"
                   >
                     <UserCheck className="w-4 h-4" /> Save User Access Settings
                   </button>
@@ -1064,7 +1064,7 @@ export default function UsersManager({
               <div className="absolute top-0 left-0 right-0 h-1.5 bg-indigo-900" />
               <div className="flex items-center justify-between mb-6 border-b border-indigo-50 pb-4">
                 <div className="flex items-center gap-2">
-                  <div className="p-2 bg-indigo-50 rounded-xl text-indigo-805">
+                  <div className="p-2 bg-indigo-50 rounded-xl text-indigo-800">
                     <Shield className="w-6 h-6" />
                   </div>
                   <div>
@@ -1335,8 +1335,8 @@ export default function UsersManager({
                       </span>
                     </div>
                     {selectedProfile.designation && (
-                      <p className="text-base font-bold text-slate-550 flex items-center justify-center md:justify-start gap-1">
-                        <Briefcase className="w-4 h-4 text-slate-450" />
+                      <p className="text-base font-bold text-slate-600 flex items-center justify-center md:justify-start gap-1">
+                        <Briefcase className="w-4 h-4 text-slate-400" />
                         {selectedProfile.designation} {selectedProfile.department && `• ${selectedProfile.department}`}
                       </p>
                     )}
@@ -1353,7 +1353,7 @@ export default function UsersManager({
                       <Mail className="w-4 h-4 text-slate-400 shrink-0" />
                       <div>
                         <p className="text-[9px] font-bold uppercase text-slate-400 tracking-wider">Primary Email / User ID</p>
-                        <p className="text-xs font-bold font-mono text-slate-805">{cleanEmailDisplay(selectedProfile.email)}</p>
+                        <p className="text-xs font-bold font-mono text-slate-800">{cleanEmailDisplay(selectedProfile.email)}</p>
                       </div>
                     </div>
 
@@ -1545,7 +1545,7 @@ export default function UsersManager({
                           <tr key={profileItem.id} className="hover:bg-slate-50/50 transition-colors group">
                             <td className="p-4 pl-6">
                               <div className="flex items-center gap-3">
-                                <div className="w-10 h-10 rounded-xl overflow-hidden bg-slate-50 border border-slate-150 relative shrink-0">
+                                <div className="w-10 h-10 rounded-xl overflow-hidden bg-slate-50 border border-slate-200 relative shrink-0">
                                   <img 
                                     src={profileItem.photoURL || `https://api.dicebear.com/7.x/adventurer/svg?seed=${encodeURIComponent(profileItem.displayName)}`} 
                                     alt={profileItem.displayName} 
@@ -1569,7 +1569,7 @@ export default function UsersManager({
                               </div>
                             </td>
                             <td className="p-4">
-                              <p className="font-semibold text-slate-805 leading-tight">{cleanEmailDisplay(profileItem.email)}</p>
+                              <p className="font-semibold text-slate-800 leading-tight">{cleanEmailDisplay(profileItem.email)}</p>
                               {profileItem.mobile && <p className="text-[10px] text-slate-400 leading-none mt-0.5">{profileItem.mobile}</p>}
                             </td>
                             <td className="p-4">
@@ -1594,7 +1594,7 @@ export default function UsersManager({
                             <td className="p-4 col-status">
                               <span className={cn(
                                 "flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider",
-                                (profileItem.status || "active") === "active" ? "text-teal-605" : "text-rose-505"
+                                (profileItem.status || "active") === "active" ? "text-teal-600" : "text-rose-500"
                               )}>
                                 <span className={cn(
                                   "w-1.5 h-1.5 rounded-full inline-block",
@@ -1607,7 +1607,7 @@ export default function UsersManager({
                               <div className="flex items-center justify-center gap-2">
                                 <button
                                   onClick={() => setSelectedProfile(profileItem)}
-                                  className="p-2 bg-slate-50 hover:bg-slate-100 hover:text-slate-900 border border-slate-150 rounded-xl text-slate-500 transition-colors pointer-cursor"
+                                  className="p-2 bg-slate-50 hover:bg-slate-100 hover:text-slate-900 border border-slate-200 rounded-xl text-slate-500 transition-colors pointer-cursor"
                                   title="View Credentials Profile"
                                 >
                                   <ChevronRight className="w-4 h-4" />
@@ -1632,7 +1632,7 @@ export default function UsersManager({
                                   ) : (
                                     <button
                                       onClick={() => setDeleteConfirmUserId(profileItem.id || "")}
-                                      className="p-2 hover:bg-red-50 hover:text-red-700 text-slate-350 border border-transparent hover:border-red-100 rounded-xl transition-colors pointer-cursor"
+                                      className="p-2 hover:bg-red-50 hover:text-red-700 text-slate-300 border border-transparent hover:border-red-100 rounded-xl transition-colors pointer-cursor"
                                       title="Revoke and Delete Access"
                                     >
                                       <Trash2 className="w-4 h-4" />
@@ -1656,7 +1656,7 @@ export default function UsersManager({
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* Left summary / standard roles list */}
               <div className="lg:col-span-1 space-y-4">
-                <div className="bg-white border border-slate-105 rounded-2xl p-5 shadow-sm">
+                <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-sm">
                   <h3 className="text-xs font-black text-slate-400 uppercase tracking-widest flex items-center gap-1.5 mb-3 leading-none">
                     <ShieldAlert className="w-4 h-4 text-slate-400" /> Built-in System Roles
                   </h3>
@@ -1665,7 +1665,7 @@ export default function UsersManager({
                   </p>
 
                   <div className="space-y-3">
-                    <div className="p-3.5 bg-slate-50 border border-slate-150 rounded-xl">
+                    <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
                       <div className="flex justify-between items-center mb-1">
                         <span className="text-xs font-black uppercase text-slate-900 tracking-wider">Administrator</span>
                         <span className="text-[9px] bg-slate-900 text-white font-extrabold px-1.5 py-0.5 rounded">CORE</span>
@@ -1685,17 +1685,17 @@ export default function UsersManager({
                       </p>
                     </div>
 
-                    <div className="p-3.5 bg-slate-50 border border-slate-150 rounded-xl">
+                    <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
                       <div className="flex justify-between items-center mb-1">
                         <span className="text-xs font-black uppercase text-blue-900 tracking-wider">Accountant Ledger Agent</span>
-                        <span className="text-[9px] bg-blue-105 text-blue-800 font-bold px-1.5 py-0.5 rounded uppercase">Preset</span>
+                        <span className="text-[9px] bg-blue-100 text-blue-800 font-bold px-1.5 py-0.5 rounded uppercase">Preset</span>
                       </div>
                       <p className="text-[10px] text-slate-400 font-semibold leading-tight">
                         Disbursals, purchases register, and financial ledger commands. Safe isolation from deleting cores.
                       </p>
                     </div>
 
-                    <div className="p-3.5 bg-slate-50 border border-slate-150 rounded-xl">
+                    <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
                       <div className="flex justify-between items-center mb-1">
                         <span className="text-xs font-black uppercase text-teal-900 tracking-wider">Sales Hub Staff</span>
                         <span className="text-[9px] bg-teal-100 text-teal-800 font-bold px-1.5 py-0.5 rounded uppercase">Preset</span>
@@ -1724,7 +1724,7 @@ export default function UsersManager({
                       {roles.map((r) => (
                         <div 
                           key={r.id} 
-                          className="p-4 border border-slate-150 rounded-2xl hover:border-indigo-150 hover:shadow-sm transition-all bg-white"
+                          className="p-4 border border-slate-200 rounded-2xl hover:border-indigo-200 hover:shadow-sm transition-all bg-white"
                         >
                           <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 mb-3 pb-3 border-b border-slate-100">
                             <div>
@@ -1779,7 +1779,7 @@ export default function UsersManager({
                                 ) : (
                                   <button
                                     onClick={() => setDeleteConfirmRoleId(r.id || "")}
-                                    className="p-1.5 hover:bg-red-55 hover:text-red-700 text-slate-350 border border-transparent hover:border-red-100 rounded-lg transition-colors cursor-pointer"
+                                    className="p-1.5 hover:bg-red-50 hover:text-red-700 text-slate-300 border border-transparent hover:border-red-100 rounded-lg transition-colors cursor-pointer"
                                     title="Delete Role"
                                   >
                                     <Trash2 className="w-4 h-4" />

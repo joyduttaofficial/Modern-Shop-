@@ -3,17 +3,19 @@ import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, where, getDocs, increment } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
 import { Supplier, SupplierTransaction, UserRole, Bank, Transaction } from "@/src/types";
-import { cn, formatCurrency, sortSuppliersByCode } from "@/src/lib/utils";
+import { cn, formatCurrency, sortSuppliersByCode, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { 
   Users, Plus, Trash2, CreditCard, History, Wallet, UserCircle, Landmark, X, Eye, Pencil, 
   Search, ArrowDownRight, ArrowUpRight, Check, CheckSquare, ClipboardList, Shield, ChevronDown,
   Printer, ArrowLeft, Receipt, Download, FileText, FileSpreadsheet, Camera, CheckCircle2
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { exportHtmlToPdf } from "@/src/lib/pdfExport";
+import { exportHtmlToPdf, escapePdfHtml } from "@/src/lib/pdfExport";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
 import ReceiptPhotoUploader from "@/src/components/ReceiptPhotoUploader";
 import SupplierPaymentSlipModal from "@/src/components/SupplierPaymentSlipModal";
+import YearMonthFilter from "@/src/components/YearMonthFilter";
+import AppLogo from "@/src/components/AppLogo";
 
 export default function Suppliers({
   user,
@@ -72,6 +74,8 @@ export default function Suppliers({
   const [status, setStatus] = useState<"active" | "inactive">("active");
 
   // Search State
+  const [selectedYear, setSelectedYear] = useState<number>(() => getDefaultFilterYear());
+  const [selectedMonth, setSelectedMonth] = useState<MonthFilterValue>("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [entriesLimit, setEntriesLimit] = useState(10);
 
@@ -395,32 +399,44 @@ export default function Suppliers({
     }
   };
 
-  // Load Initial Data
+  // Load Static Suppliers & Banks
   useEffect(() => {
-    // 1. Snapshot for suppliers
     const unsubSuppliers = onSnapshot(collection(db, "suppliers"), (snap) => {
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as Supplier));
       setSuppliers(sortSuppliersByCode(list));
       setLoading(false);
     }, (error) => handleFirestoreError(error, OperationType.LIST, "suppliers"));
 
-    // 2. Snapshot for banks
     const unsubBanks = onSnapshot(collection(db, "banks"), (snap) => {
       setBanks(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank)));
     }, (error) => handleFirestoreError(error, OperationType.LIST, "banks"));
 
-    // 3. Snapshot for transactions
-    const qTransactions = query(collection(db, "supplierTransactions"), orderBy("date", "desc"));
-    const unsubTransactions = onSnapshot(qTransactions, (snap) => {
-      setTransactions(snap.docs.map(d => ({ id: d.id, ...d.data() } as SupplierTransaction)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "supplierTransactions"));
-
     return () => {
       unsubSuppliers();
       unsubBanks();
-      unsubTransactions();
     };
   }, []);
+
+  // Load Year/Month Scoped Supplier Transactions
+  useEffect(() => {
+    const { startStr, endStr } = getYearMonthFirestoreRange(selectedYear, selectedMonth);
+    const qTransactions = query(
+      collection(db, "supplierTransactions"),
+      where("date", ">=", startStr),
+      where("date", "<=", endStr),
+      orderBy("date", "desc")
+    );
+    const unsubTransactions = onSnapshot(qTransactions, (snap) => {
+      const list = snap.docs
+        .map(d => ({ id: d.id, ...d.data() } as SupplierTransaction))
+        .filter(t => matchesYearMonth(t.date, selectedYear, selectedMonth));
+      setTransactions(list);
+    }, (error) => handleFirestoreError(error, OperationType.LIST, "supplierTransactions"));
+
+    return () => {
+      unsubTransactions();
+    };
+  }, [selectedYear, selectedMonth]);
 
   // Sync selected supplier in real-time when suppliers change
   useEffect(() => {
@@ -962,201 +978,206 @@ export default function Suppliers({
       const totalReturnsTotal = supReturns.reduce((acc, t) => acc + (t.totalAmount || 0), 0);
 
       const htmlContent = `
-        <div style="font-family: 'Inter', sans-serif; color: #0f172a; padding: 12px; max-width: 800px; margin: 0 auto;">
-          <!-- Header -->
-          <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #2563eb; padding-bottom: 12px; margin-bottom: 16px;">
-            <div>
-              <h1 style="font-size: 22px; font-weight: 800; color: #1e3a8a; margin: 0;">${companyName}</h1>
-              <p style="font-size: 11px; color: #64748b; margin: 2px 0;">${companyTagline}</p>
-              <p style="font-size: 10px; color: #475569; margin: 2px 0;">${companyAddress} | Tel: ${companyPhone} | Email: ${companyEmail}</p>
-            </div>
-            <div style="text-align: right;">
-              <h2 style="font-size: 15px; font-weight: 800; color: #0f172a; margin: 0; text-transform: uppercase;">SUPPLIER LEDGER STATEMENT</h2>
-              <p style="font-size: 10px; color: #64748b; margin: 4px 0 0 0;">Statement Date: ${new Date().toLocaleDateString('en-GB')}</p>
-            </div>
-          </div>
-
-          <!-- Supplier Overview Box -->
-          <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; margin-bottom: 16px;">
-            <h3 style="font-size: 13px; font-weight: 700; color: #1e293b; margin: 0 0 8px 0; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px;">
-              Supplier Details: ${selectedSupplier.name} (${selectedSupplier.code})
-            </h3>
-            <table style="width: 100%; font-size: 10px; border: none; background: transparent;">
-              <tr>
-                <td style="border: none; padding: 3px 0; width: 50%;"><strong>Mobile:</strong> ${selectedSupplier.mobile || 'N/A'}</td>
-                <td style="border: none; padding: 3px 0; width: 50%;"><strong>Email:</strong> ${selectedSupplier.email || 'N/A'}</td>
-              </tr>
-              <tr>
-                <td style="border: none; padding: 3px 0;"><strong>Country:</strong> ${selectedSupplier.country}</td>
-                <td style="border: none; padding: 3px 0;"><strong>Address:</strong> ${selectedSupplier.address || 'N/A'}</td>
-              </tr>
-            </table>
-          </div>
-
+        <div>
           <!-- Financial Summary Overview Grid -->
-          <h4 style="font-size: 11px; font-weight: 700; color: #334155; margin: 0 0 6px 0; text-transform: uppercase;">Financial Summary Overview</h4>
-          <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 10px;">
+          <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 0 0 6px 0; text-transform: uppercase; border-left: 4px solid #2563eb; padding-left: 8px;">Financial Summary Overview</h4>
+          <table style="width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 10px;">
             <thead>
-              <tr style="background-color: #1e293b; color: #ffffff;">
-                <th style="padding: 6px; text-align: left; background-color: #1e293b; color: #ffffff;">Opening Balance</th>
-                <th style="padding: 6px; text-align: right; background-color: #1e293b; color: #ffffff;">Gross Purchases</th>
-                <th style="padding: 6px; text-align: right; background-color: #1e293b; color: #ffffff;">Total Payments</th>
-                <th style="padding: 6px; text-align: right; background-color: #1e293b; color: #ffffff;">Purchase Returns</th>
-                <th style="padding: 6px; text-align: right; background-color: #1e293b; color: #ffffff;">Net Remaining Due</th>
+              <tr>
+                <th style="text-align: left;">Opening Balance</th>
+                <th style="text-align: right;">Gross Purchases</th>
+                <th style="text-align: right;">Total Payments</th>
+                <th style="text-align: right;">Purchase Returns</th>
+                <th style="text-align: right;">Net Remaining Due</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td style="padding: 6px; border: 1px solid #cbd5e1;">৳${finances.openingBalance.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                <td style="padding: 6px; border: 1px solid #cbd5e1; text-align: right; font-weight: 600;">৳${finances.grossPurchases.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                <td style="padding: 6px; border: 1px solid #cbd5e1; text-align: right; font-weight: 600; color: #15803d;">৳${finances.totalPayments.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                <td style="padding: 6px; border: 1px solid #cbd5e1; text-align: right; font-weight: 600; color: #b45309;">৳${finances.totalReturns.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                <td style="padding: 6px; border: 1px solid #cbd5e1; text-align: right; font-weight: 800; color: #b91c1c;">৳${finances.remainingDue.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                <td class="font-mono">৳${finances.openingBalance.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                <td class="font-mono" style="text-align: right; font-weight: 600;">৳${finances.grossPurchases.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                <td class="font-mono" style="text-align: right; font-weight: 600; color: #15803d;">৳${finances.totalPayments.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                <td class="font-mono" style="text-align: right; font-weight: 600; color: #b45309;">৳${finances.totalReturns.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                <td class="font-mono" style="text-align: right; font-weight: 800; color: #b91c1c;">৳${finances.remainingDue.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
               </tr>
             </tbody>
           </table>
 
           <!-- 1. Purchases Section -->
-          <h4 style="font-size: 11px; font-weight: 700; color: #334155; margin: 12px 0 6px 0; text-transform: uppercase;">1. Purchases Historical Ledger (${supPurchases.length})</h4>
-          <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 9px;">
+          <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 12px 0 6px 0; text-transform: uppercase; border-left: 4px solid #0284c7; padding-left: 8px;">1. Purchases Historical Ledger (${supPurchases.length})</h4>
+          <table style="width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 9.5px;">
             <thead>
-              <tr style="background-color: #0f172a; color: #ffffff;">
-                <th style="padding: 5px; background-color: #0f172a; color: #ffffff;">Date</th>
-                <th style="padding: 5px; background-color: #0f172a; color: #ffffff;">Ref No</th>
-                <th style="padding: 5px; text-align: right; background-color: #0f172a; color: #ffffff;">Total Amount (৳)</th>
-                <th style="padding: 5px; text-align: right; background-color: #0f172a; color: #ffffff;">Paid Amount (৳)</th>
-                <th style="padding: 5px; text-align: right; background-color: #0f172a; color: #ffffff;">Pending Due (৳)</th>
-                <th style="padding: 5px; background-color: #0f172a; color: #ffffff;">Notes</th>
+              <tr>
+                <th>Date</th>
+                <th>Ref No</th>
+                <th style="text-align: right;">Total Amount (৳)</th>
+                <th style="text-align: right;">Paid Amount (৳)</th>
+                <th style="text-align: right;">Pending Due (৳)</th>
+                <th>Notes</th>
               </tr>
             </thead>
             <tbody>
-              ${supPurchases.length === 0 ? '<tr><td colspan="6" style="padding: 6px; text-align: center; color: #94a3b8;">No purchase bills logged</td></tr>' :
+              ${supPurchases.length === 0 ? '<tr><td colspan="6" style="padding: 8px; text-align: center; color: #94a3b8;">No purchase bills logged</td></tr>' :
                 supPurchases.map(p => `
                   <tr>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1;">${p.date}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1; font-family: monospace;">${p.refNo}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: right; font-weight: 600;">৳${(p.totalAmount || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: right;">৳${(p.paidAmount || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: right; color: #b91c1c; font-weight: 600;">৳${(p.dueAmount || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1; color: #64748b;">${p.notes || '-'}</td>
+                    <td class="font-mono">${escapePdfHtml(p.date)}</td>
+                    <td class="font-mono">${escapePdfHtml(p.refNo)}</td>
+                    <td class="font-mono" style="text-align: right; font-weight: 600;">৳${(p.totalAmount || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                    <td class="font-mono" style="text-align: right;">৳${(p.paidAmount || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                    <td class="font-mono" style="text-align: right; color: #b91c1c; font-weight: 600;">৳${(p.dueAmount || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                    <td style="color: #64748b;">${escapePdfHtml(p.notes || '-')}</td>
                   </tr>
                 `).join('')
               }
             </tbody>
             <tfoot>
               <tr style="background-color: #f1f5f9; font-weight: 700; border-top: 2px solid #94a3b8;">
-                <td colspan="2" style="padding: 6px; border: 1px solid #cbd5e1; text-transform: uppercase;">Purchases Ledger Total (${supPurchases.length})</td>
-                <td style="padding: 6px; border: 1px solid #cbd5e1; text-align: right; color: #1e3a8a; font-weight: 800;">৳${totalPurchasesTotal.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                <td style="padding: 6px; border: 1px solid #cbd5e1; text-align: right; color: #15803d; font-weight: 800;">৳${totalPurchasesPaid.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                <td style="padding: 6px; border: 1px solid #cbd5e1; text-align: right; color: #b91c1c; font-weight: 800;">৳${totalPurchasesDue.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                <td style="padding: 6px; border: 1px solid #cbd5e1; color: #64748b;">Total Purchases</td>
+                <td colspan="2" style="padding: 6px; text-transform: uppercase;">Purchases Ledger Total (${supPurchases.length})</td>
+                <td class="font-mono" style="padding: 6px; text-align: right; color: #1e3a8a; font-weight: 800;">৳${totalPurchasesTotal.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                <td class="font-mono" style="padding: 6px; text-align: right; color: #15803d; font-weight: 800;">৳${totalPurchasesPaid.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                <td class="font-mono" style="padding: 6px; text-align: right; color: #b91c1c; font-weight: 800;">৳${totalPurchasesDue.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                <td style="padding: 6px; color: #64748b;">Total Purchases</td>
               </tr>
             </tfoot>
           </table>
 
           <!-- 2. Payments Section -->
-          <h4 style="font-size: 11px; font-weight: 700; color: #334155; margin: 12px 0 6px 0; text-transform: uppercase;">2. Payment Outflow Logs (${supPayments.length})</h4>
-          <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 9px;">
+          <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 12px 0 6px 0; text-transform: uppercase; border-left: 4px solid #059669; padding-left: 8px;">2. Payment Outflow Logs (${supPayments.length})</h4>
+          <table style="width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 9.5px;">
             <thead>
-              <tr style="background-color: #0f172a; color: #ffffff;">
-                <th style="padding: 5px; background-color: #0f172a; color: #ffffff;">Date</th>
-                <th style="padding: 5px; background-color: #0f172a; color: #ffffff;">Voucher/Ref No</th>
-                <th style="padding: 5px; background-color: #0f172a; color: #ffffff;">Payment Method</th>
-                <th style="padding: 5px; text-align: right; background-color: #0f172a; color: #ffffff;">Paid Amount (৳)</th>
-                <th style="padding: 5px; background-color: #0f172a; color: #ffffff;">Notes</th>
+              <tr>
+                <th>Date</th>
+                <th>Voucher/Ref No</th>
+                <th>Payment Method</th>
+                <th style="text-align: right;">Paid Amount (৳)</th>
+                <th>Notes</th>
               </tr>
             </thead>
             <tbody>
-              ${supPayments.length === 0 ? '<tr><td colspan="5" style="padding: 6px; text-align: center; color: #94a3b8;">No payment outflow logs recorded</td></tr>' :
+              ${supPayments.length === 0 ? '<tr><td colspan="5" style="padding: 8px; text-align: center; color: #94a3b8;">No payment outflow logs recorded</td></tr>' :
                 supPayments.map(p => `
                   <tr>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1;">${p.date}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1; font-family: monospace;">${p.refNo}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1;">${p.paymentMethod || 'Cash'}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: right; font-weight: 700; color: #15803d;">৳${(p.totalAmount || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1; color: #64748b;">${p.notes || '-'}</td>
+                    <td class="font-mono">${escapePdfHtml(p.date)}</td>
+                    <td class="font-mono">${escapePdfHtml(p.refNo)}</td>
+                    <td>${escapePdfHtml(p.paymentMethod || 'Cash')}</td>
+                    <td class="font-mono" style="text-align: right; font-weight: 700; color: #15803d;">৳${(p.totalAmount || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                    <td style="color: #64748b;">${escapePdfHtml(p.notes || '-')}</td>
                   </tr>
                 `).join('')
               }
             </tbody>
             <tfoot>
               <tr style="background-color: #f1f5f9; font-weight: 700; border-top: 2px solid #94a3b8;">
-                <td colspan="3" style="padding: 6px; border: 1px solid #cbd5e1; text-transform: uppercase;">Payments Outflow Total (${supPayments.length})</td>
-                <td style="padding: 6px; border: 1px solid #cbd5e1; text-align: right; color: #15803d; font-weight: 800;">৳${totalPaymentsTotal.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                <td style="padding: 6px; border: 1px solid #cbd5e1; color: #64748b;">Total Paid</td>
+                <td colspan="3" style="padding: 6px; text-transform: uppercase;">Payments Outflow Total (${supPayments.length})</td>
+                <td class="font-mono" style="padding: 6px; text-align: right; color: #15803d; font-weight: 800;">৳${totalPaymentsTotal.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                <td style="padding: 6px; color: #64748b;">Total Paid</td>
               </tr>
             </tfoot>
           </table>
 
           <!-- 3. Product Returns Section -->
-          <h4 style="font-size: 11px; font-weight: 700; color: #334155; margin: 12px 0 6px 0; text-transform: uppercase;">3. Product Returns History (${supReturns.length})</h4>
-          <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 9px;">
+          <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 12px 0 6px 0; text-transform: uppercase; border-left: 4px solid #d97706; padding-left: 8px;">3. Product Returns History (${supReturns.length})</h4>
+          <table style="width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 9.5px;">
             <thead>
-              <tr style="background-color: #0f172a; color: #ffffff;">
-                <th style="padding: 5px; background-color: #0f172a; color: #ffffff;">Date</th>
-                <th style="padding: 5px; background-color: #0f172a; color: #ffffff;">Return Ref No</th>
-                <th style="padding: 5px; background-color: #0f172a; color: #ffffff;">Adjustment Method</th>
-                <th style="padding: 5px; text-align: right; background-color: #0f172a; color: #ffffff;">Return Value (৳)</th>
-                <th style="padding: 5px; background-color: #0f172a; color: #ffffff;">Notes</th>
+              <tr>
+                <th>Date</th>
+                <th>Return Ref No</th>
+                <th>Adjustment Method</th>
+                <th style="text-align: right;">Return Value (৳)</th>
+                <th>Notes</th>
               </tr>
             </thead>
             <tbody>
-              ${supReturns.length === 0 ? '<tr><td colspan="5" style="padding: 6px; text-align: center; color: #94a3b8;">No product returns recorded</td></tr>' :
+              ${supReturns.length === 0 ? '<tr><td colspan="5" style="padding: 8px; text-align: center; color: #94a3b8;">No product returns recorded</td></tr>' :
                 supReturns.map(r => `
                   <tr>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1;">${r.date}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1; font-family: monospace;">${r.refNo}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1;">${r.paymentMethod || 'Due Adjusted'}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: right; font-weight: 700; color: #b45309;">৳${(r.totalAmount || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                    <td style="padding: 5px; border: 1px solid #cbd5e1; color: #64748b;">${r.notes || '-'}</td>
+                    <td class="font-mono">${escapePdfHtml(r.date)}</td>
+                    <td class="font-mono">${escapePdfHtml(r.refNo)}</td>
+                    <td>${escapePdfHtml(r.paymentMethod || 'Due Adjusted')}</td>
+                    <td class="font-mono" style="text-align: right; font-weight: 700; color: #b45309;">৳${(r.totalAmount || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                    <td style="color: #64748b;">${escapePdfHtml(r.notes || '-')}</td>
                   </tr>
                 `).join('')
               }
             </tbody>
             <tfoot>
               <tr style="background-color: #f1f5f9; font-weight: 700; border-top: 2px solid #94a3b8;">
-                <td colspan="3" style="padding: 6px; border: 1px solid #cbd5e1; text-transform: uppercase;">Product Returns Total (${supReturns.length})</td>
-                <td style="padding: 6px; border: 1px solid #cbd5e1; text-align: right; color: #b45309; font-weight: 800;">৳${totalReturnsTotal.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-                <td style="padding: 6px; border: 1px solid #cbd5e1; color: #64748b;">Total Returns</td>
+                <td colspan="3" style="padding: 6px; text-transform: uppercase;">Product Returns Total (${supReturns.length})</td>
+                <td class="font-mono" style="padding: 6px; text-align: right; color: #b45309; font-weight: 800;">৳${totalReturnsTotal.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                <td style="padding: 6px; color: #64748b;">Total Returns</td>
               </tr>
             </tfoot>
           </table>
 
           <!-- 4. Grand Reconciliation Box -->
-          <div style="background-color: #0f172a; color: #ffffff; border-radius: 8px; padding: 12px; margin-top: 16px;">
-            <h3 style="font-size: 12px; font-weight: 800; color: #38bdf8; margin: 0 0 6px 0; text-transform: uppercase;">ALL TOTAL GRAND BALANCE RECONCILIATION</h3>
-            <table style="width: 100%; border-collapse: collapse; font-size: 10px; color: #ffffff;">
-              <tr>
-                <td style="padding: 4px 0;">1. Opening Balance Amount:</td>
-                <td style="padding: 4px 0; text-align: right; font-weight: 600;">+ ৳${finances.openingBalance.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+          <div class="pdf-keep-together" style="background-color: #0f172a; color: #ffffff; border-radius: 8px; padding: 12px 14px; margin-top: 14px;">
+            <h3 style="font-size: 11px; font-weight: 800; color: #38bdf8; margin: 0 0 6px 0; text-transform: uppercase;">ALL TOTAL GRAND BALANCE RECONCILIATION</h3>
+            <table style="width: 100%; border-collapse: collapse; font-size: 10px; color: #ffffff; background: transparent;">
+              <tr style="background: transparent;">
+                <td style="padding: 4px 0; border: none; color: #e2e8f0;">1. Opening Balance Amount:</td>
+                <td class="font-mono" style="padding: 4px 0; border: none; text-align: right; font-weight: 600; color: #ffffff;">+ ৳${finances.openingBalance.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
               </tr>
-              <tr>
-                <td style="padding: 4px 0;">2. Gross Purchases Total:</td>
-                <td style="padding: 4px 0; text-align: right; font-weight: 600;">+ ৳${totalPurchasesTotal.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+              <tr style="background: transparent;">
+                <td style="padding: 4px 0; border: none; color: #e2e8f0;">2. Gross Purchases Total:</td>
+                <td class="font-mono" style="padding: 4px 0; border: none; text-align: right; font-weight: 600; color: #ffffff;">+ ৳${totalPurchasesTotal.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
               </tr>
-              <tr>
-                <td style="padding: 4px 0;">3. Total Payments Paid Out:</td>
-                <td style="padding: 4px 0; text-align: right; font-weight: 600; color: #4ade80;">- ৳${totalPaymentsTotal.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+              <tr style="background: transparent;">
+                <td style="padding: 4px 0; border: none; color: #e2e8f0;">3. Total Payments Paid Out:</td>
+                <td class="font-mono" style="padding: 4px 0; border: none; text-align: right; font-weight: 600; color: #4ade80;">- ৳${totalPaymentsTotal.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
               </tr>
-              <tr>
-                <td style="padding: 4px 0;">4. Total Returns Credited:</td>
-                <td style="padding: 4px 0; text-align: right; font-weight: 600; color: #fbbf24;">- ৳${totalReturnsTotal.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+              <tr style="background: transparent;">
+                <td style="padding: 4px 0; border: none; color: #e2e8f0;">4. Total Returns Credited:</td>
+                <td class="font-mono" style="padding: 4px 0; border: none; text-align: right; font-weight: 600; color: #fbbf24;">- ৳${totalReturnsTotal.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
               </tr>
-              <tr style="border-top: 1px solid #334155; font-size: 11px; font-weight: 800;">
-                <td style="padding: 6px 0; color: #38bdf8;">NET REMAINING OUTSTANDING DUE:</td>
-                <td style="padding: 6px 0; text-align: right; color: #f87171; font-size: 12px;">৳${finances.remainingDue.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+              <tr style="border-top: 1px solid #334155; font-size: 11px; font-weight: 800; background: transparent;">
+                <td style="padding: 6px 0 2px; border: none; color: #38bdf8;">NET REMAINING OUTSTANDING DUE:</td>
+                <td class="font-mono" style="padding: 6px 0 2px; border: none; text-align: right; color: #f87171; font-size: 12px;">৳${finances.remainingDue.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
               </tr>
             </table>
           </div>
 
-          <!-- Footer -->
-          <div style="margin-top: 20px; text-align: center; border-top: 1px solid #e2e8f0; padding-top: 8px; font-size: 9px; color: #94a3b8;">
-            Generated by ${companyName} Automated Management System • Confidential Supplier Profile Statement
+          <!-- Signatures -->
+          <div class="pdf-keep-together" style="display: flex; justify-content: space-between; margin-top: 32px; padding: 0 16px;">
+            <div style="width: 170px; text-align: center; border-top: 1px dashed #64748b; padding-top: 5px; font-size: 9.5px; font-weight: 700; color: #475569;">Supplier / Authorized Sign</div>
+            <div style="width: 170px; text-align: center; border-top: 1px dashed #64748b; padding-top: 5px; font-size: 9.5px; font-weight: 700; color: #475569;">Accounts / Manager Sign</div>
           </div>
         </div>
       `;
 
-      await exportHtmlToPdf(htmlContent, `Supplier_Statement_${selectedSupplier.name.replace(/\s+/g, '_')}_${selectedSupplier.code}.pdf`);
+      await exportHtmlToPdf(htmlContent, `Supplier_Statement_${selectedSupplier.name.replace(/\s+/g, '_')}_${selectedSupplier.code}.pdf`, {
+        company: {
+          companyName,
+          companyTagline,
+          companyLogoUrl,
+          companyPhone,
+          companyEmail,
+          companyAddress,
+        },
+        padHeader: {
+          docType: "SUPPLIER LEDGER STATEMENT",
+          title: selectedSupplier.name,
+          subtitle: `Supplier Code: ${selectedSupplier.code}`,
+          accentColor: "#2563eb",
+          metaRight: [
+            { label: "Statement Date", value: new Date().toLocaleDateString("en-GB") },
+            { label: "Purchases", value: String(supPurchases.length) },
+            { label: "Payments", value: String(supPayments.length) },
+          ],
+        },
+        partyDetails: {
+          heading: "SUPPLIER DETAILS / সরবরাহকারীর তথ্য",
+          name: selectedSupplier.name,
+          badge: selectedSupplier.code,
+          accentColor: "#2563eb",
+          fields: [
+            { label: "Mobile", value: selectedSupplier.mobile || selectedSupplier.phone || "N/A", mono: true },
+            { label: "Email", value: selectedSupplier.email || "N/A" },
+            { label: "Country", value: selectedSupplier.country || "Bangladesh" },
+            { label: "Address", value: selectedSupplier.address || "N/A" },
+            { label: "Account Status", value: (selectedSupplier.status || "active").toUpperCase(), highlight: selectedSupplier.status === "inactive" ? "amber" : "green" },
+            { label: "Net Remaining Due", value: `৳${finances.remainingDue.toLocaleString("en-US", { minimumFractionDigits: 2 })}`, highlight: finances.remainingDue > 0 ? "red" : "green", mono: true },
+          ],
+        },
+      });
     } catch (err) {
       console.error("PDF generation failed:", err);
       alert("Failed to export PDF statement. Please try again.");
@@ -1458,34 +1479,34 @@ export default function Suppliers({
             className="space-y-6 animate-in fade-in duration-300"
           >
             {/* Aggregate Summary Cards Section */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 print:hidden">
-              <div className="p-4 rounded-3xl bg-indigo-50/70 border border-indigo-150 shadow-sm">
+            <div className="grid grid-cols-1 min-[440px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4 print:hidden">
+              <div className="p-4 rounded-3xl bg-indigo-50/70 border border-indigo-200 shadow-sm kpi-card">
                 <p className="text-[10px] uppercase font-extrabold text-indigo-700 tracking-wider">Total Opening Balance</p>
-                <h3 className="text-xl font-black mt-1.5 text-indigo-950">{formatCurrency(aggregateFinances.opening)}</h3>
+                <h3 className="kpi-value-dense font-black mt-1.5 text-indigo-950 font-mono">{formatCurrency(aggregateFinances.opening)}</h3>
                 <p className="text-[10px] text-gray-500 mt-1">Initial ledger opening sum</p>
               </div>
 
-              <div className="p-4 rounded-3xl bg-blue-50/70 border border-blue-150 shadow-sm">
+              <div className="p-4 rounded-3xl bg-blue-50/70 border border-blue-200 shadow-sm kpi-card">
                 <p className="text-[10px] uppercase font-extrabold text-blue-700 tracking-wider">Total Purchases</p>
-                <h3 className="text-xl font-black mt-1.5 text-blue-950">{formatCurrency(aggregateFinances.purchases)}</h3>
+                <h3 className="kpi-value-dense font-black mt-1.5 text-blue-950 font-mono">{formatCurrency(aggregateFinances.purchases)}</h3>
                 <p className="text-[10px] text-gray-500 mt-1">Excl. opening balance</p>
               </div>
 
-              <div className="p-4 rounded-3xl bg-green-50/70 border border-green-150 shadow-sm">
+              <div className="p-4 rounded-3xl bg-green-50/70 border border-green-200 shadow-sm kpi-card">
                 <p className="text-[10px] uppercase font-extrabold text-emerald-700 tracking-wider">Total Paid Payments</p>
-                <h3 className="text-xl font-black mt-1.5 text-emerald-950">{formatCurrency(aggregateFinances.payments)}</h3>
+                <h3 className="kpi-value-dense font-black mt-1.5 text-emerald-950 font-mono">{formatCurrency(aggregateFinances.payments)}</h3>
                 <p className="text-[10px] text-gray-500 mt-1">Direct & downpayments total</p>
               </div>
 
-              <div className="p-4 rounded-3xl bg-yellow-50/70 border border-yellow-150 shadow-sm">
+              <div className="p-4 rounded-3xl bg-yellow-50/70 border border-yellow-200 shadow-sm kpi-card">
                 <p className="text-[10px] uppercase font-extrabold text-amber-800 tracking-wider">Total Returns</p>
-                <h3 className="text-xl font-black mt-1.5 text-amber-950">{formatCurrency(aggregateFinances.returns)}</h3>
+                <h3 className="kpi-value-dense font-black mt-1.5 text-amber-950 font-mono">{formatCurrency(aggregateFinances.returns)}</h3>
                 <p className="text-[10px] text-gray-500 mt-1">Returned items ledger amount</p>
               </div>
 
-              <div className="p-4 rounded-3xl bg-red-50/70 border border-red-150 shadow-sm">
+              <div className="p-4 rounded-3xl bg-red-50/70 border border-red-200 shadow-sm kpi-card min-[440px]:col-span-2 md:col-span-1">
                 <p className="text-[10px] uppercase font-extrabold text-red-700 tracking-wider">Total Due Amount</p>
-                <h3 className="text-xl font-black mt-1.5 text-red-950">{formatCurrency(aggregateFinances.due)}</h3>
+                <h3 className="kpi-value-dense font-black mt-1.5 text-red-950 font-mono">{formatCurrency(aggregateFinances.due)}</h3>
                 <p className="text-[10px] text-gray-500 mt-1">Opening + Purchases - Paid - Returns</p>
               </div>
             </div>
@@ -1508,19 +1529,28 @@ export default function Suppliers({
 
               {/* Filters & Grid Buttons */}
               <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-4 print:hidden">
-                <div className="flex items-center gap-2 text-sm text-gray-600">
-                  <span>Show</span>
-                  <select
-                    value={entriesLimit}
-                    onChange={(e) => setEntriesLimit(parseInt(e.target.value))}
-                    className="border border-gray-200 rounded-lg p-1.5 bg-gray-50 text-xs font-bold outline-none"
-                  >
-                    <option value={5}>5</option>
-                    <option value={10}>10</option>
-                    <option value={20}>20</option>
-                    <option value={50}>50</option>
-                  </select>
-                  <span>entries</span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-2 text-sm text-gray-600">
+                    <span>Show</span>
+                    <select
+                      value={entriesLimit}
+                      onChange={(e) => setEntriesLimit(parseInt(e.target.value))}
+                      className="border border-gray-200 rounded-lg p-1.5 bg-gray-50 text-xs font-bold outline-none"
+                    >
+                      <option value={5}>5</option>
+                      <option value={10}>10</option>
+                      <option value={20}>20</option>
+                      <option value={50}>50</option>
+                    </select>
+                    <span>entries</span>
+                  </div>
+                  <YearMonthFilter
+                    compact
+                    selectedYear={selectedYear}
+                    selectedMonth={selectedMonth}
+                    onYearChange={setSelectedYear}
+                    onMonthChange={setSelectedMonth}
+                  />
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
@@ -1534,7 +1564,7 @@ export default function Suppliers({
                   <button
                     type="button"
                     onClick={handlePrintList}
-                    className="bg-sky-600 hover:bg-sky-750 text-white text-xs font-semibold py-1.5 px-3 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer border border-sky-650"
+                    className="bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold py-1.5 px-3 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer border border-sky-600"
                   >
                     <Printer className="w-4 h-4" /> Print / Save PDF
                   </button>
@@ -1605,7 +1635,7 @@ export default function Suppliers({
                             <td className="p-3.5 text-right font-mono">
                               <span className={cn(
                                 "font-bold px-2 py-0.5 rounded text-xs",
-                                finances.remainingDue > 0 ? "text-red-650 bg-red-50/70" : "text-green-600 bg-green-50"
+                                finances.remainingDue > 0 ? "text-red-600 bg-red-50/70" : "text-green-600 bg-green-50"
                               )}>
                                 {formatCurrency(finances.remainingDue)}
                               </span>
@@ -1639,7 +1669,7 @@ export default function Suppliers({
                                     setViewState("profile");
                                   }}
                                   title="View Details"
-                                  className="p-1.5 text-blue-600 hover:text-blue-850 hover:bg-blue-50/70 rounded-lg transition-all cursor-pointer"
+                                  className="p-1.5 text-blue-600 hover:text-blue-800 hover:bg-blue-50/70 rounded-lg transition-all cursor-pointer"
                                 >
                                   <Eye className="w-4 h-4" />
                                 </button>
@@ -1659,7 +1689,7 @@ export default function Suppliers({
                                     type="button"
                                     onClick={() => setSupplierToDelete(s.id!)}
                                     title="Delete"
-                                    className="p-1.5 text-rose-600 hover:text-rose-850 hover:bg-rose-50 rounded-lg transition-all cursor-pointer"
+                                    className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-lg transition-all cursor-pointer"
                                   >
                                     <Trash2 className="w-4 h-4" />
                                   </button>
@@ -1764,7 +1794,7 @@ export default function Suppliers({
                 const isIndian = selectedSupplier.country === "India";
                 return (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mt-6">
-                    <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-120 shadow-sm">
+                    <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 shadow-sm">
                       <p className="text-[10px] uppercase font-extrabold text-indigo-700 tracking-wider">Opening Balance</p>
                       <h3 className="text-xl font-black mt-1.5 text-indigo-950">
                         {formatCurrency(finances.openingBalance)}
@@ -1774,9 +1804,9 @@ export default function Suppliers({
                           </span>
                         )}
                       </h3>
-                      <p className="text-[10px] text-gray-455 mt-1">Opening ledger balance</p>
+                      <p className="text-[10px] text-gray-500 mt-1">Opening ledger balance</p>
                     </div>
-                    <div className="p-4 rounded-2xl bg-blue-50/70 border border-blue-120 shadow-sm">
+                    <div className="p-4 rounded-2xl bg-blue-50/70 border border-blue-200 shadow-sm">
                       <p className="text-[10px] uppercase font-extrabold text-blue-700 tracking-wider">Total Purchase</p>
                       <h3 className="text-xl font-black mt-1.5 text-blue-950">
                         {formatCurrency(finances.grossPurchases)}
@@ -1786,9 +1816,9 @@ export default function Suppliers({
                           </span>
                         )}
                       </h3>
-                      <p className="text-[10px] text-gray-455 mt-1">Opening + Purchases</p>
+                      <p className="text-[10px] text-gray-500 mt-1">Opening + Purchases</p>
                     </div>
-                    <div className="p-4 rounded-2xl bg-green-50/70 border border-green-120 shadow-sm">
+                    <div className="p-4 rounded-2xl bg-green-50/70 border border-green-200 shadow-sm">
                       <p className="text-[10px] uppercase font-extrabold text-[#00a65a] tracking-wider">Total Payments</p>
                       <h3 className="text-xl font-black mt-1.5 text-[#00a65a]">
                         {formatCurrency(finances.totalPayments)}
@@ -1798,9 +1828,9 @@ export default function Suppliers({
                           </span>
                         )}
                       </h3>
-                      <p className="text-[10px] text-gray-455 mt-1">Direct + Downpayments</p>
+                      <p className="text-[10px] text-gray-500 mt-1">Direct + Downpayments</p>
                     </div>
-                    <div className="p-4 rounded-2xl bg-yellow-50/70 border border-yellow-120 shadow-sm">
+                    <div className="p-4 rounded-2xl bg-yellow-50/70 border border-yellow-200 shadow-sm">
                       <p className="text-[10px] uppercase font-extrabold text-amber-700 tracking-wider">Purchase Returns</p>
                       <h3 className="text-xl font-black mt-1.5 text-amber-950">
                         {formatCurrency(finances.totalReturns)}
@@ -1810,11 +1840,11 @@ export default function Suppliers({
                           </span>
                         )}
                       </h3>
-                      <p className="text-[10px] text-gray-455 mt-1">Returned or adjusted</p>
+                      <p className="text-[10px] text-gray-500 mt-1">Returned or adjusted</p>
                     </div>
-                    <div className="p-4 rounded-2xl bg-red-50/70 border border-red-120 shadow-sm">
-                      <p className="text-[10px] uppercase font-extrabold text-red-650 tracking-wider">Total Due Amount</p>
-                      <h3 className="text-xl font-black mt-1.5 text-red-650">
+                    <div className="p-4 rounded-2xl bg-red-50/70 border border-red-200 shadow-sm">
+                      <p className="text-[10px] uppercase font-extrabold text-red-600 tracking-wider">Total Due Amount</p>
+                      <h3 className="text-xl font-black mt-1.5 text-red-600">
                         {formatCurrency(finances.remainingDue)}
                         {isIndian && (
                           <span className="block text-xs font-bold text-rose-600 mt-0.5 font-mono">
@@ -1822,7 +1852,7 @@ export default function Suppliers({
                           </span>
                         )}
                       </h3>
-                      <p className="text-[10px] text-gray-455 mt-1">Net pending due balance</p>
+                      <p className="text-[10px] text-gray-500 mt-1">Net pending due balance</p>
                     </div>
                   </div>
                 );
@@ -1889,7 +1919,14 @@ export default function Suppliers({
                   );
                 })()}
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <YearMonthFilter
+                    compact
+                    selectedYear={selectedYear}
+                    selectedMonth={selectedMonth}
+                    onYearChange={setSelectedYear}
+                    onMonthChange={setSelectedMonth}
+                  />
                   <button
                     onClick={handleExportProfilePDF}
                     disabled={isExportingPdf}
@@ -2256,43 +2293,43 @@ export default function Suppliers({
                               Consolidated ledger total factoring opening balance, purchases, payments, and product returns.
                             </p>
                           </div>
-                          <div className="bg-slate-800/90 px-5 py-3 rounded-2xl border border-slate-700 text-right shadow-inner min-w-[200px]">
+                          <div className="bg-slate-800/90 px-5 py-3 rounded-2xl border border-slate-700 text-left sm:text-right shadow-inner w-full sm:w-auto sm:min-w-[200px] kpi-card">
                             <p className="text-[10px] uppercase font-extrabold text-slate-400 tracking-wider">Net Outstanding Due</p>
-                            <p className={cn("text-2xl font-black font-mono mt-0.5", finances.remainingDue > 0 ? "text-red-400" : "text-emerald-400")}>
+                            <p className={cn("kpi-value-lg font-black font-mono mt-0.5", finances.remainingDue > 0 ? "text-red-400" : "text-emerald-400")}>
                               {formatCurrency(finances.remainingDue)}
                             </p>
                           </div>
                         </div>
 
                         {/* Breakdown Grid */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                          <div className="bg-slate-800/70 p-4 rounded-2xl border border-slate-700/70">
+                        <div className="grid grid-cols-1 min-[440px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
+                          <div className="bg-slate-800/70 p-4 rounded-2xl border border-slate-700/70 kpi-card">
                             <p className="text-[10px] uppercase font-extrabold text-indigo-300 tracking-wider">1. Opening Balance</p>
-                            <p className="text-lg font-black text-white mt-1">{formatCurrency(finances.openingBalance)}</p>
+                            <p className="kpi-value-dense font-black text-white mt-1 font-mono">{formatCurrency(finances.openingBalance)}</p>
                             <p className="text-[10px] text-slate-400 mt-1">Starting ledger balance</p>
                           </div>
 
-                          <div className="bg-slate-800/70 p-4 rounded-2xl border border-slate-700/70">
+                          <div className="bg-slate-800/70 p-4 rounded-2xl border border-slate-700/70 kpi-card">
                             <p className="text-[10px] uppercase font-extrabold text-blue-300 tracking-wider">2. (+) Gross Purchases</p>
-                            <p className="text-lg font-black text-blue-300 mt-1">{formatCurrency(totalPurchasesTotal)}</p>
+                            <p className="kpi-value-dense font-black text-blue-300 mt-1 font-mono">{formatCurrency(totalPurchasesTotal)}</p>
                             <p className="text-[10px] text-slate-400 mt-1">+ Total purchases value</p>
                           </div>
 
-                          <div className="bg-slate-800/70 p-4 rounded-2xl border border-slate-700/70">
+                          <div className="bg-slate-800/70 p-4 rounded-2xl border border-slate-700/70 kpi-card">
                             <p className="text-[10px] uppercase font-extrabold text-emerald-300 tracking-wider">3. (-) Total Payments</p>
-                            <p className="text-lg font-black text-emerald-400 mt-1">{formatCurrency(totalPaymentsTotal)}</p>
+                            <p className="kpi-value-dense font-black text-emerald-400 mt-1 font-mono">{formatCurrency(totalPaymentsTotal)}</p>
                             <p className="text-[10px] text-slate-400 mt-1">- Total cash/bank paid</p>
                           </div>
 
-                          <div className="bg-slate-800/70 p-4 rounded-2xl border border-slate-700/70">
+                          <div className="bg-slate-800/70 p-4 rounded-2xl border border-slate-700/70 kpi-card">
                             <p className="text-[10px] uppercase font-extrabold text-amber-300 tracking-wider">4. (-) Product Returns</p>
-                            <p className="text-lg font-black text-amber-300 mt-1">{formatCurrency(totalReturnsTotal)}</p>
+                            <p className="kpi-value-dense font-black text-amber-300 mt-1 font-mono">{formatCurrency(totalReturnsTotal)}</p>
                             <p className="text-[10px] text-slate-400 mt-1">- Return credits adjusted</p>
                           </div>
 
-                          <div className="bg-red-950/50 p-4 rounded-2xl border border-red-800/70">
+                          <div className="bg-red-950/50 p-4 rounded-2xl border border-red-800/70 kpi-card min-[440px]:col-span-2 md:col-span-1">
                             <p className="text-[10px] uppercase font-extrabold text-red-300 tracking-wider">5. (=) Final Net Due</p>
-                            <p className="text-lg font-black text-red-400 mt-1">{formatCurrency(finances.remainingDue)}</p>
+                            <p className="kpi-value-dense font-black text-red-400 mt-1 font-mono">{formatCurrency(finances.remainingDue)}</p>
                             <p className="text-[10px] text-red-300/80 mt-1">Pending net payable</p>
                           </div>
                         </div>
@@ -2455,7 +2492,7 @@ export default function Suppliers({
                                   </div>
                                 </div>
 
-                                <div className="text-[10px] text-amber-900 font-semibold leading-normal pt-1.5 flex flex-col gap-1.5 bg-white/80 p-3 rounded-xl border border-amber-150">
+                                <div className="text-[10px] text-amber-900 font-semibold leading-normal pt-1.5 flex flex-col gap-1.5 bg-white/80 p-3 rounded-xl border border-amber-200">
                                   <div className="grid grid-cols-3 gap-2 text-center">
                                     <div className="bg-amber-50/50 p-1.5 rounded-lg border border-amber-100">
                                       <span className="text-[9px] uppercase font-bold text-gray-500 block">Total in BDT</span>
@@ -2513,7 +2550,7 @@ export default function Suppliers({
                                   </div>
                                 </div>
 
-                                <div className="text-[10px] text-amber-900 bg-white/80 p-2.5 rounded-xl border border-amber-150 flex items-center justify-between">
+                                <div className="text-[10px] text-amber-900 bg-white/80 p-2.5 rounded-xl border border-amber-200 flex items-center justify-between">
                                   <span>Outstanding Supplier Due:</span>
                                   <span className="font-mono font-bold">
                                     ৳{finances.remainingDue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (₹{finances.remainingDueINR.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} INR)
@@ -2737,7 +2774,7 @@ export default function Suppliers({
                         )}
 
                         {activeModal === "addReturn" && (
-                          <div className="flex items-start gap-2.5 bg-sky-50 text-sky-850 font-medium text-xs p-3.5 rounded-2xl border border-sky-100 shadow-xs">
+                          <div className="flex items-start gap-2.5 bg-sky-50 text-sky-800 font-medium text-xs p-3.5 rounded-2xl border border-sky-100 shadow-xs">
                             <input
                               type="checkbox"
                               id="modalAdjustDueCheckbox"
@@ -2851,23 +2888,7 @@ export default function Suppliers({
 
                       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center border-b border-slate-200 pb-6 gap-4">
                         <div className="flex items-center gap-4">
-                          {companyLogoUrl ? (
-                            <img 
-                              src={companyLogoUrl} 
-                              alt="Logo" 
-                              className="w-16 h-16 rounded-2xl object-contain border border-slate-200 p-1.5 shadow-xs bg-white shrink-0" 
-                              referrerPolicy="no-referrer"
-                              onError={(e) => {
-                                (e.target as HTMLImageElement).src = "/logo.png";
-                              }}
-                            />
-                          ) : (
-                            <img 
-                              src="/logo.png" 
-                              alt="Logo" 
-                              className="w-16 h-16 rounded-2xl object-contain border border-slate-200 p-1.5 shadow-xs bg-white shrink-0" 
-                            />
-                          )}
+                          <AppLogo src={companyLogoUrl} size="lg" rounded="2xl" className="w-16 h-16 p-1.5" />
                           <div className="text-left">
                             <h1 className="text-2xl font-black tracking-tight text-slate-900 uppercase leading-none">{companyName}</h1>
                             <p className="text-[10px] font-bold text-indigo-600 tracking-widest uppercase mt-2">{companyTagline}</p>
@@ -2941,7 +2962,7 @@ export default function Suppliers({
                               </span>
                             </div>
                           </div>
-                          <div className="bg-indigo-500/5 text-[9px] text-slate-500 p-2 rounded-lg border border-indigo-150 text-center uppercase font-black tracking-wide">
+                          <div className="bg-indigo-500/5 text-[9px] text-slate-500 p-2 rounded-lg border border-indigo-200 text-center uppercase font-black tracking-wide">
                             🛡️ System Secure Transaction Statement
                           </div>
                         </div>
@@ -2961,18 +2982,18 @@ export default function Suppliers({
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                            <div className="bg-white p-3 rounded-xl border border-amber-100 flex flex-col justify-center">
+                            <div className="bg-white p-3 rounded-xl border border-amber-100 flex flex-col justify-center kpi-card">
                               <span className="text-[9px] uppercase font-black text-amber-600 tracking-wider">Gross Purchase (INR)</span>
-                              <span className="text-lg font-black text-amber-950 font-mono mt-1">₹{inrTotalVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                              <span className="kpi-value font-black text-amber-950 font-mono mt-1">₹{inrTotalVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                             </div>
-                            <div className="bg-white p-3 rounded-xl border border-amber-100 flex flex-col justify-center">
+                            <div className="bg-white p-3 rounded-xl border border-amber-100 flex flex-col justify-center kpi-card">
                               <span className="text-[9px] uppercase font-black text-amber-600 tracking-wider">Total Paid Amount (INR)</span>
-                              <span className="text-lg font-black text-emerald-700 font-mono mt-1">₹{inrPaidVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                              <span className="kpi-value font-black text-emerald-700 font-mono mt-1">₹{inrPaidVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                             </div>
-                            <div className="bg-white p-3 rounded-xl border border-amber-100 flex flex-col justify-center">
+                            <div className="bg-white p-3 rounded-xl border border-amber-100 flex flex-col justify-center kpi-card">
                               <span className="text-[9px] uppercase font-black text-amber-600 tracking-wider">Remaining Due (INR)</span>
                               <span className={cn(
-                                "text-lg font-black font-mono mt-1",
+                                "kpi-value font-black font-mono mt-1",
                                 (inrTotalVal - inrPaidVal) > 0 ? "text-rose-600" : "text-gray-500"
                               )}>
                                 ₹{(inrTotalVal - inrPaidVal).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -2988,8 +3009,8 @@ export default function Suppliers({
 
                       {/* Transaction breakdown table */}
                       <div>
-                        <div className="overflow-hidden rounded-2xl border border-slate-200">
-                          <table className="w-full text-left border-collapse">
+                        <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                          <table className="w-full min-w-[520px] text-left border-collapse">
                             <thead>
                               <tr className="bg-slate-900 border-b border-slate-800 text-white text-[10px] font-black uppercase tracking-wider">
                                 <th className="p-3.5 pl-5">Reference Ref #</th>
@@ -2998,7 +3019,7 @@ export default function Suppliers({
                                 <th className="p-3.5 text-right pr-5">Amount (৳ BDT)</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-150 text-xs text-left bg-white">
+                            <tbody className="divide-y divide-slate-200 text-xs text-left bg-white">
                               <tr className="hover:bg-slate-50/20 transition-colors">
                                 <td className="p-4 pl-5 font-mono font-bold text-slate-800">{invoiceTransaction.refNo}</td>
                                 <td className="p-4">
@@ -3038,7 +3059,7 @@ export default function Suppliers({
                         {/* Transaction Notes / Comments */}
                         <div className="text-left">
                           {cleanNotes ? (
-                            <div className="bg-slate-50/80 p-4 rounded-2xl border border-slate-200/60 text-xs text-slate-650 h-full flex flex-col justify-start">
+                            <div className="bg-slate-50/80 p-4 rounded-2xl border border-slate-200/60 text-xs text-slate-600 h-full flex flex-col justify-start">
                               <span className="font-extrabold text-slate-800 block uppercase text-[9px] tracking-wider mb-2 flex items-center gap-1.5 border-b border-slate-200 pb-1.5">
                                 📝 Remittance & Remarks Remarks:
                               </span>
@@ -3056,37 +3077,37 @@ export default function Suppliers({
                           <div className="w-full sm:w-80 space-y-2.5 text-xs text-left p-4 rounded-2xl bg-slate-50 border border-slate-200">
                             {invoiceTransaction.type === "payment" ? (
                               <>
-                                <div className="flex justify-between font-medium text-slate-500 border-b border-slate-150 pb-2">
+                                <div className="flex justify-between font-medium text-slate-500 border-b border-slate-200 pb-2">
                                   <span>Cash/Bank Paid:</span>
                                   <span className="font-mono text-emerald-600 font-bold">{formatCurrency(invoiceTransaction.totalAmount || 0)}</span>
                                 </div>
                                 {(invoiceTransaction.lessAmount || 0) > 0 && (
-                                  <div className="flex justify-between font-medium text-indigo-700 border-b border-slate-150 pb-2">
+                                  <div className="flex justify-between font-medium text-indigo-700 border-b border-slate-200 pb-2">
                                     <span>Less / Discount (ছাড়):</span>
                                     <span className="font-mono font-bold">{formatCurrency(invoiceTransaction.lessAmount || 0)}</span>
                                   </div>
                                 )}
                                 <div className="flex justify-between text-base font-black text-slate-900 pt-2.5 border-t-2 border-dashed border-slate-300">
                                   <span>Net Total Cleared (BDT):</span>
-                                  <span className="font-mono text-indigo-650 text-base">{formatCurrency((invoiceTransaction.totalAmount || 0) + (invoiceTransaction.lessAmount || 0))}</span>
+                                  <span className="font-mono text-indigo-600 text-base">{formatCurrency((invoiceTransaction.totalAmount || 0) + (invoiceTransaction.lessAmount || 0))}</span>
                                 </div>
                               </>
                             ) : (
                               <>
-                                <div className="flex justify-between font-medium text-slate-500 border-b border-slate-150 pb-2">
+                                <div className="flex justify-between font-medium text-slate-500 border-b border-slate-200 pb-2">
                                   <span>Gross Invoice Subtotal:</span>
                                   <span className="font-mono text-slate-800 font-bold">{formatCurrency(invoiceTransaction.totalAmount)}</span>
                                 </div>
                                 
                                 {invoiceTransaction.paidAmount !== undefined && (
-                                  <div className="flex justify-between font-medium text-slate-500 border-b border-slate-150 pb-2">
+                                  <div className="flex justify-between font-medium text-slate-500 border-b border-slate-200 pb-2">
                                     <span>Paid Amount:</span>
                                     <span className="font-mono text-emerald-600 font-black">{formatCurrency(invoiceTransaction.paidAmount)}</span>
                                   </div>
                                 )}
 
                                 {invoiceTransaction.dueAmount !== undefined && (
-                                  <div className="flex justify-between font-medium text-slate-500 border-b border-slate-150 pb-2">
+                                  <div className="flex justify-between font-medium text-slate-500 border-b border-slate-200 pb-2">
                                     <span>Adjustment Due:</span>
                                     <span className="font-mono text-rose-600 font-black">
                                       {formatCurrency(invoiceTransaction.dueAmount)}
@@ -3096,7 +3117,7 @@ export default function Suppliers({
 
                                 <div className="flex justify-between text-base font-black text-slate-900 pt-2.5 border-t-2 border-dashed border-slate-300">
                                   <span>Net Total (BDT):</span>
-                                  <span className="font-mono text-indigo-650 text-base">{formatCurrency(invoiceTransaction.totalAmount)}</span>
+                                  <span className="font-mono text-indigo-600 text-base">{formatCurrency(invoiceTransaction.totalAmount)}</span>
                                 </div>
                               </>
                             )}
@@ -3177,7 +3198,7 @@ export default function Suppliers({
                       <div className="text-center text-[10px] text-slate-400 border-t border-slate-100 pt-6 mt-4 space-y-1">
                         <p className="font-black text-slate-600">Dhaka Ledger Enterprise System • Official Supplier Invoice</p>
                         <p>Document generated on {new Date().toLocaleDateString('en-GB')} from secure backend services.</p>
-                        <p className="text-[9px] text-slate-350">Registered Corporate Address: {companyAddress} • Email: {companyEmail}</p>
+                        <p className="text-[9px] text-slate-300">Registered Corporate Address: {companyAddress} • Email: {companyEmail}</p>
                       </div>
                     </>
                   );

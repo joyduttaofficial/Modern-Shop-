@@ -345,7 +345,7 @@ export default function AdminNotificationCenter({
                   <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-1.5">
                     অন্যান্য ইউজারদের অ্যাক্টিভিটি
                     {unreadCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full text-[10px] font-black bg-rose-500 text-white">
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-rose-500 text-white">
                         {unreadCount} নতুন
                       </span>
                     )}
@@ -514,7 +514,7 @@ export default function AdminNotificationCenter({
                           <span className="text-xs font-black text-slate-900 dark:text-white truncate">
                             {notif.userName}
                           </span>
-                          <span className="text-[9.5px] font-bold uppercase tracking-wider px-1.5 py-0.2 rounded bg-slate-200/80 dark:bg-zinc-700 text-slate-700 dark:text-slate-200">
+                          <span className="text-[9.5px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-zinc-700 text-slate-700 dark:text-slate-200">
                             {notif.userRole}
                           </span>
                         </div>
@@ -546,7 +546,7 @@ export default function AdminNotificationCenter({
                         <p className="text-xs font-bold text-slate-800 dark:text-slate-200 leading-snug">
                           {notif.title}
                         </p>
-                        <p className="text-[11px] text-slate-600 dark:text-slate-400 font-medium leading-relaxed bg-white/60 dark:bg-zinc-900/60 p-2 rounded-xl border border-slate-150/60 dark:border-zinc-800/60">
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 font-medium leading-relaxed bg-white/60 dark:bg-zinc-900/60 p-2 rounded-xl border border-slate-200/60 dark:border-zinc-800/60">
                           {notif.note}
                         </p>
                       </div>

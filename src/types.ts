@@ -215,7 +215,10 @@ export interface PurchaseModel {
   writtenReturn?: number;
   paymentMethod: string;
   notes?: string;
-  invoicePhoto?: string; // base64 representation
+  invoicePhoto?: string; // legacy single base64 photo representation
+  invoicePhotos?: string[]; // compressed multiple invoice photos (base64)
+  invoicePdf?: string; // base64 PDF data URL
+  invoicePdfName?: string; // original PDF filename
   items?: PurchaseItem[]; // itemized purchase entries
   createdAt: string;
 }

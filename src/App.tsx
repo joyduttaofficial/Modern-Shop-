@@ -377,30 +377,104 @@ export default function App() {
   };
 
   // Dynamic Company Branding & Profile States
-  const [companyName, setCompanyName] = useState("Modern Cloth Store");
-  const [companyTagline, setCompanyTagline] = useState("Since : 1983 - POS & Inventory");
-  const [companyLogoUrl, setCompanyLogoUrl] = useState("");
+  const [companyName, setCompanyName] = useState(() => {
+    try {
+      const cached = localStorage.getItem("mcs_company_settings");
+      if (cached) return JSON.parse(cached).companyName || "Modern Cloth Store";
+    } catch {}
+    return "Modern Cloth Store";
+  });
+  const [companyTagline, setCompanyTagline] = useState(() => {
+    try {
+      const cached = localStorage.getItem("mcs_company_settings");
+      if (cached) return JSON.parse(cached).companyTagline || "Since : 1983 - POS & Inventory";
+    } catch {}
+    return "Since : 1983 - POS & Inventory";
+  });
+  const [companyLogoUrl, setCompanyLogoUrl] = useState(() => {
+    try {
+      const cached = localStorage.getItem("mcs_company_settings");
+      if (cached) return JSON.parse(cached).companyLogoUrl || "";
+    } catch {}
+    return "";
+  });
 
   useEffect(() => {
-    // 1. Initial fetch from Supabase
-    fetchCompanySettingsFromSupabase().then(data => {
-      if (data) {
-        setCompanyName(data.companyName || "Modern Cloth Store");
-        setCompanyTagline(data.companyTagline || "Since : 1983 - POS & Inventory");
-        setCompanyLogoUrl(data.companyLogoUrl || "");
+    // Primary real-time listener on Firestore settings/company
+    const unsubFirestoreBranding = onSnapshot(
+      doc(db, "settings", "company"),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          const nextName = data.companyName || "Modern Cloth Store";
+          const nextTagline = data.companyTagline || "Since : 1983 - POS & Inventory";
+          const nextLogo = typeof data.companyLogoUrl === "string" && data.companyLogoUrl !== "/logo.png"
+            ? data.companyLogoUrl
+            : "";
+          setCompanyName(nextName);
+          setCompanyTagline(nextTagline);
+          setCompanyLogoUrl(nextLogo);
+          try {
+            localStorage.setItem(
+              "mcs_company_settings",
+              JSON.stringify({
+                companyName: nextName,
+                companyTagline: nextTagline,
+                companyLogoUrl: nextLogo,
+              })
+            );
+          } catch {}
+        }
+      },
+      (err) => {
+        console.warn("Firestore branding listener fallback:", err);
       }
-    }).catch(() => {});
+    );
 
-    // 2. Real-time subscription to Supabase company_settings
+    // Secondary Supabase branding fallback (only if non-empty & non-placeholder)
+    fetchCompanySettingsFromSupabase()
+      .then((data) => {
+        if (data) {
+          if (data.companyName) setCompanyName((prev: string) => prev || data.companyName);
+          if (data.companyTagline) setCompanyTagline((prev: string) => prev || data.companyTagline);
+          if (data.companyLogoUrl && data.companyLogoUrl !== "/logo.png") {
+            setCompanyLogoUrl((prev: string) => prev || data.companyLogoUrl);
+          }
+        }
+      })
+      .catch(() => {});
+
     const unsubBranding = subscribeToSupabaseTable("company_settings", (rows: any[]) => {
       if (rows && rows.length > 0) {
         const data = rows[0];
-        setCompanyName(data.companyName || data.company_name || "Modern Cloth Store");
-        setCompanyTagline(data.tagline || data.companyTagline || "Since : 1983 - POS & Inventory");
-        setCompanyLogoUrl(data.logoUrl || data.logo_url || "");
+        const sbLogo = data.logoUrl || data.logo_url || "";
+        if (data.companyName || data.company_name) {
+          setCompanyName(data.companyName || data.company_name);
+        }
+        if (data.tagline || data.companyTagline) {
+          setCompanyTagline(data.tagline || data.companyTagline);
+        }
+        if (sbLogo && sbLogo !== "/logo.png") {
+          setCompanyLogoUrl(sbLogo);
+        }
       }
     });
-    return () => unsubBranding();
+
+    const handleLocalBrandingSync = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail) {
+        if (detail.companyName) setCompanyName(detail.companyName);
+        if (detail.companyTagline) setCompanyTagline(detail.companyTagline);
+        if (typeof detail.companyLogoUrl === "string") setCompanyLogoUrl(detail.companyLogoUrl);
+      }
+    };
+    window.addEventListener("mcs-company-branding-updated", handleLocalBrandingSync);
+
+    return () => {
+      unsubFirestoreBranding();
+      unsubBranding();
+      window.removeEventListener("mcs-company-branding-updated", handleLocalBrandingSync);
+    };
   }, []);
 
   // Load custom roles directly from Firestore (with Supabase fallback)
@@ -734,7 +808,7 @@ export default function App() {
         <div className="flex items-center gap-2">
           <button
             onClick={() => setDarkMode(!darkMode)}
-            className="p-2 text-slate-750 hover:bg-slate-50 dark:hover:bg-zinc-800/40 rounded-xl transition-all flex items-center justify-center cursor-pointer"
+            className="p-2 text-slate-700 hover:bg-slate-50 dark:hover:bg-zinc-800/40 rounded-xl transition-all flex items-center justify-center cursor-pointer"
             title="Toggle theme (Golden & Black)"
           >
             {darkMode ? (
@@ -744,7 +818,7 @@ export default function App() {
             )}
           </button>
 
-          <div className="bg-slate-50 p-0.5 rounded-lg border border-slate-150 flex items-center">
+          <div className="bg-slate-50 p-0.5 rounded-lg border border-slate-200 flex items-center">
             <button
               onClick={() => setLanguage("en")}
               className={cn(
@@ -834,7 +908,7 @@ export default function App() {
                     </button>
                     
                     {isExpanded && (
-                      <div className="pl-4 space-y-0.5 mt-0.5 border-l-2 border-slate-100 ml-5.5 mb-1.5 animate-in slide-in-from-top-1 duration-150">
+                      <div className="pl-4 space-y-0.5 mt-0.5 border-l-2 border-slate-100 ml-5 mb-1.5 animate-in slide-in-from-top-1 duration-150">
                         {(item as any).children.map((child: any) => {
                           const isChildActive = activeView === child.id;
                           return (
@@ -894,7 +968,7 @@ export default function App() {
               </div>
               <div>
                 <p className="text-[10px] font-black uppercase text-slate-400 tracking-wider">{t("Access Badge")}</p>
-                <p className="text-xs font-black text-slate-850 uppercase tracking-widest">{t(profile.role)}</p>
+                <p className="text-xs font-black text-slate-900 uppercase tracking-widest">{t(profile.role)}</p>
               </div>
             </div>
             
@@ -904,7 +978,7 @@ export default function App() {
                 setExpandedMenus({});
                 if (window.innerWidth < 1024) setIsSidebarOpen(false);
               }}
-              className="w-full flex items-center gap-3 px-2.5 py-2 px-1 rounded-2xl hover:bg-slate-50 border border-transparent hover:border-slate-150/50 transition-all text-left group cursor-pointer"
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-2xl hover:bg-slate-50 border border-transparent hover:border-slate-200/70 transition-all text-left group cursor-pointer"
               title="View my polished profile card"
             >
               <div className="w-10 h-10 rounded-xl bg-slate-100 overflow-hidden border border-slate-200 shrink-0 relative">
@@ -919,7 +993,7 @@ export default function App() {
                 <p className="text-xs font-black text-slate-900 truncate group-hover:text-indigo-700 transition-colors leading-snug">
                   {profile.displayName || user.displayName}
                 </p>
-                <p className="text-[10px] text-slate-400 truncate font-semibold font-mono leading-none mt-0.5">
+                <p className="text-[10px] text-slate-500 truncate font-semibold font-mono leading-none mt-0.5">
                   {profile.email || user.email}
                 </p>
               </div>
@@ -927,7 +1001,7 @@ export default function App() {
 
             <button 
               onClick={handleLogout}
-              className="w-full py-3 bg-red-50 hover:bg-red-155 hover:text-red-700 text-red-600 rounded-xl font-bold text-xs uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer border border-transparent hover:border-red-100"
+              className="w-full py-3 bg-red-50 hover:bg-red-100 hover:text-red-700 text-red-600 rounded-xl font-bold text-xs uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer border border-transparent hover:border-red-200"
             >
               <LogOut className="w-4 h-4" />
               {t("Sign Out Securely")}
@@ -937,8 +1011,8 @@ export default function App() {
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 h-screen overflow-y-auto p-3 sm:p-4 lg:p-10 pt-18 sm:pt-20 lg:pt-10 pb-28 lg:pb-10 bg-slate-50/30 print:p-0 print:bg-white print:h-auto print:overflow-visible">
-        <div className="max-w-6xl mx-auto space-y-6">
+      <main className="flex-1 min-w-0 h-screen overflow-y-auto p-3 sm:p-5 lg:p-6 xl:p-8 pt-20 sm:pt-20 lg:pt-6 xl:pt-8 pb-28 lg:pb-10 bg-slate-50/30 print:p-0 print:bg-white print:h-auto print:overflow-visible">
+        <div className="max-w-7xl mx-auto space-y-6">
           {/* Global Header Bar */}
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-4 sm:px-6 sm:py-4 rounded-2xl border border-slate-100 shadow-sm print:hidden">
             <div>
@@ -989,7 +1063,7 @@ export default function App() {
               )}
 
               {/* Dark Mode Switcher Button */}
-              <div className="bg-slate-50 p-1 rounded-xl border border-slate-150 flex items-center gap-1">
+              <div className="bg-slate-50 p-1 rounded-xl border border-slate-200 flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => setDarkMode(false)}
@@ -1011,17 +1085,17 @@ export default function App() {
                     "px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5",
                     darkMode 
                       ? "bg-[#d4af37] text-black shadow-xs font-black" 
-                      : "text-slate-400 hover:text-slate-800"
+                      : "text-slate-500 hover:text-slate-900"
                   )}
                   title="Switch to Golden Black Theme"
                 >
-                  <Moon className="w-3.5 h-3.5 text-black" />
+                  <Moon className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Golden Black</span>
                 </button>
               </div>
 
               {/* Language Switcher Button */}
-              <div className="bg-slate-50 p-1 rounded-xl border border-slate-150 inline-flex items-center gap-1">
+              <div className="bg-slate-50 p-1 rounded-xl border border-slate-200 inline-flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => setLanguage("en")}
@@ -1429,7 +1503,7 @@ export default function App() {
 
               {/* Status and Metric Cards */}
               <div className="grid grid-cols-2 gap-3">
-                <div className="p-3.5 bg-slate-50 dark:bg-zinc-850 rounded-xl border border-slate-100 dark:border-zinc-800">
+                <div className="p-3.5 bg-slate-50 dark:bg-zinc-800 rounded-xl border border-slate-100 dark:border-zinc-800">
                   <div className="flex items-center justify-between">
                     <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Cached Transactions</p>
                     <ReceiptIndianRupee className="w-4 h-4 text-slate-400" />
@@ -1440,7 +1514,7 @@ export default function App() {
                   <p className="text-[10px] text-slate-500 mt-0.5">In indexeddb: transactions</p>
                 </div>
 
-                <div className="p-3.5 bg-slate-50 dark:bg-zinc-850 rounded-xl border border-slate-100 dark:border-zinc-800">
+                <div className="p-3.5 bg-slate-50 dark:bg-zinc-800 rounded-xl border border-slate-100 dark:border-zinc-800">
                   <div className="flex items-center justify-between">
                     <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Cached Daily Sales</p>
                     <ShoppingCart className="w-4 h-4 text-slate-400" />
@@ -1451,7 +1525,7 @@ export default function App() {
                   <p className="text-[10px] text-slate-500 mt-0.5">In indexeddb: sales_records</p>
                 </div>
 
-                <div className="p-3.5 bg-slate-50 dark:bg-zinc-850 rounded-xl border border-slate-100 dark:border-zinc-800">
+                <div className="p-3.5 bg-slate-50 dark:bg-zinc-800 rounded-xl border border-slate-100 dark:border-zinc-800">
                   <div className="flex items-center justify-between">
                     <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Pending Sync Queue</p>
                     <RefreshCw className={cn("w-4 h-4", offlineStats.pendingSyncCount > 0 ? "text-amber-500" : "text-slate-400")} />
@@ -1465,7 +1539,7 @@ export default function App() {
                   <p className="text-[10px] text-slate-500 mt-0.5">Offline mutations queued</p>
                 </div>
 
-                <div className="p-3.5 bg-slate-50 dark:bg-zinc-850 rounded-xl border border-slate-100 dark:border-zinc-800">
+                <div className="p-3.5 bg-slate-50 dark:bg-zinc-800 rounded-xl border border-slate-100 dark:border-zinc-800">
                   <div className="flex items-center justify-between">
                     <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Storage Engine</p>
                     <HardDrive className="w-4 h-4 text-emerald-500" />
@@ -1480,7 +1554,7 @@ export default function App() {
               </div>
 
               {/* Status explanation */}
-              <div className="p-3.5 bg-slate-50 dark:bg-zinc-950 rounded-xl border border-slate-150 dark:border-zinc-800 space-y-1.5 text-xs text-slate-600 dark:text-neutral-400">
+              <div className="p-3.5 bg-slate-50 dark:bg-zinc-950 rounded-xl border border-slate-200 dark:border-zinc-800 space-y-1.5 text-xs text-slate-600 dark:text-neutral-400">
                 <p className="font-bold text-slate-800 dark:text-neutral-200">
                   Offline Fallback Guarantee:
                 </p>
@@ -1495,7 +1569,7 @@ export default function App() {
                   type="button"
                   onClick={handleManualSync}
                   disabled={isSyncing}
-                  className="w-full py-2.5 bg-slate-950 dark:bg-[#d4af37] dark:text-black text-white hover:bg-slate-850 font-bold text-xs uppercase tracking-wider rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md disabled:opacity-50"
+                  className="w-full py-2.5 bg-slate-950 dark:bg-[#d4af37] dark:text-black text-white hover:bg-slate-800 font-bold text-xs uppercase tracking-wider rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md disabled:opacity-50"
                 >
                   <RefreshCw className={cn("w-4 h-4", isSyncing && "animate-spin")} />
                   <span>{isSyncing ? "Synchronizing with Firestore..." : "Synchronize with Cloud Firestore"}</span>

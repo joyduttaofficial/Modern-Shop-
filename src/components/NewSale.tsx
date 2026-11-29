@@ -7,7 +7,7 @@ import { cn, formatCurrency } from "@/src/lib/utils";
 import { Calendar, UserCircle, Save, CheckCircle, Loader2, Home, ChevronRight, ShoppingCart, Printer, FileText, Receipt } from "lucide-react";
 import { format, startOfDay, endOfDay } from "date-fns";
 import { useLanguage } from "../contexts/LanguageContext";
-import { exportHtmlToPdf } from "@/src/lib/pdfExport";
+import { exportHtmlToPdf, escapePdfHtml } from "@/src/lib/pdfExport";
 import {
   saveSalesRecordToIndexedDB,
   getSalesRecordFromIndexedDB,
@@ -454,10 +454,10 @@ export default function NewSale({
       return `
         <tr>
           <td style="text-align: center; font-weight: bold;">${index + 1}</td>
-          <td style="font-weight: 700; color: #0f172a;">${emp.name}</td>
-          <td style="font-weight: 600; text-transform: uppercase;">${emp.role}</td>
-          <td>${emp.department || "Sales"}</td>
-          <td style="text-align: right; font-weight: 800; color: #0f172a; font-family: monospace;">BDT ${(parseFloat(amountValue) || 0).toFixed(2)}</td>
+          <td style="font-weight: 700; color: #0f172a;">${escapePdfHtml(emp.name)}</td>
+          <td style="font-weight: 600; text-transform: uppercase;">${escapePdfHtml(emp.role)}</td>
+          <td>${escapePdfHtml(emp.department || "Sales")}</td>
+          <td class="font-mono" style="text-align: right; font-weight: 800; color: #0f172a;">৳${(parseFloat(amountValue) || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
         </tr>
       `;
     }).join("");
@@ -467,31 +467,23 @@ export default function NewSale({
     const syncStatus = Object.keys(salesTxIds).length > 0 ? "LEDGER SYNCED" : "DRAFT STATEMENT";
 
     const htmlContent = `
-      <div style="font-size: 12px; color: #0f172a; line-height: 1.5;">
-        <!-- Header Banner -->
-        <div style="background-color: #0f172a; color: #ffffff; padding: 20px 24px; border-radius: 8px 8px 0 0; text-align: center;">
-          <h1 style="margin: 0 0 6px 0; font-size: 24px; font-weight: 900; letter-spacing: 0.5px; text-transform: uppercase; color: #ffffff;">${companyName}</h1>
-          <p style="margin: 0 0 4px 0; font-size: 11px; color: #cbd5e1;">Phone: ${companyPhone} • Email: ${companyEmail} • Address: ${companyAddress}</p>
-          <div style="margin-top: 10px; font-size: 13px; font-weight: 800; color: #dc2626; text-transform: uppercase; letter-spacing: 0.5px;">DAILY SALES SHIFT STATEMENT & INVOICE</div>
-        </div>
-        <div style="height: 4px; background-color: #dc2626; margin-bottom: 20px;"></div>
-
+      <div style="font-size: 11.5px; color: #0f172a; line-height: 1.5;">
         <!-- Info Split Box -->
-        <div style="display: flex; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; margin-bottom: 20px;">
+        <div class="pdf-keep-together" style="display: flex; background-color: rgba(248, 250, 252, 0.9); border: 1px solid #cbd5e1; border-left: 4px solid #dc2626; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px;">
           <div style="flex: 1; padding-right: 12px; border-right: 1px solid #e2e8f0;">
-            <div style="font-size: 10px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 6px;">STATEMENT INVOICE METADATA:</div>
-            <div style="font-size: 11px;"><strong>Reference:</strong> INV-SL-${selectedDate.replace(/-/g, "")}</div>
-            <div style="font-size: 11px;"><strong>Created By:</strong> ${user.email} (${role})</div>
+            <div style="font-size: 9.5px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 4px;">STATEMENT INVOICE METADATA</div>
+            <div style="font-size: 11px;"><strong>Reference:</strong> <span class="font-mono">INV-SL-${selectedDate.replace(/-/g, "")}</span></div>
+            <div style="font-size: 11px;"><strong>Created By:</strong> ${escapePdfHtml(user.email || "")} (${escapePdfHtml(role)})</div>
           </div>
           <div style="flex: 1; padding-left: 12px;">
-            <div style="font-size: 10px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 6px;">STATEMENT DETAILS:</div>
+            <div style="font-size: 9.5px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 4px;">STATEMENT DETAILS</div>
             <div style="font-size: 11px;"><strong>Sales Date:</strong> ${format(new Date(selectedDate), "dd MMM yyyy (EEEE)")}</div>
             <div style="font-size: 11px;"><strong>Save Status:</strong> ${syncStatus}</div>
           </div>
         </div>
 
         <!-- Table -->
-        <div style="margin-bottom: 24px;">
+        <div style="margin-bottom: 18px;">
           <table>
             <thead>
               <tr>
@@ -499,7 +491,7 @@ export default function NewSale({
                 <th>Sales Officer</th>
                 <th>Designation</th>
                 <th>Department</th>
-                <th style="text-align: right;">Daily Inflow Volume</th>
+                <th style="text-align: right;">Daily Inflow Volume (৳)</th>
               </tr>
             </thead>
             <tbody>
@@ -509,45 +501,60 @@ export default function NewSale({
         </div>
 
         <!-- Summary Box -->
-        <div style="display: flex; justify-content: flex-end; margin-bottom: 30px;">
-          <div style="width: 280px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px;">
+        <div class="pdf-keep-together" style="display: flex; justify-content: flex-end; margin-bottom: 24px;">
+          <div style="width: 280px; background-color: rgba(248, 250, 252, 0.92); border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px;">
             <div style="display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 11px;">
               <span style="color: #64748b;">Total Staff Sales:</span>
-              <span style="font-weight: 700; font-family: monospace;">BDT ${totalSale.toFixed(2)}</span>
+              <span class="font-mono" style="font-weight: 700;">৳${totalSale.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 11px;">
               <span style="color: #64748b;">Wholesale Sales (+):</span>
-              <span style="font-weight: 700; font-family: monospace;">BDT ${wholesaleFloat.toFixed(2)}</span>
+              <span class="font-mono" style="font-weight: 700;">৳${wholesaleFloat.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 11px; padding-bottom: 6px; border-bottom: 1px dashed #cbd5e1;">
               <span style="color: #64748b;">Due Sales (-):</span>
-              <span style="font-weight: 700; color: #ef4444; font-family: monospace;">BDT ${depositFloat.toFixed(2)}</span>
+              <span class="font-mono" style="font-weight: 700; color: #ef4444;">৳${depositFloat.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
             </div>
             <div style="display: flex; justify-content: space-between; padding: 8px 10px; background-color: #0f172a; color: #ffffff; border-radius: 6px; font-size: 12px; font-weight: 800;">
               <span>Grand Net Total:</span>
-              <span style="color: #10b981; font-family: monospace;">BDT ${grandTotal.toFixed(2)}</span>
+              <span class="font-mono" style="color: #10b981;">৳${grandTotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
             </div>
           </div>
         </div>
 
         <!-- Signatures -->
-        <div style="display: flex; justify-content: space-between; margin-top: 50px; padding-top: 10px;">
-          <div style="width: 220px; text-align: center; border-top: 1px solid #cbd5e1; padding-top: 6px; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">
+        <div class="pdf-keep-together" style="display: flex; justify-content: space-between; margin-top: 38px; padding-top: 10px;">
+          <div style="width: 210px; text-align: center; border-top: 1px dashed #64748b; padding-top: 6px; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">
             PREPARED BY (STAFF SIGNATURE)
           </div>
-          <div style="width: 220px; text-align: center; border-top: 1px solid #cbd5e1; padding-top: 6px; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">
+          <div style="width: 210px; text-align: center; border-top: 1px dashed #64748b; padding-top: 6px; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">
             APPROVED BY (AUTHORIZED SIGNATURE)
           </div>
-        </div>
-
-        <!-- Audit Stamp -->
-        <div style="margin-top: 30px; font-size: 9px; color: #94a3b8; text-align: center; border-top: 1px solid #f1f5f9; padding-top: 8px;">
-          Invoice generated automatically on ${format(new Date(), "dd/MM/yyyy HH:mm:ss")} from ${companyName} Ledger.
         </div>
       </div>
     `;
 
-    await exportHtmlToPdf(htmlContent, `Invoice_Sales_${selectedDate}.pdf`);
+    await exportHtmlToPdf(htmlContent, `Invoice_Sales_${selectedDate}.pdf`, {
+      company: {
+        companyName,
+        companyPhone,
+        companyEmail,
+        companyAddress,
+        companyPoweredBy,
+        showPoweredBy,
+      },
+      padHeader: {
+        docType: "DAILY SALES INVOICE",
+        title: "DAILY SALES SHIFT STATEMENT & INVOICE",
+        subtitle: `Sales Date: ${format(new Date(selectedDate), "dd MMM yyyy (EEEE)")}`,
+        accentColor: "#dc2626",
+        metaRight: [
+          { label: "Reference", value: `INV-SL-${selectedDate.replace(/-/g, "")}` },
+          { label: "Status", value: syncStatus },
+          { label: "Generated", value: format(new Date(), "dd/MM/yyyy HH:mm") },
+        ],
+      },
+    });
   };
 
   const handleAmountChange = (empId: string, val: string) => {

@@ -37,9 +37,30 @@ export default function Login() {
   const [successMessage, setSuccessMessage] = useState("");
 
   // Branding states
-  const [companyName, setCompanyName] = useState("Modern Cloth Store");
-  const [companyTagline, setCompanyTagline] = useState("Since : 1983 - POS & Accounting");
-  const [companyLogoUrl, setCompanyLogoUrl] = useState("");
+  const [companyName, setCompanyName] = useState(() => {
+    try {
+      const c = localStorage.getItem("mcs_company_settings");
+      if (c) return JSON.parse(c).companyName || "Modern Cloth Store";
+    } catch {}
+    return "Modern Cloth Store";
+  });
+  const [companyTagline, setCompanyTagline] = useState(() => {
+    try {
+      const c = localStorage.getItem("mcs_company_settings");
+      if (c) return JSON.parse(c).companyTagline || "Since : 1983 - POS & Accounting";
+    } catch {}
+    return "Since : 1983 - POS & Accounting";
+  });
+  const [companyLogoUrl, setCompanyLogoUrl] = useState(() => {
+    try {
+      const c = localStorage.getItem("mcs_company_settings");
+      if (c) {
+        const parsed = JSON.parse(c);
+        return parsed.companyLogoUrl && parsed.companyLogoUrl !== "/logo.png" ? parsed.companyLogoUrl : "";
+      }
+    } catch {}
+    return "";
+  });
   const [companyPoweredBy, setCompanyPoweredBy] = useState("Powered by ModernManager");
   const [showPoweredBy, setShowPoweredBy] = useState(true);
 
@@ -49,7 +70,8 @@ export default function Login() {
         const data = docSnap.data();
         setCompanyName(data.companyName || "Modern Cloth Store");
         setCompanyTagline(data.companyTagline || "Since : 1983 - POS & Accounting");
-        setCompanyLogoUrl(data.companyLogoUrl || "");
+        const nextLogo = typeof data.companyLogoUrl === "string" && data.companyLogoUrl !== "/logo.png" ? data.companyLogoUrl : "";
+        setCompanyLogoUrl(nextLogo);
         setCompanyPoweredBy(data.companyPoweredBy || "Powered by ModernManager");
         setShowPoweredBy(data.showPoweredBy ?? true);
       }
@@ -171,7 +193,7 @@ export default function Login() {
       <div className="flex-1 flex flex-col justify-center px-6 py-12 md:px-16 lg:px-24 bg-white relative">
         
         {/* Decorative background ambient light */}
-        <div className="absolute top-0 left-0 w-80 h-80 bg-slate-105 rounded-full blur-3xl -z-10 opacity-60" />
+        <div className="absolute top-0 left-0 w-80 h-80 bg-slate-100 rounded-full blur-3xl -z-10 opacity-60" />
         <div className="absolute bottom-0 right-0 w-80 h-80 bg-indigo-50/40 rounded-full blur-3xl -z-10 opacity-60" />
 
         <div className="mx-auto w-full max-w-sm">
@@ -184,25 +206,16 @@ export default function Login() {
                 transition={{ repeat: Infinity, duration: 3, ease: "easeInOut" }}
                 className="absolute -inset-1 bg-gradient-to-tr from-slate-100 to-indigo-50 rounded-2xl opacity-40 blur-xs"
               />
-              <div className="relative w-14 h-14 rounded-2xl bg-white p-2.5 border border-slate-100 shadow-sm flex items-center justify-center shrink-0">
-                {companyLogoUrl ? (
-                  <img 
-                    src={companyLogoUrl} 
-                    alt="Logo" 
-                    className="w-full h-full object-contain" 
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).src = defaultLogo;
-                    }}
-                  />
-                ) : (
-                  <img 
-                    src={defaultLogo} 
-                    alt="Logo" 
-                    className="w-full h-full object-contain" 
-                    referrerPolicy="no-referrer"
-                  />
-                )}
+              <div className="relative w-14 h-14 rounded-2xl logo-emblem p-2 border border-slate-200 shadow-sm flex items-center justify-center shrink-0">
+                <img 
+                  src={companyLogoUrl && companyLogoUrl !== "/logo.png" ? companyLogoUrl : defaultLogo} 
+                  alt="Logo" 
+                  className="w-full h-full object-contain" 
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    (e.target as HTMLImageElement).src = defaultLogo;
+                  }}
+                />
               </div>
             </div>
             <div>
@@ -225,7 +238,7 @@ export default function Login() {
                 initial={{ opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                className="p-4 bg-rose-50 text-rose-800 border border-rose-150 rounded-2xl font-semibold text-xs flex items-start gap-2.5 mb-6"
+                className="p-4 bg-rose-50 text-rose-800 border border-rose-200 rounded-2xl font-semibold text-xs flex items-start gap-2.5 mb-6"
               >
                 <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                 <span>{errorMessage}</span>
@@ -237,7 +250,7 @@ export default function Login() {
                 initial={{ opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                className="p-4 bg-teal-50 text-teal-800 border border-teal-150 rounded-2xl font-semibold text-xs flex items-start gap-2.5 mb-6"
+                className="p-4 bg-teal-50 text-teal-800 border border-teal-200 rounded-2xl font-semibold text-xs flex items-start gap-2.5 mb-6"
               >
                 <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
                 <span>{successMessage}</span>
@@ -261,7 +274,7 @@ export default function Login() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="e.g. johndoe"
-                  className="w-full pl-11 pr-4 py-3.5 bg-slate-50 border border-slate-200 focus:border-slate-850 focus:bg-white rounded-xl font-medium outline-none transition-all text-sm"
+                  className="w-full pl-11 pr-4 py-3.5 bg-slate-50 border border-slate-200 focus:border-slate-900 focus:bg-white rounded-xl font-medium outline-none transition-all text-sm"
                 />
               </div>
             </div>
@@ -290,12 +303,12 @@ export default function Login() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full pl-11 pr-11 py-3.5 bg-slate-50 border border-slate-200 focus:border-slate-850 focus:bg-white rounded-xl font-medium outline-none transition-all text-sm"
+                  className="w-full pl-11 pr-11 py-3.5 bg-slate-50 border border-slate-200 focus:border-slate-900 focus:bg-white rounded-xl font-medium outline-none transition-all text-sm"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-4 top-4 text-slate-400 hover:text-slate-650 cursor-pointer"
+                  className="absolute right-4 top-4 text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -306,7 +319,7 @@ export default function Login() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-4 mt-2 bg-slate-950 text-white font-bold text-xs uppercase tracking-wider rounded-xl hover:bg-slate-850 focus:outline-none disabled:bg-slate-350 disabled:cursor-not-allowed active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 shadow-lg shadow-slate-950/10 cursor-pointer group"
+              className="w-full py-4 mt-2 bg-slate-950 text-white font-bold text-xs uppercase tracking-wider rounded-xl hover:bg-slate-900 focus:outline-none disabled:bg-slate-300 disabled:cursor-not-allowed active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 shadow-lg shadow-slate-950/10 cursor-pointer group"
             >
               {loading ? (
                 <>
@@ -354,31 +367,19 @@ export default function Login() {
               className="absolute -inset-1.5 bg-gradient-to-tr from-indigo-500 to-sky-400 rounded-full opacity-40 blur-sm"
             />
             
-            <div className="relative w-28 h-28 rounded-full bg-white p-4 shadow-xl border border-white/25 flex items-center justify-center overflow-hidden">
-              {companyLogoUrl ? (
-                <motion.img 
-                  src={companyLogoUrl} 
-                  alt="Company Logo" 
-                  className="w-full h-full object-contain" 
-                  referrerPolicy="no-referrer"
-                  initial={{ scale: 0.8 }}
-                  animate={{ scale: 1 }}
-                  transition={{ type: "spring", stiffness: 100 }}
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).src = defaultLogo;
-                  }}
-                />
-              ) : (
-                <motion.img 
-                  src={defaultLogo} 
-                  alt="Company Logo" 
-                  className="w-full h-full object-contain" 
-                  referrerPolicy="no-referrer"
-                  initial={{ scale: 0.8 }}
-                  animate={{ scale: 1 }}
-                  transition={{ type: "spring", stiffness: 100 }}
-                />
-              )}
+            <div className="relative w-28 h-28 rounded-full logo-emblem p-3.5 shadow-xl border border-white/25 flex items-center justify-center overflow-hidden">
+              <motion.img 
+                src={companyLogoUrl && companyLogoUrl !== "/logo.png" ? companyLogoUrl : defaultLogo} 
+                alt="Company Logo" 
+                className="w-full h-full object-contain" 
+                referrerPolicy="no-referrer"
+                initial={{ scale: 0.8 }}
+                animate={{ scale: 1 }}
+                transition={{ type: "spring", stiffness: 100 }}
+                onError={(e) => {
+                  (e.target as HTMLImageElement).src = defaultLogo;
+                }}
+              />
             </div>
           </div>
 

@@ -38,9 +38,8 @@ import {
   Line,
   Cell
 } from "recharts";
-import { jsPDF } from "jspdf";
-import autoTable from "jspdf-autotable";
-import { cn } from "@/src/lib/utils";
+import { exportStructuredPdf } from "@/src/lib/pdfExport";
+import { cn, getDefaultFilterYear, getAvailableYears } from "@/src/lib/utils";
 import SectionHeatmapDashboard from "./SectionHeatmapDashboard";
 
 export type SectionType = "mens" | "ladies" | "other";
@@ -203,7 +202,7 @@ export default function SectionSalesComparisonReport({
 
   // Filter States
   const [activeSubView, setActiveSubView] = useState<"heatmap" | "comparative" | "all">("heatmap");
-  const [selectedYear, setSelectedYear] = useState<string>("All");
+  const [selectedYear, setSelectedYear] = useState<string>(() => getDefaultFilterYear().toString());
   const [startDate, setStartDate] = useState<string>("");
   const [endDate, setEndDate] = useState<string>("");
   const [sectionFilter, setSectionFilter] = useState<"all" | "mens" | "ladies">("all");
@@ -251,17 +250,15 @@ export default function SectionSalesComparisonReport({
     });
   }, [transactions]);
 
-  // Extract available years
+  // Extract available years (always starts from 2026)
   const availableYears = useMemo(() => {
-    const yearsSet = new Set<string>();
+    const yearsSet = new Set<string>(getAvailableYears().map((y) => y.toString()));
     allSales.forEach(tx => {
       const dStr = getDateStr(tx.date);
       if (dStr && dStr.length >= 4) {
         yearsSet.add(dStr.substring(0, 4));
       }
     });
-    const currentYr = new Date().getFullYear().toString();
-    yearsSet.add(currentYr);
     return Array.from(yearsSet).sort().reverse();
   }, [allSales]);
 
@@ -574,173 +571,120 @@ export default function SectionSalesComparisonReport({
   }, [onRegisterExporter, exportToCSV]);
 
   // PDF Exporter
-  const exportToPDF = () => {
-    const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-    const pageWidth = doc.internal.pageSize.getWidth();
+  const exportToPDF = async () => {
+    const winnerName =
+      overallKPIs.overallWinner === "mens"
+        ? "Sales Mens Section (Leading)"
+        : overallKPIs.overallWinner === "ladies"
+          ? "Sales Ladies Section (Leading)"
+          : "Equal Tie";
 
-    // Dark elegant header banner
-    doc.setFillColor(15, 23, 42); // slate-900
-    doc.rect(0, 0, pageWidth, 42, "F");
-
-    // Company Title
-    doc.setTextColor(255, 255, 255);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(20);
-    doc.text(companyName.toUpperCase(), 14, 16);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(203, 213, 225); // slate-300
-    doc.text(companyTagline || "Modern POS Enterprise Analytics", 14, 22);
-    doc.text(`${companyAddress || "Dhaka, Bangladesh"}  |  Tel: ${companyPhone || "+880 1234 567890"}`, 14, 27);
-    doc.text(`Official Section Sales Comparative Audit Statement`, 14, 32);
-
-    // Right banner badge
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(244, 63, 94); // rose-500
-    doc.text("MENS VS LADIES SECTION", pageWidth - 14, 16, { align: "right" });
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.5);
-    doc.setTextColor(255, 255, 255);
-    doc.text(`Generated: ${format(new Date(), "dd/MM/yyyy HH:mm")}`, pageWidth - 14, 22, { align: "right" });
-    doc.text(`Period: ${selectedYear !== "All" ? `Year ${selectedYear}` : "All Time Records"}`, pageWidth - 14, 27, { align: "right" });
-
-    // Executive Summary Bento Boxes on PDF
-    let curY = 48;
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(11);
-    doc.setTextColor(15, 23, 42);
-    doc.text("1. EXECUTIVE SECTION PERFORMANCE SUMMARY", 14, curY);
-
-    const winnerName = overallKPIs.overallWinner === "mens" 
-      ? "Sales Mens Section (Leading)" 
-      : overallKPIs.overallWinner === "ladies" 
-        ? "Sales Ladies Section (Leading)" 
-        : "Equal Tie";
-
-    autoTable(doc, {
-      startY: curY + 4,
-      head: [["METRIC CATEGORY", "SALES MENS SECTION", "SALES LADIES SECTION", "AUDITED VARIANCE & LEADER"]],
-      body: [
-        [
-          "Gross Section Revenue",
-          `BDT ${overallKPIs.totalMens.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-          `BDT ${overallKPIs.totalLadies.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-          `${winnerName} by BDT ${overallKPIs.diff.toLocaleString(undefined, { minimumFractionDigits: 2 })} (${overallKPIs.leadMarginPercent.toFixed(1)}%)`
-        ],
-        [
-          "Market Revenue Share %",
-          `${overallKPIs.mensShare.toFixed(1)}% of total sales`,
-          `${overallKPIs.ladiesShare.toFixed(1)}% of total sales`,
-          overallKPIs.overallWinner === "mens" ? "+ Mens Outperformed" : "+ Ladies Outperformed"
-        ],
-        [
-          "Average Monthly Sales",
-          `BDT ${overallKPIs.avgMonthlyMens.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-          `BDT ${overallKPIs.avgMonthlyLadies.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-          `Computed over ${overallKPIs.totalMonths} recorded months`
-        ],
-        [
-          "Winning Months Count",
-          `${overallKPIs.mensMonthsWon} Months (${((overallKPIs.mensMonthsWon / (overallKPIs.totalMonths || 1)) * 100).toFixed(0)}%)`,
-          `${overallKPIs.ladiesMonthsWon} Months (${((overallKPIs.ladiesMonthsWon / (overallKPIs.totalMonths || 1)) * 100).toFixed(0)}%)`,
-          `${overallKPIs.overallWinner === "mens" ? "Mens won more months" : "Ladies won more months"}`
-        ]
+    await exportStructuredPdf({
+      fileName: `Mens_vs_Ladies_Section_Sales_${format(new Date(), "yyyy-MM-dd")}.pdf`,
+      title: isBn ? "সেকশন সেলস তুলনামূলক রিপোর্ট (মেনস বনাম লেডিস)" : "MENS VS LADIES SECTION SALES AUDIT",
+      subtitle: "Official Section Sales Comparative Audit Statement",
+      docType: "SECTION ANALYTICS",
+      accentColor: "#e11d48",
+      company: {
+        companyName,
+        companyTagline,
+        companyAddress,
+        companyPhone,
+        companyEmail,
+      },
+      metaRight: [
+        { label: "Period", value: selectedYear !== "All" ? `Year ${selectedYear}` : "All Time Records" },
+        { label: "Generated", value: format(new Date(), "dd/MM/yyyy HH:mm") },
       ],
-      theme: "grid",
-      headStyles: {
-        fillColor: [30, 41, 59],
-        textColor: [255, 255, 255],
-        fontSize: 8,
-        fontStyle: "bold"
-      },
-      bodyStyles: {
-        fontSize: 7.5,
-        textColor: [51, 65, 85]
-      },
-      styles: {
-        cellPadding: 3.5
-      }
+      kpis: [
+        {
+          label: "Sales Mens Section",
+          value: `৳${overallKPIs.totalMens.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          subtext: `${overallKPIs.mensShare.toFixed(1)}% share • ${overallKPIs.mensMonthsWon} months won`,
+          tone: "blue",
+        },
+        {
+          label: "Sales Ladies Section",
+          value: `৳${overallKPIs.totalLadies.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          subtext: `${overallKPIs.ladiesShare.toFixed(1)}% share • ${overallKPIs.ladiesMonthsWon} months won`,
+          tone: "rose",
+        },
+        {
+          label: "Audited Variance & Leader",
+          value: `৳${overallKPIs.diff.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          subtext: `${winnerName} (${overallKPIs.leadMarginPercent.toFixed(1)}%)`,
+          tone: "indigo",
+        },
+      ],
+      tables: [
+        {
+          title: "1. Executive Section Performance Summary",
+          accentColor: "#1e293b",
+          columns: [
+            { header: "Metric Category" },
+            { header: "Sales Mens Section", align: "right", mono: true },
+            { header: "Sales Ladies Section", align: "right", mono: true },
+            { header: "Audited Variance & Leader" },
+          ],
+          rows: [
+            [
+              { text: "Gross Section Revenue", bold: true },
+              `৳${overallKPIs.totalMens.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+              `৳${overallKPIs.totalLadies.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+              `${winnerName} by ৳${overallKPIs.diff.toLocaleString(undefined, { minimumFractionDigits: 2 })} (${overallKPIs.leadMarginPercent.toFixed(1)}%)`,
+            ],
+            [
+              { text: "Market Revenue Share %", bold: true },
+              `${overallKPIs.mensShare.toFixed(1)}% of total sales`,
+              `${overallKPIs.ladiesShare.toFixed(1)}% of total sales`,
+              overallKPIs.overallWinner === "mens" ? "+ Mens Outperformed" : "+ Ladies Outperformed",
+            ],
+            [
+              { text: "Average Monthly Sales", bold: true },
+              `৳${overallKPIs.avgMonthlyMens.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+              `৳${overallKPIs.avgMonthlyLadies.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+              `Computed over ${overallKPIs.totalMonths} recorded months`,
+            ],
+            [
+              { text: "Winning Months Count", bold: true },
+              `${overallKPIs.mensMonthsWon} Months (${((overallKPIs.mensMonthsWon / (overallKPIs.totalMonths || 1)) * 100).toFixed(0)}%)`,
+              `${overallKPIs.ladiesMonthsWon} Months (${((overallKPIs.ladiesMonthsWon / (overallKPIs.totalMonths || 1)) * 100).toFixed(0)}%)`,
+              overallKPIs.overallWinner === "mens" ? "Mens won more months" : "Ladies won more months",
+            ],
+          ],
+        },
+        {
+          title: "2. Chronological Month-over-Month Growth & Variance",
+          accentColor: "#4f46e5",
+          columns: [
+            { header: "Month & Year" },
+            { header: "Mens Sales", align: "right", mono: true },
+            { header: "Mens MoM %", align: "center", mono: true },
+            { header: "Ladies Sales", align: "right", mono: true },
+            { header: "Ladies MoM %", align: "center", mono: true },
+            { header: "Leader", align: "center" },
+            { header: "Difference", align: "right", mono: true },
+            { header: "Combined Total", align: "right", mono: true },
+          ],
+          rows: monthlyStats.map((m) => {
+            const mensGrowth = m.mensMomPercent !== null ? `${m.mensMomPercent > 0 ? "+" : ""}${m.mensMomPercent.toFixed(1)}%` : "Base";
+            const ladiesGrowth = m.ladiesMomPercent !== null ? `${m.ladiesMomPercent > 0 ? "+" : ""}${m.ladiesMomPercent.toFixed(1)}%` : "Base";
+            const leader = m.winner === "mens" ? "MENS" : m.winner === "ladies" ? "LADIES" : "TIE";
+            return [
+              { text: m.fullMonthName, bold: true },
+              `৳${m.mensSales.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+              { text: mensGrowth, bold: true, align: "center", color: m.mensMomPercent !== null && m.mensMomPercent >= 0 ? "#047857" : "#be123c" },
+              `৳${m.ladiesSales.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+              { text: ladiesGrowth, bold: true, align: "center", color: m.ladiesMomPercent !== null && m.ladiesMomPercent >= 0 ? "#047857" : "#be123c" },
+              { text: leader, bold: true, align: "center", color: m.winner === "mens" ? "#0369a1" : m.winner === "ladies" ? "#be123c" : "#475569" },
+              `৳${m.diffAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+              { text: `৳${m.totalSales.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true },
+            ];
+          }),
+        },
+      ],
+      showSignatures: true,
     });
-
-    const nextY = (doc as any).lastAutoTable.finalY + 8;
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(11);
-    doc.setTextColor(15, 23, 42);
-    doc.text("2. CHRONOLOGICAL MONTH-OVER-MONTH GROWTH & VARIANCE TABLE", 14, nextY);
-
-    const tableRows = monthlyStats.map(m => {
-      const mensGrowth = m.mensMomPercent !== null 
-        ? `${m.mensMomPercent > 0 ? "+" : ""}${m.mensMomPercent.toFixed(1)}%` 
-        : "Base";
-      const ladiesGrowth = m.ladiesMomPercent !== null 
-        ? `${m.ladiesMomPercent > 0 ? "+" : ""}${m.ladiesMomPercent.toFixed(1)}%` 
-        : "Base";
-      const leader = m.winner === "mens" 
-        ? "MENS" 
-        : m.winner === "ladies" 
-          ? "LADIES" 
-          : "TIE";
-
-      return [
-        m.fullMonthName,
-        `BDT ${m.mensSales.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        mensGrowth,
-        `BDT ${m.ladiesSales.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        ladiesGrowth,
-        leader,
-        `BDT ${m.diffAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `BDT ${m.totalSales.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-      ];
-    });
-
-    autoTable(doc, {
-      startY: nextY + 4,
-      head: [[
-        "Month & Year",
-        "Mens Sales",
-        "Mens MoM %",
-        "Ladies Sales",
-        "Ladies MoM %",
-        "Leader",
-        "Difference",
-        "Combined Total"
-      ]],
-      body: tableRows,
-      theme: "striped",
-      headStyles: {
-        fillColor: [79, 70, 229], // Indigo
-        textColor: [255, 255, 255],
-        fontSize: 7.5,
-        fontStyle: "bold"
-      },
-      bodyStyles: {
-        fontSize: 7,
-        textColor: [30, 41, 59]
-      },
-      columnStyles: {
-        1: { halign: "right" },
-        2: { halign: "center", fontStyle: "bold" },
-        3: { halign: "right" },
-        4: { halign: "center", fontStyle: "bold" },
-        5: { halign: "center", fontStyle: "bold" },
-        6: { halign: "right" },
-        7: { halign: "right", fontStyle: "bold" }
-      },
-      styles: {
-        cellPadding: 2.8
-      }
-    });
-
-    const finalY = (doc as any).lastAutoTable.finalY + 10;
-    doc.setFontSize(7.5);
-    doc.setTextColor(148, 163, 184);
-    doc.setFont("helvetica", "normal");
-    doc.text(`Official Modern Pro Audit Document. All records timestamp-verified on ${format(new Date(), "dd/MM/yyyy HH:mm:ss")}.`, 14, finalY);
-
-    doc.save(`Mens_vs_Ladies_Section_Sales_${format(new Date(), "yyyy-MM-dd")}.pdf`);
   };
 
   // Staff listing for section assignment
@@ -753,16 +697,13 @@ export default function SectionSalesComparisonReport({
       {/* TOP HEADER & ACTION BANNER */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-6 pb-2 border-b border-gray-100">
         <div>
-          <div className="flex items-center gap-2 mb-1.5">
-            <span className="w-2.5 h-2.5 bg-rose-500 rounded-full animate-ping" />
-            <span className="text-xs font-bold text-rose-600 uppercase tracking-widest">
-              {isBn ? "সেকশন বিক্রয় তুলনামূলক অ্যানালিটিক্স" : "Section Revenue Velocity & MoM Analytics"}
-            </span>
-          </div>
-          <h2 className="text-3xl lg:text-4xl font-black tracking-tight text-slate-900 flex items-center gap-3">
+          <span className="text-xs font-bold text-rose-700 uppercase tracking-widest block mb-1">
+            {isBn ? "সেকশন বিক্রয় তুলনামূলক অ্যানালিটিক্স" : "Section Revenue Velocity & MoM Analytics"}
+          </span>
+          <h2 className="text-2xl lg:text-3xl font-black tracking-tight text-slate-900 flex items-center gap-3">
             <span>{isBn ? "সেলস মেনস বনাম লেডিস সেকশন রিপোর্ট" : "Sales Mens vs Ladies Section Report"}</span>
           </h2>
-          <p className="text-slate-500 text-sm font-medium mt-1">
+          <p className="text-slate-600 text-sm font-medium mt-1">
             {isBn 
               ? "উভয় সেকশনের মধ্যে কোন সেকশনে সেল বেশি বা কম হচ্ছে এবং প্রতিমাসে শতকরা কত পার্সেন্ট বৃদ্ধি বা হ্রাস পাচ্ছে তার পরিপূর্ণ মাসিক চিত্র।" 
               : "Comprehensive monthly breakdown of highest and lowest selling sections with month-over-month % growth analysis."
@@ -787,7 +728,7 @@ export default function SectionSalesComparisonReport({
 
           <button
             onClick={exportToCSV}
-            className="px-4 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 active:scale-97 cursor-pointer shadow-xs"
+            className="px-4 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 active:scale-[0.97] cursor-pointer shadow-xs"
           >
             <Download className="w-3.5 h-3.5 text-slate-600" />
             <span>{isBn ? "এক্সেল / CSV" : "Export CSV"}</span>
@@ -795,7 +736,7 @@ export default function SectionSalesComparisonReport({
 
           <button
             onClick={exportToPDF}
-            className="px-4 py-2 bg-gradient-to-r from-indigo-600 to-rose-600 hover:from-indigo-700 hover:to-rose-700 text-white rounded-xl text-xs font-extrabold transition-all flex items-center gap-1.5 active:scale-97 cursor-pointer shadow-sm"
+            className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-extrabold transition-all flex items-center gap-1.5 active:scale-[0.97] cursor-pointer shadow-xs"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>{isBn ? "পিডিএফ রিপোর্ট" : "Print PDF"}</span>
@@ -811,7 +752,7 @@ export default function SectionSalesComparisonReport({
           className={cn(
             "px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-2",
             activeSubView === "heatmap" 
-              ? "bg-slate-900 text-white shadow-md active:scale-98" 
+              ? "bg-slate-900 text-white shadow-md active:scale-[0.98]" 
               : "text-slate-600 hover:text-slate-900 hover:bg-slate-200/60"
           )}
         >
@@ -825,7 +766,7 @@ export default function SectionSalesComparisonReport({
           className={cn(
             "px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-2",
             activeSubView === "comparative" 
-              ? "bg-slate-900 text-white shadow-md active:scale-98" 
+              ? "bg-slate-900 text-white shadow-md active:scale-[0.98]" 
               : "text-slate-600 hover:text-slate-900 hover:bg-slate-200/60"
           )}
         >
@@ -839,7 +780,7 @@ export default function SectionSalesComparisonReport({
           className={cn(
             "px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-2",
             activeSubView === "all" 
-              ? "bg-slate-900 text-white shadow-md active:scale-98" 
+              ? "bg-slate-900 text-white shadow-md active:scale-[0.98]" 
               : "text-slate-600 hover:text-slate-900 hover:bg-slate-200/60"
           )}
         >
@@ -1027,53 +968,52 @@ export default function SectionSalesComparisonReport({
       </div>
 
       {/* EXECUTIVE KPI SUMMARY CARDS - HIGH FIDELITY BENTO */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
         {/* CARD 1: OVERALL LEADING / HIGHEST SELLING SECTION */}
-        <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white p-6 rounded-3xl shadow-lg relative overflow-hidden flex flex-col justify-between">
-          <div className="absolute -right-4 -top-4 w-24 h-24 bg-white/5 rounded-full blur-xl pointer-events-none" />
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-[10px] font-black uppercase tracking-widest text-[#d4af37] flex items-center gap-1">
-                <Award className="w-3.5 h-3.5 text-[#d4af37]" />
+        <div className="bg-white text-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 shadow-xs relative flex flex-col justify-between kpi-card">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <span className="text-[10px] font-black uppercase tracking-widest text-amber-700 flex items-center gap-1">
+                <Award className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                 {isBn ? "সর্বাধিক বিক্রিত শীর্ষ সেকশন" : "Leading Revenue Section"}
               </span>
-              <span className="px-2 py-0.5 rounded-full bg-white/10 text-[9px] font-bold uppercase tracking-wider text-slate-300">
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[9px] font-bold uppercase tracking-wider text-slate-700 shrink-0">
                 {overallKPIs.totalMonths} {isBn ? "মাস" : "Months"}
               </span>
             </div>
 
             <div className="space-y-1">
-              <div className="text-2xl lg:text-3xl font-black tracking-tight text-white flex items-center gap-2">
+              <div className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 flex flex-wrap items-center gap-2 leading-snug">
                 {overallKPIs.overallWinner === "mens" ? (
                   <>
                     <span>👔</span>
-                    <span className="text-indigo-300">{isBn ? "সেলস মেনস সেকশন" : "Sales Mens"}</span>
+                    <span className="text-indigo-700">{isBn ? "সেলস মেনস সেকশন" : "Sales Mens"}</span>
                   </>
                 ) : overallKPIs.overallWinner === "ladies" ? (
                   <>
                     <span>👗</span>
-                    <span className="text-rose-300">{isBn ? "সেলস লেডিস সেকশন" : "Sales Ladies"}</span>
+                    <span className="text-rose-700">{isBn ? "সেলস লেডিস সেকশন" : "Sales Ladies"}</span>
                   </>
                 ) : (
                   <span>{isBn ? "উভয় সেকশন সমান" : "Evenly Matched"}</span>
                 )}
               </div>
-              <p className="text-xs text-slate-300 font-medium pt-1">
+              <p className="text-xs text-slate-600 font-medium pt-1">
                 {isBn ? "ব্যবধানে এগিয়ে:" : "Lead Margin:"}{" "}
-                <span className="font-mono font-bold text-white">{formatCurrency(overallKPIs.diff)}</span>{" "}
-                <span className="text-emerald-400 font-bold">({overallKPIs.leadMarginPercent.toFixed(1)}%)</span>
+                <span className="font-mono font-bold text-slate-900 tabular-nums">{formatCurrency(overallKPIs.diff)}</span>{" "}
+                <span className="text-emerald-700 font-bold tabular-nums">({overallKPIs.leadMarginPercent.toFixed(1)}%)</span>
               </p>
             </div>
           </div>
 
-          <div className="pt-4 mt-4 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-300">
+          <div className="pt-4 mt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
             <span>
               {isBn ? "জয়ী মাস সংখ্যা:" : "Won Months:"}{" "}
-              <strong className="text-white">
+              <strong className="text-slate-900 tabular-nums">
                 {overallKPIs.overallWinner === "mens" ? overallKPIs.mensMonthsWon : overallKPIs.ladiesMonthsWon}/{overallKPIs.totalMonths}
               </strong>
             </span>
-            <span className="text-amber-400 font-bold flex items-center gap-1">
+            <span className="text-amber-700 font-bold flex items-center gap-1">
               <Sparkles className="w-3 h-3" />
               {overallKPIs.overallWinner === "mens" ? "Top Performer" : "Leading Market"}
             </span>
@@ -1081,25 +1021,25 @@ export default function SectionSalesComparisonReport({
         </div>
 
         {/* CARD 2: SALES MENS SECTION AGGREGATE */}
-        <div className="bg-white border border-slate-200/90 p-6 rounded-3xl shadow-sm hover:shadow-md transition-all flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-2">
+        <div className="bg-white border border-slate-200/90 p-5 sm:p-6 rounded-3xl shadow-sm hover:shadow-md transition-all flex flex-col justify-between kpi-card">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <span className="text-[10px] font-extrabold uppercase tracking-widest text-indigo-600 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-indigo-600" />
+                <span className="w-2 h-2 rounded-full bg-indigo-600 shrink-0" />
                 {isBn ? "সেলস মেনস সেকশন" : "Sales Mens Section"}
               </span>
-              <span className="text-[10px] font-bold text-slate-400 font-mono">
+              <span className="text-[10px] font-bold text-slate-400 font-mono tabular-nums">
                 {overallKPIs.totalMensInvoices} {isBn ? "চালান" : "invoices"}
               </span>
             </div>
 
-            <div className="text-3xl font-black text-slate-900 font-mono">
+            <div className="kpi-value-lg font-black text-slate-900 font-mono">
               {formatCurrency(overallKPIs.totalMens)}
             </div>
 
             <div className="mt-3 flex items-center justify-between text-xs font-semibold text-slate-500">
               <span>{isBn ? "মার্কেট শেয়ার:" : "Revenue Share:"}</span>
-              <span className="font-bold text-indigo-700 font-mono">{overallKPIs.mensShare.toFixed(1)}%</span>
+              <span className="font-bold text-indigo-700 font-mono tabular-nums">{overallKPIs.mensShare.toFixed(1)}%</span>
             </div>
 
             <div className="w-full bg-slate-100 h-2 rounded-full mt-1.5 overflow-hidden">
@@ -1110,32 +1050,32 @@ export default function SectionSalesComparisonReport({
             </div>
           </div>
 
-          <div className="pt-3 mt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
+          <div className="pt-3 mt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400">
             <span>{isBn ? "মাসিক গড় বিক্রয়:" : "Monthly Avg:"}</span>
-            <span className="font-mono font-bold text-slate-800">{formatCurrency(overallKPIs.avgMonthlyMens)}</span>
+            <span className="font-mono font-bold text-slate-800 tabular-nums">{formatCurrency(overallKPIs.avgMonthlyMens)}</span>
           </div>
         </div>
 
         {/* CARD 3: SALES LADIES SECTION AGGREGATE */}
-        <div className="bg-white border border-slate-200/90 p-6 rounded-3xl shadow-sm hover:shadow-md transition-all flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-2">
+        <div className="bg-white border border-slate-200/90 p-5 sm:p-6 rounded-3xl shadow-sm hover:shadow-md transition-all flex flex-col justify-between kpi-card">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <span className="text-[10px] font-extrabold uppercase tracking-widest text-rose-600 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-rose-600" />
+                <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0" />
                 {isBn ? "সেলস লেডিস সেকশন" : "Sales Ladies Section"}
               </span>
-              <span className="text-[10px] font-bold text-slate-400 font-mono">
+              <span className="text-[10px] font-bold text-slate-400 font-mono tabular-nums">
                 {overallKPIs.totalLadiesInvoices} {isBn ? "চালান" : "invoices"}
               </span>
             </div>
 
-            <div className="text-3xl font-black text-slate-900 font-mono">
+            <div className="kpi-value-lg font-black text-slate-900 font-mono">
               {formatCurrency(overallKPIs.totalLadies)}
             </div>
 
             <div className="mt-3 flex items-center justify-between text-xs font-semibold text-slate-500">
               <span>{isBn ? "মার্কেট শেয়ার:" : "Revenue Share:"}</span>
-              <span className="font-bold text-rose-700 font-mono">{overallKPIs.ladiesShare.toFixed(1)}%</span>
+              <span className="font-bold text-rose-700 font-mono tabular-nums">{overallKPIs.ladiesShare.toFixed(1)}%</span>
             </div>
 
             <div className="w-full bg-slate-100 h-2 rounded-full mt-1.5 overflow-hidden">
@@ -1146,16 +1086,16 @@ export default function SectionSalesComparisonReport({
             </div>
           </div>
 
-          <div className="pt-3 mt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
+          <div className="pt-3 mt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400">
             <span>{isBn ? "মাসিক গড় বিক্রয়:" : "Monthly Avg:"}</span>
-            <span className="font-mono font-bold text-slate-800">{formatCurrency(overallKPIs.avgMonthlyLadies)}</span>
+            <span className="font-mono font-bold text-slate-800 tabular-nums">{formatCurrency(overallKPIs.avgMonthlyLadies)}</span>
           </div>
         </div>
 
         {/* CARD 4: LATEST MONTH MOM PERFORMANCE SNAPSHOT */}
-        <div className="bg-white border border-slate-200/90 p-6 rounded-3xl shadow-sm hover:shadow-md transition-all flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-2">
+        <div className="bg-white border border-slate-200/90 p-5 sm:p-6 rounded-3xl shadow-sm hover:shadow-md transition-all flex flex-col justify-between kpi-card">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400">
                 {isBn ? "চলতি/সর্বশেষ মাসের প্রবৃদ্ধি" : "Latest Month Trajectory"}
               </span>
@@ -1167,17 +1107,17 @@ export default function SectionSalesComparisonReport({
             {overallKPIs.latestMonth ? (
               <div className="space-y-2 mt-1">
                 {/* Mens latest month MoM */}
-                <div className="flex items-center justify-between p-2 rounded-xl bg-indigo-50/60 border border-indigo-100/60">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-indigo-50/60 border border-indigo-100/60">
                   <span className="text-xs font-bold text-indigo-900 flex items-center gap-1">
                     👔 {isBn ? "মেনস" : "Mens"}
                   </span>
-                  <div className="text-right">
-                    <span className="text-xs font-mono font-bold text-slate-900 block">
+                  <div className="text-right min-w-0">
+                    <span className="text-xs font-mono font-bold text-slate-900 block tabular-nums break-words">
                       {formatCurrency(overallKPIs.latestMonth.mensSales)}
                     </span>
                     {overallKPIs.latestMonth.mensMomPercent !== null ? (
                       <span className={cn(
-                        "text-[10px] font-extrabold flex items-center justify-end gap-0.5",
+                        "text-[10px] font-extrabold flex items-center justify-end gap-0.5 tabular-nums",
                         overallKPIs.latestMonth.mensMomPercent >= 0 ? "text-emerald-600" : "text-rose-600"
                       )}>
                         {overallKPIs.latestMonth.mensMomPercent >= 0 ? <TrendingUp className="w-2.5 h-2.5" /> : <TrendingDown className="w-2.5 h-2.5" />}
@@ -1190,17 +1130,17 @@ export default function SectionSalesComparisonReport({
                 </div>
 
                 {/* Ladies latest month MoM */}
-                <div className="flex items-center justify-between p-2 rounded-xl bg-rose-50/60 border border-rose-100/60">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-rose-50/60 border border-rose-100/60">
                   <span className="text-xs font-bold text-rose-900 flex items-center gap-1">
                     👗 {isBn ? "লেডিস" : "Ladies"}
                   </span>
-                  <div className="text-right">
-                    <span className="text-xs font-mono font-bold text-slate-900 block">
+                  <div className="text-right min-w-0">
+                    <span className="text-xs font-mono font-bold text-slate-900 block tabular-nums break-words">
                       {formatCurrency(overallKPIs.latestMonth.ladiesSales)}
                     </span>
                     {overallKPIs.latestMonth.ladiesMomPercent !== null ? (
                       <span className={cn(
-                        "text-[10px] font-extrabold flex items-center justify-end gap-0.5",
+                        "text-[10px] font-extrabold flex items-center justify-end gap-0.5 tabular-nums",
                         overallKPIs.latestMonth.ladiesMomPercent >= 0 ? "text-emerald-600" : "text-rose-600"
                       )}>
                         {overallKPIs.latestMonth.ladiesMomPercent >= 0 ? <TrendingUp className="w-2.5 h-2.5" /> : <TrendingDown className="w-2.5 h-2.5" />}
@@ -1700,31 +1640,31 @@ export default function SectionSalesComparisonReport({
             </tbody>
             {monthlyStats.length > 0 && (
               <tfoot>
-                <tr className="bg-slate-900 text-white font-extrabold text-xs">
-                  <td colSpan={2} className="py-4 px-4 uppercase tracking-wider">
+                <tr className="bg-slate-50 text-slate-900 border-t-2 border-slate-300 font-extrabold text-xs">
+                  <td colSpan={2} className="py-4 px-4 uppercase tracking-wider text-slate-700">
                     {isBn ? "সর্বমোট যৌথ খতিয়ান" : "Grand Combined Totals"}
                   </td>
-                  <td className="py-4 px-4 text-right font-mono text-indigo-300">
+                  <td className="py-4 px-4 text-right font-mono text-indigo-700">
                     {formatCurrency(overallKPIs.totalMens)}
                   </td>
-                  <td className="py-4 px-4 text-center text-slate-400">
+                  <td className="py-4 px-4 text-center text-slate-600">
                     {overallKPIs.mensShare.toFixed(1)}% {isBn ? "শেয়ার" : "Share"}
                   </td>
-                  <td className="py-4 px-4 text-right font-mono text-rose-300">
+                  <td className="py-4 px-4 text-right font-mono text-rose-700">
                     {formatCurrency(overallKPIs.totalLadies)}
                   </td>
-                  <td className="py-4 px-4 text-center text-slate-400">
+                  <td className="py-4 px-4 text-center text-slate-600">
                     {overallKPIs.ladiesShare.toFixed(1)}% {isBn ? "শেয়ার" : "Share"}
                   </td>
                   <td className="py-4 px-4 text-center">
-                    <span className="text-amber-400 font-black">
+                    <span className="text-amber-700 font-black">
                       {overallKPIs.overallWinner === "mens" ? "🏆 Mens" : "🏆 Ladies"}
                     </span>
                   </td>
-                  <td className="py-4 px-4 text-right font-mono text-slate-300">
+                  <td className="py-4 px-4 text-right font-mono text-slate-700">
                     {formatCurrency(overallKPIs.diff)}
                   </td>
-                  <td className="py-4 px-4 text-right font-mono text-white font-black text-sm">
+                  <td className="py-4 px-4 text-right font-mono text-slate-950 font-black text-sm">
                     {formatCurrency(overallKPIs.combinedTotal)}
                   </td>
                 </tr>

@@ -203,6 +203,23 @@ export interface StockLedgerEntry {
   createdAt: string;
 }
 
+export interface PurchasePdfAttachment {
+  id: string;
+  name: string;
+  dataUrl: string;
+  sizeBytes?: number;
+}
+
+export interface PurchaseAttachmentRef {
+  id: string;
+  kind: "photo" | "pdf";
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  chunkCount: number;
+  orderIndex: number;
+}
+
 export interface PurchaseModel {
   id?: string;
   supplierId: string;
@@ -217,8 +234,12 @@ export interface PurchaseModel {
   notes?: string;
   invoicePhoto?: string; // legacy single base64 photo representation
   invoicePhotos?: string[]; // compressed multiple invoice photos (base64)
-  invoicePdf?: string; // base64 PDF data URL
-  invoicePdfName?: string; // original PDF filename
+  invoicePdf?: string; // legacy single base64 PDF data URL
+  invoicePdfName?: string; // legacy single PDF filename
+  invoicePdfs?: PurchasePdfAttachment[]; // multi-PDF runtime/inline attachments
+  attachmentRefs?: PurchaseAttachmentRef[]; // metadata references for purchaseAttachments collection
+  hdPhotoCount?: number; // quick count badge for list view
+  pdfCount?: number; // quick count badge for list view
   items?: PurchaseItem[]; // itemized purchase entries
   createdAt: string;
 }

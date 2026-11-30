@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import { User } from "firebase/auth";
 import { 
   collection, 
@@ -16,7 +16,8 @@ import {
 import { db, OperationType, handleFirestoreError, cleanFirestoreData, updateDoc } from "@/src/lib/firebase";
 import { CounterSale, SlipItem, Bank, UserRole, Transaction, CustomerProfile, CustomerPayment } from "@/src/types";
 import { cn, formatCurrency, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange, getRecordYearMonth } from "@/src/lib/utils";
-import { exportHtmlToPdf, escapePdfHtml } from "@/src/lib/pdfExport";
+import { exportHtmlToPdf, escapePdfHtml, PdfCompanyInfo } from "@/src/lib/pdfExport";
+import { printHtmlWithCompanyPad, buildPrintableCompanyBannerHtml } from "@/src/lib/customerPrintHelpers";
 import { useLanguage } from "../contexts/LanguageContext";
 import YearMonthFilter from "@/src/components/YearMonthFilter";
 import { 
@@ -83,22 +84,41 @@ export default function CounterSaleView({
 
   // Branding parameters
   const [companyName, setCompanyName] = useState("Modern Cloth Store");
+  const [companyTagline, setCompanyTagline] = useState("Since : 1983 - POS & Inventory");
   const [companyLogoUrl, setCompanyLogoUrl] = useState("");
   const [companyPhone, setCompanyPhone] = useState("+880 1234 567890");
+  const [companyEmail, setCompanyEmail] = useState("info@modernmanager.com");
   const [companyAddress, setCompanyAddress] = useState("Dhaka, Bangladesh");
+  const [companyPoweredBy, setCompanyPoweredBy] = useState("Powered by ModernManager");
+  const [showPoweredBy, setShowPoweredBy] = useState(true);
 
   useEffect(() => {
     const unsub = onSnapshot(doc(db, "settings", "company"), (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data();
         setCompanyName(data.companyName || "Modern Cloth Store");
+        setCompanyTagline(data.companyTagline || "Since : 1983 - POS & Inventory");
         setCompanyLogoUrl(data.companyLogoUrl || "");
         setCompanyPhone(data.companyPhone || "+880 1234 567890");
+        setCompanyEmail(data.companyEmail || "info@modernmanager.com");
         setCompanyAddress(data.companyAddress || "Dhaka, Bangladesh");
+        setCompanyPoweredBy(data.companyPoweredBy || "Powered by ModernManager");
+        setShowPoweredBy(data.showPoweredBy ?? true);
       }
     });
     return () => unsub();
   }, []);
+
+  const fullCompanyInfo: PdfCompanyInfo = useMemo(() => ({
+    companyName,
+    companyTagline,
+    companyLogoUrl,
+    companyPhone,
+    companyEmail,
+    companyAddress,
+    companyPoweredBy,
+    showPoweredBy,
+  }), [companyName, companyTagline, companyLogoUrl, companyPhone, companyEmail, companyAddress, companyPoweredBy, showPoweredBy]);
 
   // Mode: "entry" | "register" | "customers"
   const [activeTab, setActiveTab] = useState<"entry" | "register" | "customers">(initialTab);
@@ -684,18 +704,18 @@ export default function CounterSaleView({
     }
   };
 
-  // Thermal Slip Printing Handler
-  const handlePrintSlip = (sale: CounterSale) => {
-    const printWindow = window.open("", "_blank", "width=360,height=600");
-    if (!printWindow) {
-      alert("Please allow popups to print receipt.");
-      return;
-    }
+  // Thermal Slip Printing Handler (Company Pad Branded + iframe fallback)
+  const handlePrintSlip = async (sale: CounterSale) => {
+    const { headerHtml, footerHtml } = await buildPrintableCompanyBannerHtml(fullCompanyInfo, {
+      compact: true,
+      docBadge: `কাউন্টার সেল ভাউচার (${sale.saleId})`,
+      accentColor: "#0f172a"
+    });
 
     const slipsRows = sale.slips.map((s, idx) => `
       <div style="display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px dashed #e2e8f0; font-size: 13px;">
-        <span>স্লিপ #${s.slipNo || idx + 1}</span>
-        <span style="font-weight: bold; font-family: monospace;">৳ ${s.amount.toLocaleString()}</span>
+        <span>স্লিপ #${escapePdfHtml(s.slipNo || idx + 1)}${s.notes ? ` (${escapePdfHtml(s.notes)})` : ""}</span>
+        <span style="font-weight: bold; font-family: 'JetBrains Mono', monospace;">৳ ${s.amount.toLocaleString()}</span>
       </div>
     `).join("");
 
@@ -717,66 +737,59 @@ export default function CounterSaleView({
           ফেরত প্রদান: ৳ ${sale.changeAmount.toLocaleString()}
          </div>`;
 
-    printWindow.document.write(`
+    const html = `
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Receipt - ${sale.saleId}</title>
+          <meta charset="utf-8" />
+          <title>Receipt - ${escapePdfHtml(sale.saleId)}</title>
           <style>
-            @page { margin: 0; size: 80mm auto; }
+            @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap');
+            @page { margin: 8mm; }
             body { 
-              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; 
-              width: 76mm; 
+              font-family: 'Hind Siliguri', sans-serif; 
+              max-width: 400px; 
               margin: 0 auto; 
-              padding: 10px 6px; 
+              padding: 14px; 
               color: #0f172a;
+              background: #ffffff;
             }
-            .center { text-align: center; }
             .bold { font-weight: bold; }
-            .header { margin-bottom: 10px; }
-            .header h2 { margin: 0; font-size: 18px; text-transform: uppercase; }
-            .header p { margin: 2px 0; font-size: 11px; color: #64748b; }
-            .info-block { font-size: 11px; margin-bottom: 10px; padding-bottom: 6px; border-bottom: 1px solid #000; }
-            .info-row { display: flex; justify-content: space-between; margin: 2px 0; }
+            .info-block { font-size: 11px; margin-bottom: 10px; padding: 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; }
+            .info-row { display: flex; justify-content: space-between; gap: 8px; margin: 2px 0; }
             .total-row { display: flex; justify-content: space-between; font-size: 15px; font-weight: 800; padding: 6px 0; border-top: 1px solid #000; border-bottom: 1px solid #000; margin-top: 6px; }
-            .footer { margin-top: 16px; text-align: center; font-size: 10px; color: #64748b; }
           </style>
         </head>
         <body>
-          <div class="header center">
-            <h2>${companyName}</h2>
-            <p>${companyAddress}</p>
-            <p>ফোন: ${companyPhone}</p>
-            <p style="font-weight: bold; margin-top: 4px; font-size: 12px; border-top: 1px dashed #cbd5e1; padding-top: 4px;">কাউন্টার সেল ভাউচার</p>
-          </div>
+          ${headerHtml}
 
           <div class="info-block">
             <div class="info-row">
               <span>স্লিপ কাস্টমার আইডি:</span>
-              <span class="bold" style="font-family: monospace;">${sale.saleId} ${sale.dailySerial ? `(নং #${sale.dailySerial})` : ''}</span>
+              <span class="bold" style="font-family: 'JetBrains Mono', monospace;">${escapePdfHtml(sale.saleId)} ${sale.dailySerial ? `(নং #${sale.dailySerial})` : ''}</span>
             </div>
             <div class="info-row">
               <span>তারিখ ও সময়:</span>
-              <span>${sale.date} ${sale.time}</span>
+              <span>${escapePdfHtml(sale.date)} ${escapePdfHtml(sale.time || '')}</span>
             </div>
             ${sale.customerName ? `
             <div class="info-row">
               <span>কাস্টমার নাম:</span>
-              <span class="bold">${sale.customerName}</span>
+              <span class="bold">${escapePdfHtml(sale.customerName)}</span>
             </div>` : ''}
             ${sale.customerPhone ? `
             <div class="info-row">
               <span>মোবাইল নং:</span>
-              <span class="bold font-mono">${sale.customerPhone}</span>
+              <span class="bold" style="font-family: 'JetBrains Mono', monospace;">${escapePdfHtml(sale.customerPhone)}</span>
             </div>` : ''}
             ${sale.customerAddress ? `
             <div class="info-row">
               <span>ঠিকানা:</span>
-              <span>${sale.customerAddress}</span>
+              <span>${escapePdfHtml(sale.customerAddress)}</span>
             </div>` : ''}
             <div class="info-row">
               <span>পেমেন্ট মোড:</span>
-              <span class="bold">${sale.paymentMethod}</span>
+              <span class="bold">${escapePdfHtml(sale.paymentMethod)}</span>
             </div>
           </div>
 
@@ -793,35 +806,36 @@ export default function CounterSaleView({
           ${(sale.discountAmount && sale.discountAmount > 0) ? `
           <div style="display: flex; justify-content: space-between; font-size: 12px; margin-top: 4px; color: #b91c1c;">
             <span>ডিসকাউন্ট / ছাড় ${sale.discountPercent ? `(${sale.discountPercent}%)` : ''}:</span>
-            <span style="font-family: monospace; font-weight: bold;">- ৳ ${sale.discountAmount.toLocaleString()}</span>
+            <span style="font-family: 'JetBrains Mono', monospace; font-weight: bold;">- ৳ ${sale.discountAmount.toLocaleString()}</span>
           </div>
           <div style="display: flex; justify-content: space-between; font-size: 13px; font-weight: bold; margin-top: 4px; border-top: 1px dashed #cbd5e1; padding-top: 4px;">
             <span>মোট প্রদেয় বিল:</span>
-            <span style="font-family: monospace;">৳ ${(sale.netPayable ?? (sale.totalSlipsAmount - sale.discountAmount)).toLocaleString()}</span>
+            <span style="font-family: 'JetBrains Mono', monospace;">৳ ${(sale.netPayable ?? (sale.totalSlipsAmount - sale.discountAmount)).toLocaleString()}</span>
           </div>` : ''}
 
           <div style="display: flex; justify-content: space-between; font-size: 12px; margin-top: 6px;">
             <span>প্রাপ্ত টাকা:</span>
-            <span style="font-family: monospace; font-weight: bold;">৳ ${sale.receivedAmount.toLocaleString()}</span>
+            <span style="font-family: 'JetBrains Mono', monospace; font-weight: bold;">৳ ${sale.receivedAmount.toLocaleString()}</span>
           </div>
 
           ${statusBadge}
 
-          <div class="footer">
-            <p>আমাদের সাথে কেনাকাটা করার জন্য ধন্যবাদ!</p>
-            <p style="font-family: monospace; font-size: 8px;">ModernManager POS Automated Desk</p>
+          <div style="display:flex;justify-content:space-between;margin-top:26px;font-size:10px;text-align:center;">
+            <div><div style="border-top:1px dashed #94a3b8;width:110px;margin-bottom:3px;"></div><span>ক্রেতার স্বাক্ষর</span></div>
+            <div><div style="border-top:1px dashed #94a3b8;width:110px;margin-bottom:3px;"></div><span>বিক্রেতার স্বাক্ষর</span></div>
           </div>
+
+          ${footerHtml}
 
           <script>
             window.onload = function() {
               window.print();
-              setTimeout(() => window.close(), 500);
             };
           </script>
         </body>
       </html>
-    `);
-    printWindow.document.close();
+    `;
+    await printHtmlWithCompanyPad(html, `Receipt - ${sale.saleId}`);
   };
 
   // Collect Payment for Customer Due ("কাস্টমার অনুযায়ী বাকি আদায় ও জমা")
@@ -943,83 +957,76 @@ export default function CounterSaleView({
   };
 
   // Print Single Collection Money Receipt ("কালেকশন রিসিট প্রিন্ট")
-  const handlePrintCollectionReceipt = (payment: CustomerPayment) => {
-    const printWindow = window.open("", "_blank", "width=360,height=600");
-    if (!printWindow) {
-      alert("Please allow popups to print receipt.");
-      return;
-    }
+  const handlePrintCollectionReceipt = async (payment: CustomerPayment) => {
     const dateFormatted = payment.date;
     const timeFormatted = payment.time || "";
+    const { headerHtml, footerHtml } = await buildPrintableCompanyBannerHtml(fullCompanyInfo, {
+      compact: true,
+      docBadge: "কালেকশন / মানি রিসিট (COLLECTION RECEIPT)",
+      accentColor: "#059669"
+    });
 
-    printWindow.document.write(`
+    const html = `
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Collection Receipt - ${payment.receiptNo || 'CR'}</title>
+          <meta charset="utf-8" />
+          <title>Collection Receipt - ${escapePdfHtml(payment.receiptNo || 'CR')}</title>
           <style>
-            @page { margin: 0; size: 80mm auto; }
+            @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap');
+            @page { margin: 8mm; }
             body { 
-              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; 
-              width: 76mm; 
+              font-family: 'Hind Siliguri', sans-serif; 
+              max-width: 400px; 
               margin: 0 auto; 
-              padding: 10px 6px; 
+              padding: 14px; 
               color: #0f172a;
+              background: #ffffff;
             }
-            .center { text-align: center; }
             .bold { font-weight: bold; }
-            .header { margin-bottom: 8px; }
-            .header h2 { margin: 0; font-size: 18px; text-transform: uppercase; }
-            .header p { margin: 2px 0; font-size: 11px; color: #64748b; }
-            .receipt-title { font-weight: 800; font-size: 12px; border-top: 1px dashed #cbd5e1; border-bottom: 1px dashed #cbd5e1; padding: 4px 0; margin-top: 4px; text-transform: uppercase; }
-            .info-block { font-size: 11px; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #000; }
-            .info-row { display: flex; justify-content: space-between; margin: 3px 0; }
-            .amount-box { margin: 8px 0; padding: 8px; border: 2px solid #047857; background: #ecfdf5; border-radius: 6px; text-align: center; }
-            .amount-val { font-size: 18px; font-weight: 900; font-family: monospace; color: #047857; }
-            .footer { margin-top: 16px; text-align: center; font-size: 10px; color: #64748b; }
-            .sign-row { display: flex; justify-content: space-between; margin-top: 28px; font-size: 9px; }
-            .sign-line { border-top: 1px dashed #64748b; width: 33mm; text-align: center; padding-top: 3px; }
+            .font-mono { font-family: 'JetBrains Mono', monospace; }
+            .info-block { font-size: 11px; margin-bottom: 10px; padding: 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; }
+            .info-row { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0; }
+            .amount-box { margin: 8px 0; padding: 10px; border: 2px solid #047857; background: #ecfdf5; border-radius: 6px; text-align: center; }
+            .amount-val { font-size: 19px; font-weight: 900; font-family: 'JetBrains Mono', monospace; color: #047857; }
+            .sign-row { display: flex; justify-content: space-between; margin-top: 28px; font-size: 9.5px; }
+            .sign-line { border-top: 1px dashed #64748b; width: 120px; text-align: center; padding-top: 3px; }
           </style>
         </head>
         <body>
-          <div class="header center">
-            <h2>${companyName}</h2>
-            <p>${companyAddress}</p>
-            <p>ফোন: ${companyPhone}</p>
-            <div class="receipt-title">কালেকশন রিসিট / মানি রিসিট (COLLECTION RECEIPT)</div>
-          </div>
+          ${headerHtml}
 
           <div class="info-block">
             <div class="info-row">
               <span>রিসিট নং:</span>
-              <span class="bold" style="font-family: monospace;">${payment.receiptNo || 'CR-' + payment.date.replace(/-/g, '')}</span>
+              <span class="bold font-mono">${escapePdfHtml(payment.receiptNo || 'CR-' + payment.date.replace(/-/g, ''))}</span>
             </div>
             <div class="info-row">
               <span>তারিখ ও সময়:</span>
-              <span>${dateFormatted} ${timeFormatted}</span>
+              <span>${escapePdfHtml(dateFormatted)} ${escapePdfHtml(timeFormatted)}</span>
             </div>
             <div class="info-row">
               <span>কাস্টমার নাম:</span>
-              <span class="bold">${payment.customerName}</span>
+              <span class="bold">${escapePdfHtml(payment.customerName)}</span>
             </div>
             ${payment.customerPhone ? `
             <div class="info-row">
               <span>মোবাইল নং:</span>
-              <span class="bold font-mono">${payment.customerPhone}</span>
+              <span class="bold font-mono">${escapePdfHtml(payment.customerPhone)}</span>
             </div>` : ''}
             ${payment.customerAddress ? `
             <div class="info-row">
               <span>ঠিকানা:</span>
-              <span>${payment.customerAddress}</span>
+              <span>${escapePdfHtml(payment.customerAddress)}</span>
             </div>` : ''}
             <div class="info-row">
               <span>পেমেন্ট মাধ্যম:</span>
-              <span class="bold">${payment.paymentMethod}</span>
+              <span class="bold">${escapePdfHtml(payment.paymentMethod)}</span>
             </div>
             ${payment.notes ? `
             <div class="info-row">
               <span>মন্তব্য:</span>
-              <span>${payment.notes}</span>
+              <span>${escapePdfHtml(payment.notes)}</span>
             </div>` : ''}
           </div>
 
@@ -1050,21 +1057,17 @@ export default function CounterSaleView({
             <div class="sign-line">আদায়কারীর স্বাক্ষর</div>
           </div>
 
-          <div class="footer">
-            <p>বাকি পরিশোধের জন্য আন্তরিক ধন্যবাদ!</p>
-            <p style="font-family: monospace; font-size: 8px;">ModernManager Automated POS</p>
-          </div>
+          ${footerHtml}
 
           <script>
             window.onload = function() {
               window.print();
-              setTimeout(() => window.close(), 500);
             };
           </script>
         </body>
       </html>
-    `);
-    printWindow.document.close();
+    `;
+    await printHtmlWithCompanyPad(html, `Collection Receipt - ${payment.receiptNo || 'CR'}`);
   };
 
   // Download Single Collection Money Receipt PDF
@@ -1112,7 +1115,7 @@ export default function CounterSaleView({
         </div>
       `;
       await exportHtmlToPdf(html, `Collection_Receipt_${payment.receiptNo || payment.customerName}`, {
-        company: { companyName, companyLogoUrl, companyPhone, companyAddress },
+        company: fullCompanyInfo,
         padHeader: {
           docType: "COLLECTION RECEIPT",
           title: "বাকি আদায়ের মানি রিসিট",
@@ -1225,6 +1228,112 @@ export default function CounterSaleView({
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, "customers");
     }
+  };
+
+  // Quick Start New Purchase for Due Customer ("+ নতুন ক্রয়")
+  const handleStartNewPurchaseForCustomer = (cust: CustomerProfile) => {
+    setCustomerName(cust.name);
+    setCustomerPhone(cust.phone || "");
+    setCustomerAddress(cust.address || "");
+    setSelectedCustomerId(cust.id || "");
+    setSelectedCustomerForView(null);
+    setActiveTab("entry");
+  };
+
+  // Print Complete Customer Due Ledger / Statement (Company Pad Branded)
+  const handlePrintCustomerLedger = async (cust: CustomerProfile) => {
+    const custSales = counterSalesList.filter(s => 
+      (s.customerId && s.customerId === cust.id) ||
+      (cust.phone && s.customerPhone && s.customerPhone.trim() === cust.phone.trim()) ||
+      (s.customerName && s.customerName.trim().toLowerCase() === cust.name.trim().toLowerCase())
+    );
+
+    const custPayments = customerPaymentsList.filter(p => 
+      p.customerId === cust.id ||
+      (cust.phone && p.customerPhone && p.customerPhone.trim() === cust.phone.trim())
+    );
+
+    const { headerHtml, footerHtml } = await buildPrintableCompanyBannerHtml(fullCompanyInfo, {
+      docBadge: "CUSTOMER LEDGER",
+      subtitle: `গ্রাহক: ${cust.name} • তারিখ: ${format(new Date(), "yyyy-MM-dd")}`,
+      accentColor: "#0284c7"
+    });
+
+    const salesRowsHtml = custSales.length === 0
+      ? `<tr><td colspan="7" style="text-align:center;color:#94a3b8;padding:12px;">কোন কেনাবেচার রেকর্ড পাওয়া যায়নি</td></tr>`
+      : custSales.map((s, idx) => {
+          const payable = s.netPayable ?? (s.totalSlipsAmount - (s.discountAmount || 0));
+          return `
+            <tr style="border-bottom:1px solid #e2e8f0;font-size:11px;">
+              <td style="padding:6px;text-align:center;">${idx + 1}</td>
+              <td style="padding:6px;">${escapePdfHtml(s.date)}</td>
+              <td style="padding:6px;font-family:'JetBrains Mono',monospace;font-weight:bold;">${escapePdfHtml(s.saleId)}</td>
+              <td style="padding:6px;text-align:right;font-family:'JetBrains Mono',monospace;">৳${s.totalSlipsAmount.toLocaleString()}</td>
+              <td style="padding:6px;text-align:right;font-family:'JetBrains Mono',monospace;font-weight:bold;">৳${payable.toLocaleString()}</td>
+              <td style="padding:6px;text-align:right;font-family:'JetBrains Mono',monospace;color:#047857;">৳${s.receivedAmount.toLocaleString()}</td>
+              <td style="padding:6px;text-align:right;font-family:'JetBrains Mono',monospace;font-weight:bold;color:${s.dueAmount > 0 ? '#b45309' : '#047857'};">${s.dueAmount > 0 ? `৳${s.dueAmount.toLocaleString()}` : 'পরিশোধিত ✓'}</td>
+            </tr>
+          `;
+        }).join("");
+
+    const paymentsRowsHtml = custPayments.length === 0
+      ? `<tr><td colspan="4" style="text-align:center;color:#94a3b8;padding:12px;">কোন বাকি আদায় রেকর্ড পাওয়া যায়নি</td></tr>`
+      : custPayments.map((p, idx) => `
+          <tr style="border-bottom:1px solid #e2e8f0;font-size:11px;">
+            <td style="padding:6px;text-align:center;">${idx + 1}</td>
+            <td style="padding:6px;">${escapePdfHtml(p.date)}</td>
+            <td style="padding:6px;text-align:right;font-family:'JetBrains Mono',monospace;font-weight:bold;color:#047857;">৳${p.amount.toLocaleString()}</td>
+            <td style="padding:6px;">${escapePdfHtml(p.paymentMethod || 'Cash')} ${p.notes ? `• ${escapePdfHtml(p.notes)}` : ''}</td>
+          </tr>
+        `).join("");
+
+    const html = `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>Customer Ledger - ${escapePdfHtml(cust.name)}</title>
+          <style>
+            @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap');
+            @page { margin: 12mm; }
+            body { font-family: 'Hind Siliguri', sans-serif; margin: 0 auto; max-width: 820px; padding: 16px; color: #0f172a; background: #ffffff; font-size: 12px; }
+            table { width: 100%; border-collapse: collapse; margin-top: 6px; margin-bottom: 16px; }
+            th { background: #0f172a; color: #ffffff; padding: 7px 6px; font-size: 10.5px; text-align: left; }
+          </style>
+        </head>
+        <body>
+          ${headerHtml}
+          <div style="border:1px solid #bae6fd;background:#f0f9ff;border-radius:8px;padding:10px 14px;margin-bottom:12px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:11.5px;">
+            <div><strong>গ্রাহকের নাম:</strong> ${escapePdfHtml(cust.name)}</div>
+            <div><strong>মোবাইল:</strong> ${escapePdfHtml(cust.phone || "দেওয়া হয়নি")}</div>
+            <div><strong>ঠিকানা:</strong> ${escapePdfHtml(cust.address || "দেওয়া হয়নি")}</div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px;">
+            <div style="border:1px solid #cbd5e1;border-radius:8px;padding:8px;text-align:center;background:#f8fafc;"><div style="font-size:10px;color:#64748b;font-weight:700;">মোট কেনাকাটা</div><div style="font-size:14px;font-weight:900;font-family:'JetBrains Mono',monospace;">৳${cust.totalPurchases.toLocaleString()}</div></div>
+            <div style="border:1px solid #fecdd3;border-radius:8px;padding:8px;text-align:center;background:#fff1f2;"><div style="font-size:10px;color:#9f1239;font-weight:700;">মোট ছাড়</div><div style="font-size:14px;font-weight:900;color:#b91c1c;font-family:'JetBrains Mono',monospace;">৳${(cust.totalDiscount || 0).toLocaleString()}</div></div>
+            <div style="border:1px solid #a7f3d0;border-radius:8px;padding:8px;text-align:center;background:#ecfdf5;"><div style="font-size:10px;color:#065f46;font-weight:700;">মোট পরিশোধ</div><div style="font-size:14px;font-weight:900;color:#047857;font-family:'JetBrains Mono',monospace;">৳${cust.totalPaid.toLocaleString()}</div></div>
+            <div style="border:1px solid #fde68a;border-radius:8px;padding:8px;text-align:center;background:#fffbeb;"><div style="font-size:10px;color:#92400e;font-weight:800;">অবশিষ্ট বাকি</div><div style="font-size:15px;font-weight:900;color:#b45309;font-family:'JetBrains Mono',monospace;">৳${cust.totalDue.toLocaleString()}</div></div>
+          </div>
+          <h4 style="margin:0 0 4px;font-size:12px;">১. কেনাবেচার বিবরণ (${custSales.length} টি)</h4>
+          <table>
+            <thead><tr><th style="text-align:center;">#</th><th>তারিখ</th><th>সেল আইডি</th><th style="text-align:right;">মোট স্লিপ</th><th style="text-align:right;">প্রদেয়</th><th style="text-align:right;">পরিশোধ</th><th style="text-align:right;">বাকি</th></tr></thead>
+            <tbody>${salesRowsHtml}</tbody>
+          </table>
+          <h4 style="margin:0 0 4px;font-size:12px;">২. বাকি আদায়ের ইতিহাস (${custPayments.length} টি)</h4>
+          <table>
+            <thead><tr><th style="text-align:center;">#</th><th>তারিখ</th><th style="text-align:right;">আদায়কৃত টাকা</th><th>মাধ্যম ও মন্তব্য</th></tr></thead>
+            <tbody>${paymentsRowsHtml}</tbody>
+          </table>
+          <div style="display:flex;justify-content:space-between;margin-top:36px;padding:0 16px;font-size:10.5px;">
+            <div style="text-align:center;"><div style="border-top:1px dashed #64748b;width:150px;margin-bottom:4px;"></div><strong>গ্রাহকের স্বাক্ষর</strong></div>
+            <div style="text-align:center;"><div style="border-top:1px dashed #64748b;width:150px;margin-bottom:4px;"></div><strong>ম্যানেজার / ক্যাশিয়ার</strong></div>
+          </div>
+          ${footerHtml}
+          <script>window.onload = function() { window.print(); };</script>
+        </body>
+      </html>
+    `;
+    await printHtmlWithCompanyPad(html, `Customer Ledger - ${cust.name}`);
   };
 
   // Download Complete Customer Due Ledger / Statement PDF
@@ -1362,7 +1471,7 @@ export default function CounterSaleView({
       `;
 
       await exportHtmlToPdf(html, `${cust.name.replace(/[^a-zA-Z0-9\u0980-\u09FF]/g, '_')}_Khata_Ledger`, {
-        company: { companyName, companyLogoUrl, companyPhone, companyAddress },
+        company: fullCompanyInfo,
         padHeader: {
           docType: "CUSTOMER LEDGER",
           title: "গ্রাহক হিসাব খাতা ও পূর্ণাঙ্গ লেজার স্টেটমেন্ট",
@@ -1466,7 +1575,7 @@ export default function CounterSaleView({
       `;
 
       await exportHtmlToPdf(html, `Voucher_${sale.saleId}`, {
-        company: { companyName, companyLogoUrl, companyPhone, companyAddress },
+        company: fullCompanyInfo,
         padHeader: {
           docType: "COUNTER SALE VOUCHER",
           title: "কাউন্টার সেল ভাউচার",
@@ -1815,7 +1924,7 @@ export default function CounterSaleView({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => handlePrintSlip(lastSavedSale)}
@@ -1823,6 +1932,15 @@ export default function CounterSaleView({
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>স্লিপ প্রিন্ট করুন</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownloadSlipPdf(lastSavedSale)}
+                disabled={isExportingPdf}
+                className="flex-1 sm:flex-initial px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition-all disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{isExportingPdf ? "প্রস্তুত..." : "PDF ডাউনলোড"}</span>
               </button>
               <button
                 type="button"
@@ -3271,7 +3389,17 @@ export default function CounterSaleView({
                           </td>
 
                           <td className="px-5 py-4 text-center">
-                            <div className="flex items-center justify-center gap-1.5">
+                            <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => handleStartNewPurchaseForCustomer(cust)}
+                                className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-2xs transition-all flex items-center gap-1 cursor-pointer"
+                                title="এই কাস্টমারের জন্য নতুন ক্রয় করুন"
+                              >
+                                <ShoppingBag className="w-3.5 h-3.5" />
+                                <span>নতুন ক্রয়</span>
+                              </button>
+
                               <button
                                 type="button"
                                 onClick={() => setSelectedCustomerForView(cust)}
@@ -3279,7 +3407,7 @@ export default function CounterSaleView({
                                 title="হিসাব খাতা ও কেনাবেচার ইতিহাস দেখুন"
                               >
                                 <FileText className="w-3.5 h-3.5" />
-                                <span>খাতা দেখুন</span>
+                                <span>খাতা</span>
                               </button>
 
                               {cust.totalDue > 0 && (
@@ -3294,9 +3422,18 @@ export default function CounterSaleView({
                                   title="বাকি আদায় / পেমেন্ট রিসিভ"
                                 >
                                   <DollarSign className="w-3.5 h-3.5" />
-                                  <span>বাকি জমা</span>
+                                  <span>জমা</span>
                                 </button>
                               )}
+
+                              <button
+                                type="button"
+                                onClick={() => handlePrintCustomerLedger(cust)}
+                                className="p-1.5 text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded-xl transition-colors cursor-pointer border border-transparent hover:border-gray-200"
+                                title="পূর্ণাঙ্গ লেজার প্রিন্ট করুন"
+                              >
+                                <Printer className="w-4 h-4" />
+                              </button>
 
                               <button
                                 type="button"
@@ -3358,7 +3495,27 @@ export default function CounterSaleView({
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 w-full sm:w-auto">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => handleStartNewPurchaseForCustomer(selectedCustomerForView)}
+                  className="flex-1 sm:flex-initial px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition-all"
+                  title="এই কাস্টমারের জন্য নতুন ক্রয় এন্ট্রি করুন"
+                >
+                  <ShoppingBag className="w-3.5 h-3.5" />
+                  <span>+ নতুন ক্রয়</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handlePrintCustomerLedger(selectedCustomerForView)}
+                  className="flex-1 sm:flex-initial px-3.5 py-2 bg-white hover:bg-gray-100 border border-gray-300 text-gray-800 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition-all"
+                  title="লেজার প্রিন্ট করুন"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>প্রিন্ট</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => handleDownloadCustomerLedgerPdf(selectedCustomerForView)}
@@ -3366,7 +3523,7 @@ export default function CounterSaleView({
                   className="flex-1 sm:flex-initial px-3.5 py-2 bg-gray-900 hover:bg-black text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition-all"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>{isExportingPdf ? "পিডিএফ প্রস্তুত হচ্ছে..." : "লেজার PDF ডাউনলোড"}</span>
+                  <span>{isExportingPdf ? "প্রস্তুত হচ্ছে..." : "PDF ডাউনলোড"}</span>
                 </button>
 
                 {selectedCustomerForView.totalDue > 0 && (

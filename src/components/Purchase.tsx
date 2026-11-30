@@ -2,10 +2,10 @@ import React, { useState, useEffect } from "react";
 import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, increment, where, getDocs } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
-import { Supplier, Bank, UserRole, Transaction, SupplierTransaction, PurchaseItem, Product, StockLedgerEntry } from "@/src/types";
+import { Supplier, Bank, UserRole, Transaction, SupplierTransaction, PurchaseItem, Product, StockLedgerEntry, Category, PurchaseModel, PurchasePdfAttachment } from "@/src/types";
 import { cn, formatCurrency, computeDynamicPurchases, sortSuppliersByCode, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { 
-  Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw, Camera, CheckCircle2, ZoomIn, Loader2, Upload
+  Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw, Camera, CheckCircle2, ZoomIn, Loader2, Upload, ChevronLeft, ChevronRight, Sparkles
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
@@ -14,26 +14,18 @@ import SupplierPaymentSlipModal from "@/src/components/SupplierPaymentSlipModal"
 import PurchaseAttachmentUploader, { dataUrlToBlobUrl, formatBytesCompact } from "@/src/components/PurchaseAttachmentUploader";
 import { exportHtmlToPdf, escapePdfHtml } from "@/src/lib/pdfExport";
 import YearMonthFilter from "@/src/components/YearMonthFilter";
+import { computeTopCategories } from "@/src/lib/categoryRanking";
+import {
+  savePurchaseAttachments,
+  deletePurchaseAttachments,
+  syncPurchaseAttachments,
+  loadPurchaseAttachments,
+  getLegacyInlinePhotos,
+  getLegacyInlinePdfs,
+  estimateDataUrlBytes,
+} from "@/src/lib/purchaseAttachments";
 
-export interface PurchaseModel {
-  id?: string;
-  supplierId: string;
-  supplierName: string;
-  date: string;
-  refNo: string;
-  totalAmount: number;
-  paidAmount: number;
-  dueAmount: number;
-  writtenReturn?: number;
-  paymentMethod: string;
-  notes?: string;
-  invoicePhoto?: string; // legacy single base64 photo representation
-  invoicePhotos?: string[]; // compressed multiple invoice photos (base64)
-  invoicePdf?: string; // base64 PDF data URL
-  invoicePdfName?: string; // original PDF filename
-  items?: PurchaseItem[]; // itemized purchase entries
-  createdAt: string;
-}
+export type { PurchaseModel };
 
 export default function Purchase({
   user,
@@ -50,6 +42,8 @@ export default function Purchase({
   const [purchases, setPurchases] = useState<PurchaseModel[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [banks, setBanks] = useState<Bank[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Form or list switch
@@ -65,13 +59,13 @@ export default function Purchase({
   const [paymentMethod, setPaymentMethod] = useState("Cash");
   const [notes, setNotes] = useState("");
   const [invoicePhotos, setInvoicePhotos] = useState<string[]>([]);
-  const [invoicePdf, setInvoicePdf] = useState("");
-  const [invoicePdfName, setInvoicePdfName] = useState("");
+  const [invoicePdfs, setInvoicePdfs] = useState<PurchasePdfAttachment[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Itemized optional purchase items states
   const [isItemsExpanded, setIsItemsExpanded] = useState(false);
   const [purchaseItems, setPurchaseItems] = useState<PurchaseItem[]>([]);
+  const [activeItemRowIdx, setActiveItemRowIdx] = useState<number>(0);
 
   const handleAddRow = () => {
     setPurchaseItems([
@@ -173,12 +167,14 @@ export default function Purchase({
 
   // Selected Purchase Modal state (for detail view)
   const [selectedPurchase, setSelectedPurchase] = useState<PurchaseModel | null>(null);
-  const [zoomedInvoicePhoto, setZoomedInvoicePhoto] = useState<string | null>(null);
-  const [showModalPdfPreview, setShowModalPdfPreview] = useState(false);
+  const [modalPhotos, setModalPhotos] = useState<string[]>([]);
+  const [modalPdfs, setModalPdfs] = useState<PurchasePdfAttachment[]>([]);
+  const [loadingModalAttachments, setLoadingModalAttachments] = useState(false);
+  const [zoomedPhotoIdx, setZoomedPhotoIdx] = useState<number | null>(null);
+  const [modalPreviewPdf, setModalPreviewPdf] = useState<PurchasePdfAttachment | null>(null);
   const [isEditingAttachments, setIsEditingAttachments] = useState(false);
   const [editPhotos, setEditPhotos] = useState<string[]>([]);
-  const [editPdfDataUrl, setEditPdfDataUrl] = useState("");
-  const [editPdfName, setEditPdfName] = useState("");
+  const [editPdfs, setEditPdfs] = useState<PurchasePdfAttachment[]>([]);
   const [isSavingAttachments, setIsSavingAttachments] = useState(false);
   const [isExportingPoPdf, setIsExportingPoPdf] = useState(false);
 
@@ -258,7 +254,7 @@ export default function Purchase({
     };
   }, [selectedYear, selectedMonth]);
 
-  // Load Static Reference Collections (Suppliers & Banks)
+  // Load Static Reference Collections (Suppliers, Banks, Categories, Products)
   useEffect(() => {
     const unsubSuppliers = onSnapshot(collection(db, "suppliers"), (snap) => {
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as Supplier));
@@ -269,65 +265,101 @@ export default function Purchase({
       setBanks(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank)));
     }, (error) => handleFirestoreError(error, OperationType.LIST, "banks"));
 
+    const unsubCategories = onSnapshot(collection(db, "categories"), (snap) => {
+      setCategories(snap.docs.map(d => ({ id: d.id, ...d.data() } as Category)));
+    }, (error) => handleFirestoreError(error, OperationType.LIST, "categories"));
+
+    const unsubProducts = onSnapshot(collection(db, "products"), (snap) => {
+      setProducts(snap.docs.map(d => ({ id: d.id, ...d.data() } as Product)));
+    }, (error) => handleFirestoreError(error, OperationType.LIST, "products"));
+
     return () => {
       unsubSuppliers();
       unsubBanks();
+      unsubCategories();
+      unsubProducts();
     };
   }, []);
 
+  const topPurchaseCategories = React.useMemo(() => {
+    return computeTopCategories({
+      customCategories: categories,
+      purchases,
+      products,
+      type: "product",
+      limit: 10,
+    }).topCategories;
+  }, [categories, purchases, products]);
+
   const getPurchasePhotos = (p: PurchaseModel | null): string[] => {
-    if (!p) return [];
-    const list: string[] = [];
-    if (Array.isArray(p.invoicePhotos)) {
-      p.invoicePhotos.forEach((src) => {
-        if (src && !list.includes(src)) list.push(src);
-      });
-    }
-    if (p.invoicePhoto && !list.includes(p.invoicePhoto)) {
-      list.unshift(p.invoicePhoto);
-    }
-    return list;
+    return getLegacyInlinePhotos(p);
   };
 
-  const selectedPurchasePdfBlobUrl = React.useMemo(() => {
-    if (!selectedPurchase?.invoicePdf) return null;
-    return dataUrlToBlobUrl(selectedPurchase.invoicePdf);
-  }, [selectedPurchase?.invoicePdf]);
+  const modalPdfBlobUrls = React.useMemo(() => {
+    const map = new Map<string, string>();
+    modalPdfs.forEach((pdf) => {
+      const url = dataUrlToBlobUrl(pdf.dataUrl);
+      if (url) map.set(pdf.id, url);
+    });
+    return map;
+  }, [modalPdfs]);
 
   useEffect(() => {
     return () => {
-      if (selectedPurchasePdfBlobUrl) {
-        URL.revokeObjectURL(selectedPurchasePdfBlobUrl);
-      }
+      modalPdfBlobUrls.forEach((url) => URL.revokeObjectURL(url));
     };
-  }, [selectedPurchasePdfBlobUrl]);
+  }, [modalPdfBlobUrls]);
 
-  const openPurchaseModal = (p: PurchaseModel) => {
-    const photos = getPurchasePhotos(p);
+  const openPurchaseModal = async (p: PurchaseModel) => {
+    const inlinePhotos = getLegacyInlinePhotos(p);
+    const inlinePdfs = getLegacyInlinePdfs(p);
+
     setSelectedPurchase(p);
-    setEditPhotos(photos);
-    setEditPdfDataUrl(p.invoicePdf || "");
-    setEditPdfName(p.invoicePdfName || "");
+    setModalPhotos(inlinePhotos);
+    setModalPdfs(inlinePdfs);
+    setEditPhotos(inlinePhotos);
+    setEditPdfs(inlinePdfs);
     setIsEditingAttachments(false);
-    setShowModalPdfPreview(false);
-    setZoomedInvoicePhoto(null);
+    setModalPreviewPdf(null);
+    setZoomedPhotoIdx(null);
+
+    if (p.id && ((p.hdPhotoCount || 0) > inlinePhotos.length || (p.pdfCount || 0) > inlinePdfs.length || (p.attachmentRefs && p.attachmentRefs.length > 0))) {
+      setLoadingModalAttachments(true);
+      try {
+        const loaded = await loadPurchaseAttachments(p);
+        setModalPhotos(loaded.photos);
+        setModalPdfs(loaded.pdfs);
+        setEditPhotos(loaded.photos);
+        setEditPdfs(loaded.pdfs);
+      } finally {
+        setLoadingModalAttachments(false);
+      }
+    } else {
+      setLoadingModalAttachments(false);
+    }
   };
 
   const handleSaveExistingAttachments = async () => {
     if (!selectedPurchase?.id) return;
     setIsSavingAttachments(true);
     try {
+      const synced = await syncPurchaseAttachments(selectedPurchase.id, editPhotos, editPdfs);
       const updates: Record<string, any> = {
-        invoicePhoto: editPhotos.length === 1 ? editPhotos[0] : "",
-        invoicePhotos: editPhotos.length > 1 ? editPhotos : [],
-        invoicePdf: editPdfDataUrl || "",
-        invoicePdfName: editPdfDataUrl ? editPdfName || "invoice.pdf" : "",
+        invoicePhoto: "",
+        invoicePhotos: [],
+        invoicePdf: "",
+        invoicePdfName: "",
+        attachmentRefs: synced.attachmentRefs,
+        hdPhotoCount: synced.hdPhotoCount,
+        pdfCount: synced.pdfCount,
       };
       await updateDoc(doc(db, "purchases", selectedPurchase.id), updates);
       setSelectedPurchase({
         ...selectedPurchase,
         ...updates,
       });
+      setModalPhotos(editPhotos);
+      setModalPdfs(editPdfs);
       setIsEditingAttachments(false);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, "purchases");
@@ -498,15 +530,28 @@ export default function Purchase({
         writtenReturn: returnVal,
         paymentMethod,
         notes: (notes + appendNotes + (returnVal > 0 ? ` (Auto-deducted purchase return: ৳${returnVal.toFixed(2)})` : "")).trim(),
-        invoicePhoto: invoicePhotos.length === 1 ? invoicePhotos[0] : "",
-        ...(invoicePhotos.length > 1 ? { invoicePhotos } : {}),
-        ...(invoicePdf ? { invoicePdf, invoicePdfName: invoicePdfName || "invoice.pdf" } : {}),
+        invoicePhoto: "",
+        hdPhotoCount: invoicePhotos.length,
+        pdfCount: invoicePdfs.length,
         ...(validItems.length > 0 ? { items: validItems } : {}),
         createdAt: new Date().toISOString()
       };
 
-      // 1. Create Purchase document
-      await addDoc(collection(db, "purchases"), purchaseData);
+      // 1. Create Purchase document (lightweight metadata; 10+ HD photos & 5+ PDFs stored chunked)
+      const purchaseDocRef = await addDoc(collection(db, "purchases"), purchaseData);
+
+      if (invoicePhotos.length > 0 || invoicePdfs.length > 0) {
+        const savedAttachments = await savePurchaseAttachments(
+          purchaseDocRef.id,
+          invoicePhotos,
+          invoicePdfs
+        );
+        await updateDoc(doc(db, "purchases", purchaseDocRef.id), {
+          attachmentRefs: savedAttachments.attachmentRefs,
+          hdPhotoCount: savedAttachments.hdPhotoCount,
+          pdfCount: savedAttachments.pdfCount,
+        });
+      }
 
       // If product details are entered, update inventory stock and create stock ledger entries
       if (validItems.length > 0) {
@@ -643,8 +688,7 @@ export default function Purchase({
       setWrittenReturn("");
       setNotes("");
       setInvoicePhotos([]);
-      setInvoicePdf("");
-      setInvoicePdfName("");
+      setInvoicePdfs([]);
       setRefNo("");
       setInrTotalAmount("");
       setInrPaidAmount("");
@@ -668,8 +712,9 @@ export default function Purchase({
     try {
       if (!p.id) return;
       
-      // 1. Delete main purchase document
+      // 1. Delete main purchase document & any chunked HD attachments
       await deleteDoc(doc(db, "purchases", p.id));
+      await deletePurchaseAttachments(p.id);
 
       // Revert Inventory Stock balances and clear stock ledger entries
       if (p.items && p.items.length > 0) {
@@ -825,8 +870,7 @@ export default function Purchase({
       setTotalAmount("");
       setNotes("");
       setInvoicePhotos([]);
-      setInvoicePdf("");
-      setInvoicePdfName("");
+      setInvoicePdfs([]);
       setRefNo("");
       setViewState("list");
 
@@ -1371,13 +1415,11 @@ export default function Purchase({
 
                     <PurchaseAttachmentUploader
                       photos={invoicePhotos}
-                      pdfDataUrl={invoicePdf}
-                      pdfName={invoicePdfName}
+                      pdfs={invoicePdfs}
                       disabled={isSubmitting}
-                      onChange={({ photos, pdfDataUrl, pdfName }) => {
+                      onChange={({ photos, pdfs }) => {
                         setInvoicePhotos(photos);
-                        setInvoicePdf(pdfDataUrl);
-                        setInvoicePdfName(pdfName);
+                        setInvoicePdfs(pdfs);
                       }}
                     />
                   </div>
@@ -1413,6 +1455,37 @@ export default function Purchase({
                         exit={{ height: 0, opacity: 0 }}
                         className="p-4 border-t border-slate-200 overflow-hidden space-y-4"
                       >
+                        <datalist id="purchase-top-categories-list">
+                          {topPurchaseCategories.map((cat) => (
+                            <option key={cat.name} value={cat.name} />
+                          ))}
+                        </datalist>
+                        {topPurchaseCategories.length > 0 && purchaseItems.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 bg-white p-2.5 rounded-2xl border border-slate-200">
+                            <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-indigo-700 mr-1">
+                              <Sparkles className="w-3 h-3" /> Top 10 Categories (Row #{Math.min(activeItemRowIdx + 1, purchaseItems.length)}):
+                            </span>
+                            {topPurchaseCategories.map((cat) => (
+                              <button
+                                key={cat.name}
+                                type="button"
+                                onClick={() => {
+                                  const targetIdx = Math.min(activeItemRowIdx, purchaseItems.length - 1);
+                                  handleRowChange(targetIdx, "category", cat.name);
+                                }}
+                                className={cn(
+                                  "px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer",
+                                  purchaseItems[Math.min(activeItemRowIdx, purchaseItems.length - 1)]?.category === cat.name
+                                    ? "bg-indigo-600 text-white border-indigo-600"
+                                    : "bg-slate-50 hover:bg-indigo-50 text-slate-700 border-slate-200"
+                                )}
+                              >
+                                {cat.name}
+                                {cat.usageCount > 0 ? ` (${cat.usageCount})` : ""}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                         {purchaseItems.length === 0 ? (
                           <div className="text-center py-6">
                             <span className="text-xs text-slate-500">No items added yet. Click Add Row below to insert products.</span>
@@ -1427,6 +1500,7 @@ export default function Purchase({
                                     type="text"
                                     required={isItemsExpanded}
                                     value={item.productName}
+                                    onFocus={() => setActiveItemRowIdx(index)}
                                     onChange={(e) => handleRowChange(index, "productName", e.target.value)}
                                     placeholder="Cotton Fabric, Premium Shirt, etc."
                                     className="w-full p-2.5 text-xs font-bold rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -1437,8 +1511,10 @@ export default function Purchase({
                                   <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Category *</label>
                                   <input
                                     type="text"
+                                    list="purchase-top-categories-list"
                                     required={isItemsExpanded}
                                     value={item.category}
+                                    onFocus={() => setActiveItemRowIdx(index)}
                                     onChange={(e) => handleRowChange(index, "category", e.target.value)}
                                     placeholder="Fabric, Garment"
                                     className="w-full p-2.5 text-xs rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -1572,8 +1648,7 @@ export default function Purchase({
                     type="button"
                     onClick={() => {
                       setInvoicePhotos([]);
-                      setInvoicePdf("");
-                      setInvoicePdfName("");
+                      setInvoicePdfs([]);
                       setViewState("list");
                     }}
                     className="bg-slate-200 hover:bg-slate-300 text-gray-700 font-semibold py-3 px-10 rounded-xl transition-all cursor-pointer text-sm font-bold"
@@ -2023,8 +2098,7 @@ export default function Purchase({
                       setWrittenReturn("");
                       setNotes("");
                       setInvoicePhotos([]);
-                      setInvoicePdf("");
-                      setInvoicePdfName("");
+                      setInvoicePdfs([]);
                       setRefNo("");
                       setViewState("form");
                     }}
@@ -2129,30 +2203,33 @@ export default function Purchase({
                             </td>
                             <td className="p-3.5 text-center">
                               {(() => {
-                                const photosList = getPurchasePhotos(p);
-                                const hasPdf = Boolean(p.invoicePdf);
-                                if (photosList.length === 0 && !hasPdf) {
+                                const inlinePhotos = getPurchasePhotos(p);
+                                const inlinePdfs = getLegacyInlinePdfs(p);
+                                const photoCount = Math.max(inlinePhotos.length, p.hdPhotoCount || 0);
+                                const pdfCount = Math.max(inlinePdfs.length, p.pdfCount || 0);
+                                if (photoCount === 0 && pdfCount === 0) {
                                   return <span className="text-xs text-gray-400">No File</span>;
                                 }
                                 return (
                                   <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
-                                    {photosList.length > 0 && (
+                                    {photoCount > 0 && (
                                       <button
                                         type="button"
                                         onClick={() => openPurchaseModal(p)}
                                         className="inline-flex items-center gap-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2 py-1 text-[11px] text-blue-700 font-bold cursor-pointer"
                                       >
                                         <Image className="w-3 h-3" />
-                                        {photosList.length > 1 ? `${photosList.length} Photos` : "Photo"}
+                                        {photoCount > 1 ? `${photoCount} HD Photos` : "HD Photo"}
                                       </button>
                                     )}
-                                    {hasPdf && (
+                                    {pdfCount > 0 && (
                                       <button
                                         type="button"
                                         onClick={() => openPurchaseModal(p)}
                                         className="inline-flex items-center gap-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2 py-1 text-[11px] text-rose-700 font-bold cursor-pointer"
                                       >
-                                        <FileText className="w-3 h-3" /> PDF
+                                        <FileText className="w-3 h-3" />
+                                        {pdfCount > 1 ? `${pdfCount} PDFs` : "PDF"}
                                       </button>
                                     )}
                                   </div>
@@ -2650,20 +2727,19 @@ export default function Purchase({
                   </div>
                 )}
 
-                {/* Attached Invoice Photos & PDF Section */}
+                {/* Attached HD Invoice Photos & Multi-PDF Section */}
                 <div className="border border-slate-200 rounded-2xl p-3.5 bg-slate-50/50 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] text-gray-500 uppercase font-black tracking-widest">
-                      Invoice Photos &amp; PDF Attachments
+                      HD Invoice Photos ({modalPhotos.length}) &amp; PDFs ({modalPdfs.length})
                     </span>
                     {selectedPurchase.id && (
                       <button
                         type="button"
                         onClick={() => {
                           if (!isEditingAttachments) {
-                            setEditPhotos(getPurchasePhotos(selectedPurchase));
-                            setEditPdfDataUrl(selectedPurchase.invoicePdf || "");
-                            setEditPdfName(selectedPurchase.invoicePdfName || "");
+                            setEditPhotos(modalPhotos);
+                            setEditPdfs(modalPdfs);
                           }
                           setIsEditingAttachments(!isEditingAttachments);
                         }}
@@ -2680,13 +2756,12 @@ export default function Purchase({
                       <PurchaseAttachmentUploader
                         compact
                         photos={editPhotos}
-                        pdfDataUrl={editPdfDataUrl}
-                        pdfName={editPdfName}
+                        pdfs={editPdfs}
+                        loadingAttachments={loadingModalAttachments}
                         disabled={isSavingAttachments}
-                        onChange={({ photos, pdfDataUrl, pdfName }) => {
+                        onChange={({ photos, pdfs }) => {
                           setEditPhotos(photos);
-                          setEditPdfDataUrl(pdfDataUrl);
-                          setEditPdfName(pdfName);
+                          setEditPdfs(pdfs);
                         }}
                       />
                       <div className="flex justify-end">
@@ -2705,52 +2780,56 @@ export default function Purchase({
                         </button>
                       </div>
                     </div>
+                  ) : loadingModalAttachments ? (
+                    <div className="flex items-center justify-center gap-2 py-6 bg-white rounded-xl border border-slate-200 text-xs font-bold text-slate-500">
+                      <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
+                      <span>Loading HD invoice photos &amp; PDFs...</span>
+                    </div>
+                  ) : modalPhotos.length === 0 && modalPdfs.length === 0 ? (
+                    <div className="text-center py-4 bg-white rounded-xl border border-dashed border-slate-200">
+                      <span className="text-xs text-gray-400 font-medium italic">
+                        No invoice photo or PDF attached. Click "Add / Edit Files" to attach up to 20 HD photos &amp; 10 PDFs.
+                      </span>
+                    </div>
                   ) : (
-                    <>
-                      {(() => {
-                        const modalPhotos = getPurchasePhotos(selectedPurchase);
-                        const hasPdf = Boolean(selectedPurchase.invoicePdf);
-
-                        if (modalPhotos.length === 0 && !hasPdf) {
-                          return (
-                            <div className="text-center py-4 bg-white rounded-xl border border-dashed border-slate-200">
-                              <span className="text-xs text-gray-400 font-medium italic">
-                                No invoice photo or PDF attached. Click "Add / Edit Files" to attach.
+                    <div className="space-y-3">
+                      {modalPhotos.length > 0 && (
+                        <div className={cn("grid gap-2.5", modalPhotos.length === 1 ? "grid-cols-1" : modalPhotos.length <= 4 ? "grid-cols-2" : "grid-cols-3 sm:grid-cols-4")}>
+                          {modalPhotos.map((src, idx) => (
+                            <div
+                              key={`${idx}-${src.slice(-16)}`}
+                              className="group relative border border-gray-200 rounded-2xl overflow-hidden bg-white flex items-center justify-center aspect-square max-h-[210px]"
+                            >
+                              <img
+                                src={src}
+                                alt={`HD Invoice scan #${idx + 1}`}
+                                referrerPolicy="no-referrer"
+                                onClick={() => setZoomedPhotoIdx(idx)}
+                                className="object-cover w-full h-full cursor-zoom-in"
+                              />
+                              <span className="absolute top-1.5 left-1.5 rounded-md bg-slate-900/75 text-white px-1.5 py-0.5 text-[10px] font-bold">
+                                #{idx + 1}
                               </span>
+                              <button
+                                type="button"
+                                onClick={() => setZoomedPhotoIdx(idx)}
+                                className="absolute bottom-1.5 right-1.5 rounded-lg bg-slate-900/75 text-white px-2 py-1 text-[10px] font-bold inline-flex items-center gap-1 opacity-90 hover:opacity-100 cursor-pointer"
+                              >
+                                <ZoomIn className="w-3 h-3" /> Zoom
+                              </button>
                             </div>
-                          );
-                        }
+                          ))}
+                        </div>
+                      )}
 
-                        return (
-                          <div className="space-y-3">
-                            {modalPhotos.length > 0 && (
-                              <div className={cn("grid gap-2.5", modalPhotos.length === 1 ? "grid-cols-1" : "grid-cols-2")}>
-                                {modalPhotos.map((src, idx) => (
-                                  <div
-                                    key={`${idx}-${src.slice(-16)}`}
-                                    className="group relative border border-gray-200 rounded-2xl overflow-hidden bg-white flex items-center justify-center max-h-[220px]"
-                                  >
-                                    <img
-                                      src={src}
-                                      alt={`Invoice scan #${idx + 1}`}
-                                      referrerPolicy="no-referrer"
-                                      onClick={() => setZoomedInvoicePhoto(src)}
-                                      className="object-contain max-h-[210px] w-full cursor-zoom-in"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() => setZoomedInvoicePhoto(src)}
-                                      className="absolute bottom-2 right-2 rounded-lg bg-slate-900/75 text-white px-2 py-1 text-[10px] font-bold inline-flex items-center gap-1 opacity-90 hover:opacity-100 cursor-pointer"
-                                    >
-                                      <ZoomIn className="w-3 h-3" /> Zoom
-                                    </button>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-
-                            {hasPdf && (
-                              <div className="space-y-2">
+                      {modalPdfs.length > 0 && (
+                        <div className="space-y-2">
+                          {modalPdfs.map((pdf, idx) => {
+                            const blobUrl = modalPdfBlobUrls.get(pdf.id);
+                            const isPreviewing = modalPreviewPdf?.id === pdf.id;
+                            const byteSize = pdf.sizeBytes || estimateDataUrlBytes(pdf.dataUrl);
+                            return (
+                              <div key={pdf.id} className="space-y-2">
                                 <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-white px-3 py-2.5">
                                   <div className="flex items-center gap-2.5 min-w-0">
                                     <div className="w-8 h-8 rounded-lg bg-rose-50 border border-rose-100 flex items-center justify-center shrink-0">
@@ -2758,27 +2837,27 @@ export default function Purchase({
                                     </div>
                                     <div className="min-w-0">
                                       <p className="text-xs font-bold text-slate-800 truncate">
-                                        {selectedPurchase.invoicePdfName || "invoice.pdf"}
+                                        {idx + 1}. {pdf.name || `invoice_${idx + 1}.pdf`}
                                       </p>
                                       <p className="text-[10px] font-semibold text-slate-400">
-                                        Attached Invoice PDF • {formatBytesCompact(Math.floor((selectedPurchase.invoicePdf?.length || 0) * 0.75))}
+                                        Attached Invoice PDF • {formatBytesCompact(byteSize)}
                                       </p>
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-1.5 shrink-0">
-                                    {selectedPurchasePdfBlobUrl && (
+                                    {blobUrl && (
                                       <>
                                         <button
                                           type="button"
-                                          onClick={() => setShowModalPdfPreview(!showModalPdfPreview)}
+                                          onClick={() => setModalPreviewPdf(isPreviewing ? null : pdf)}
                                           className="inline-flex items-center gap-1 rounded-lg bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 cursor-pointer"
                                         >
                                           <Eye className="w-3.5 h-3.5" />
-                                          {showModalPdfPreview ? "Hide PDF" : "View PDF"}
+                                          {isPreviewing ? "Hide PDF" : "View PDF"}
                                         </button>
                                         <a
-                                          href={selectedPurchasePdfBlobUrl}
-                                          download={selectedPurchase.invoicePdfName || `invoice_${selectedPurchase.refNo}.pdf`}
+                                          href={blobUrl}
+                                          download={pdf.name || `invoice_${selectedPurchase.refNo}_${idx + 1}.pdf`}
                                           className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white px-2.5 py-1.5 text-[11px] font-bold"
                                         >
                                           <Download className="w-3.5 h-3.5" /> Download
@@ -2788,21 +2867,21 @@ export default function Purchase({
                                   </div>
                                 </div>
 
-                                {showModalPdfPreview && selectedPurchasePdfBlobUrl && (
+                                {isPreviewing && blobUrl && (
                                   <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-100 h-[340px]">
                                     <iframe
-                                      src={selectedPurchasePdfBlobUrl}
-                                      title={selectedPurchase.invoicePdfName || "Invoice PDF"}
+                                      src={blobUrl}
+                                      title={pdf.name || "Invoice PDF"}
                                       className="w-full h-full"
                                     />
                                   </div>
                                 )}
                               </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
@@ -2833,28 +2912,64 @@ export default function Purchase({
           </div>
         )}
 
-        {/* Lightbox for zoomed invoice photo inside Overview Modal */}
-        {zoomedInvoicePhoto && (
+        {/* HD Lightbox for zoomed invoice photos inside Overview Modal */}
+        {zoomedPhotoIdx !== null && modalPhotos[zoomedPhotoIdx] && (
           <div
-            onClick={() => setZoomedInvoicePhoto(null)}
+            onClick={() => setZoomedPhotoIdx(null)}
             className="fixed inset-0 z-[70] bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="relative max-w-3xl w-full bg-white rounded-2xl p-3 shadow-2xl"
+              className="relative max-w-3xl w-full bg-white rounded-2xl p-3 shadow-2xl space-y-2.5"
             >
-              <button
-                type="button"
-                onClick={() => setZoomedInvoicePhoto(null)}
-                className="absolute -top-3 -right-3 rounded-full bg-slate-900 text-white p-1.5 shadow-lg hover:bg-red-600 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-              <img
-                src={zoomedInvoicePhoto}
-                alt="Zoomed Invoice"
-                className="w-full max-h-[82vh] object-contain rounded-xl bg-slate-50"
-              />
+              <div className="flex items-center justify-between px-1">
+                <span className="text-xs font-extrabold text-slate-700">
+                  HD Invoice Photo #{zoomedPhotoIdx + 1} of {modalPhotos.length}
+                </span>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={modalPhotos[zoomedPhotoIdx]}
+                    download={`invoice_hd_${selectedPurchase?.refNo || "photo"}_${zoomedPhotoIdx + 1}.jpg`}
+                    className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white px-2.5 py-1 text-[11px] font-bold"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Save HD
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setZoomedPhotoIdx(null)}
+                    className="rounded-lg bg-slate-900 text-white p-1.5 hover:bg-red-600 transition-colors cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="relative flex items-center justify-center bg-slate-50 rounded-xl overflow-hidden">
+                <img
+                  src={modalPhotos[zoomedPhotoIdx]}
+                  alt={`Zoomed HD Invoice #${zoomedPhotoIdx + 1}`}
+                  className="w-full max-h-[78vh] object-contain"
+                />
+                {modalPhotos.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setZoomedPhotoIdx((zoomedPhotoIdx - 1 + modalPhotos.length) % modalPhotos.length)
+                      }
+                      className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full bg-slate-900/75 hover:bg-slate-900 text-white p-2 shadow-lg cursor-pointer"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setZoomedPhotoIdx((zoomedPhotoIdx + 1) % modalPhotos.length)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-slate-900/75 hover:bg-slate-900 text-white p-2 shadow-lg cursor-pointer"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         )}

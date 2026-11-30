@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, setDoc, getDocs } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
-import { Category, Bank, TransactionType, UserRole, UserProfile } from "@/src/types";
+import { Category, Bank, TransactionType, UserRole, UserProfile, Transaction } from "@/src/types";
 import { cn, compressLogoImage } from "@/src/lib/utils";
 import { Plus, Trash2, Landmark, Tag, Briefcase, PlusCircle, LayoutGrid, Users, ShieldAlert, Archive, Download, FileText, Database, RefreshCw, CheckCircle2, Upload, Image, Pencil, Check, X } from "lucide-react";
 import { format } from "date-fns";
@@ -13,10 +13,12 @@ import AppLogo, { defaultStoreLogo } from "./AppLogo";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
 import { isSupabaseConfigured } from "@/src/lib/supabase";
 import { saveCompanySettingsToSupabase } from "@/src/lib/supabaseDb";
+import { computeTopCategories } from "@/src/lib/categoryRanking";
 
 export default function Settings({ user, role }: { user: User; role: UserRole }) {
   const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [banks, setBanks] = useState<Bank[]>([]);
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [loading, setLoading] = useState(false);
@@ -600,6 +602,9 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
     const unsubCats = onSnapshot(query(collection(db, "categories"), orderBy("name")), (snap) => {
       setCategories(snap.docs.map(d => ({ id: d.id, ...d.data() } as Category)));
     });
+    const unsubTxs = onSnapshot(collection(db, "transactions"), (snap) => {
+      setTransactions(snap.docs.map(d => ({ id: d.id, ...d.data() } as Transaction)));
+    });
     const unsubBanks = onSnapshot(query(collection(db, "banks"), orderBy("name")), (snap) => {
       setBanks(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank)));
     });
@@ -650,6 +655,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
 
     return () => { 
       unsubCats(); 
+      unsubTxs();
       unsubBanks(); 
       unsubCompanySettings();
       unsubProfiles(); 
@@ -1075,43 +1081,74 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
             </form>
 
             <div className="space-y-2 max-h-[400px] overflow-y-auto pr-2 scrollbar-hide">
-              {categories.map((cat, idx) => (
-                <div key={cat.id || `cat-${idx}`} className="flex items-center justify-between p-3 border border-gray-50 rounded-2xl hover:bg-gray-50 transition-all group">
-                  <div className="flex items-center gap-3">
-                    <div className={cn(
-                      "w-2 h-2 rounded-full",
-                      cat.type === "income" ? "bg-green-500" : "bg-red-500"
-                    )} />
-                    <span className="font-semibold text-gray-700">{cat.name}</span>
-                  </div>
-                  {isSuperAdmin && (
-                    deleteConfirm?.coll === "categories" && deleteConfirm?.id === cat.id ? (
-                      <div className="flex items-center gap-1 shrink-0 animate-in fade-in duration-100">
-                        <button 
-                          onClick={() => executeDelete("categories", cat.id!)}
-                          className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-red-600 hover:bg-red-700 text-white rounded-md cursor-pointer transition-all"
-                        >
-                          Confirm
-                        </button>
-                        <button 
-                          onClick={() => setDeleteConfirm(null)}
-                          className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-zinc-700/60 rounded-md cursor-pointer transition-all"
-                        >
-                          Cancel
-                        </button>
+              {(() => {
+                const { allRanked } = computeTopCategories({
+                  customCategories: categories,
+                  transactions,
+                  type: "all",
+                  limit: 10,
+                });
+                const statsByKey = new Map(
+                  allRanked.map((item) => [item.name.toLowerCase(), item])
+                );
+                const sortedCats = [...categories].sort((a, b) => {
+                  const sa = statsByKey.get((a.name || "").trim().toLowerCase());
+                  const sb = statsByKey.get((b.name || "").trim().toLowerCase());
+                  const countDiff = (sb?.usageCount || 0) - (sa?.usageCount || 0);
+                  if (countDiff !== 0) return countDiff;
+                  return (a.name || "").localeCompare(b.name || "");
+                });
+                return sortedCats.map((cat, idx) => {
+                  const stat = statsByKey.get((cat.name || "").trim().toLowerCase());
+                  return (
+                    <div key={cat.id || `cat-${idx}`} className="flex items-center justify-between p-3 border border-gray-50 rounded-2xl hover:bg-gray-50 transition-all group">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className={cn(
+                          "w-2 h-2 rounded-full shrink-0",
+                          cat.type === "income" ? "bg-green-500" : "bg-red-500"
+                        )} />
+                        <span className="font-semibold text-gray-700 truncate">{cat.name}</span>
+                        {stat?.isTopTen && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[9px] font-black uppercase shrink-0">
+                            ★ Top #{stat.rank}
+                          </span>
+                        )}
+                        {stat && stat.usageCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-mono font-bold shrink-0">
+                            {stat.usageCount}x
+                          </span>
+                        )}
                       </div>
-                    ) : (
-                      <button 
-                        onClick={() => setDeleteConfirm({ coll: "categories", id: cat.id! })}
-                        className="opacity-100 md:opacity-0 group-hover:opacity-100 p-1.5 text-gray-400 hover:text-red-500 dark:text-zinc-500 dark:hover:text-red-400 transition-all cursor-pointer"
-                        title="Delete Category"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )
-                  )}
-                </div>
-              ))}
+                      {isSuperAdmin && (
+                        deleteConfirm?.coll === "categories" && deleteConfirm?.id === cat.id ? (
+                          <div className="flex items-center gap-1 shrink-0 animate-in fade-in duration-100">
+                            <button 
+                              onClick={() => executeDelete("categories", cat.id!)}
+                              className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-red-600 hover:bg-red-700 text-white rounded-md cursor-pointer transition-all"
+                            >
+                              Confirm
+                            </button>
+                            <button 
+                              onClick={() => setDeleteConfirm(null)}
+                              className="px-2 py-1 text-[9px] font-black uppercase tracking-wider bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-zinc-700/60 rounded-md cursor-pointer transition-all"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button 
+                            onClick={() => setDeleteConfirm({ coll: "categories", id: cat.id! })}
+                            className="opacity-100 md:opacity-0 group-hover:opacity-100 p-1.5 text-gray-400 hover:text-red-500 dark:text-zinc-500 dark:hover:text-red-400 transition-all cursor-pointer"
+                            title="Delete Category"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )
+                      )}
+                    </div>
+                  );
+                });
+              })()}
             </div>
           </div>
         </div>

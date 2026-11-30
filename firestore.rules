@@ -60,6 +60,10 @@ service cloud.firestore {
       allow write: if isSignedIn();
     }
 
+    match /purchaseAttachments/{attachmentId} {
+      allow write: if isSignedIn();
+    }
+
     match /products/{productId} {
       allow write: if isSignedIn();
     }

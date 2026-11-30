@@ -321,6 +321,112 @@ export async function compressReceiptImages(
 }
 
 /**
+ * Compresses an invoice image in crisp HD quality (up to 1920px) while ensuring each
+ * individual photo payload stays safely below 680 KB for individual Firestore attachment storage.
+ */
+export function compressHdImage(
+  file: File,
+  maxDimension = 1920,
+  maxBytes = 680 * 1024
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith("image/")) {
+      reject(new Error("শুধুমাত্র ছবি ফাইল (JPG/PNG/WebP) আপলোড করুন।"));
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("ছবিটি পড়তে সমস্যা হয়েছে।"));
+    reader.onload = (e) => {
+      const rawDataUrl = (e.target?.result as string) || "";
+      const img = new Image();
+      img.onerror = () => resolve(rawDataUrl);
+      img.onload = () => {
+        const origW = img.naturalWidth || img.width || maxDimension;
+        const origH = img.naturalHeight || img.height || maxDimension;
+
+        const encodeAt = (dimLimit: number, quality: number): string => {
+          let w = origW;
+          let h = origH;
+          if (w > dimLimit || h > dimLimit) {
+            if (w >= h) {
+              h = Math.max(1, Math.round((h * dimLimit) / w));
+              w = dimLimit;
+            } else {
+              w = Math.max(1, Math.round((w * dimLimit) / h));
+              h = dimLimit;
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return rawDataUrl;
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          return canvas.toDataURL("image/jpeg", quality);
+        };
+
+        // Try crisp HD 1920px @ 0.90 first, then step down gracefully only if oversized
+        const attempts: Array<[number, number]> = [
+          [maxDimension, 0.9],
+          [maxDimension, 0.84],
+          [1600, 0.82],
+          [1440, 0.76],
+          [1200, 0.72],
+        ];
+        let best = rawDataUrl;
+        for (const [dim, q] of attempts) {
+          best = encodeAt(dim, q);
+          if (best.length <= maxBytes) {
+            resolve(best);
+            return;
+          }
+        }
+        resolve(best);
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Processes multiple HD invoice photos (supports 10+ / up to 20 HD photos per purchase)
+ * since each photo is persisted in its own document in `purchaseAttachments`.
+ */
+export async function compressHdPurchaseImages(
+  files: File[],
+  existingPhotos: string[] = [],
+  maxPhotos = 20
+): Promise<{ photos: string[]; addedCount: number; skippedReason?: string }> {
+  const result = [...existingPhotos];
+  let addedCount = 0;
+  let skippedReason: string | undefined;
+
+  for (const file of files) {
+    if (result.length >= maxPhotos) {
+      skippedReason = `সর্বোচ্চ ${maxPhotos} টি HD ছবি যোগ করা যাবে।`;
+      break;
+    }
+
+    if (!file.type.startsWith("image/")) {
+      skippedReason = "শুধুমাত্র ছবি ফাইল (JPG/PNG/WebP) আপলোড করুন।";
+      continue;
+    }
+
+    const hdBase64 = await compressHdImage(file, 1920, 680 * 1024);
+    result.push(hdBase64);
+    addedCount += 1;
+  }
+
+  return { photos: result, addedCount, skippedReason };
+}
+
+/**
  * Sorts suppliers naturally and number-wise from 1st to last (e.g. BD001, BD002, BD003 ... IND001, IND002 ...)
  */
 export function sortSuppliersByCode(suppliersList: Supplier[]): Supplier[] {

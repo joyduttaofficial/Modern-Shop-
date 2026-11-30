@@ -121,10 +121,36 @@
         "paymentMethod": { "type": "string" },
         "notes": { "type": "string" },
         "invoicePhoto": { "type": "string" },
+        "invoicePhotos": { "type": "array" },
+        "invoicePdf": { "type": "string" },
+        "invoicePdfName": { "type": "string" },
+        "invoicePdfs": { "type": "array" },
+        "attachmentRefs": { "type": "array" },
+        "hdPhotoCount": { "type": "number" },
+        "pdfCount": { "type": "number" },
         "items": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["supplierId", "supplierName", "date", "refNo", "totalAmount", "paidAmount", "dueAmount", "paymentMethod", "createdAt"]
+    },
+    "PurchaseAttachment": {
+      "title": "Purchase Attachment Chunk",
+      "description": "Chunked HD photo and multi-PDF attachment records linked to a Purchase document",
+      "type": "object",
+      "properties": {
+        "purchaseId": { "type": "string" },
+        "attachmentId": { "type": "string" },
+        "kind": { "type": "string", "enum": ["photo", "pdf"] },
+        "name": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "sizeBytes": { "type": "number" },
+        "orderIndex": { "type": "number" },
+        "chunkIndex": { "type": "number" },
+        "totalChunks": { "type": "number" },
+        "data": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["purchaseId", "attachmentId", "kind", "name", "chunkIndex", "totalChunks", "data", "createdAt"]
     },
     "Product": {
       "title": "Product",
@@ -305,6 +331,10 @@
     "/purchases/{purchaseId}": {
       "schema": "Purchase",
       "description": "Historical purchases registry"
+    },
+    "/purchaseAttachments/{attachmentId}": {
+      "schema": "PurchaseAttachment",
+      "description": "Chunked HD photos and PDFs attached to purchases"
     },
     "/suppliers/{supplierId}": {
       "schema": "Supplier",

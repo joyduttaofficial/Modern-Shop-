@@ -2,11 +2,12 @@ import React, { useState, useEffect } from "react";
 import { User } from "firebase/auth";
 import { collection, query, where, getDocs, orderBy, doc, onSnapshot } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError } from "@/src/lib/firebase";
-import { Transaction, UserRole, Bank, Employee, Supplier, SupplierTransaction, Product, StockLedgerEntry } from "@/src/types";
+import { Transaction, UserRole, Bank, Employee, Supplier, SupplierTransaction, Product, StockLedgerEntry, Category } from "@/src/types";
 import { cn, computeDynamicPurchases, sortSuppliersByCode } from "@/src/lib/utils";
 import { format, startOfDay, endOfDay, subDays, isWithinInterval, isBefore, startOfMonth, endOfMonth, eachMonthOfInterval, startOfYear, parseISO } from "date-fns";
 import { exportStructuredPdf, PdfTableSection, PdfCellInput, PdfPartyDetails } from "@/src/lib/pdfExport";
 import { useLanguage } from "../contexts/LanguageContext";
+import { computeTopCategories } from "@/src/lib/categoryRanking";
 import { 
   FileText, 
   Download, 
@@ -335,6 +336,7 @@ export default function Reports({
   const [purchases, setPurchases] = useState<PurchaseModel[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [stockLedger, setStockLedger] = useState<StockLedgerEntry[]>([]);
+  const [customCategories, setCustomCategories] = useState<Category[]>([]);
 
   const [selectedDate, setSelectedDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [loading, setLoading] = useState(true);
@@ -466,6 +468,10 @@ export default function Reports({
       markLoaded();
     }, (err) => { console.error(err); markLoaded(); });
 
+    const unsubCategories = onSnapshot(collection(db, "categories"), (snap) => {
+      setCustomCategories(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Category)));
+    }, (err) => console.warn("Could not load categories in Reports:", err));
+
     return () => {
       unsubTx();
       unsubBanks();
@@ -476,6 +482,7 @@ export default function Reports({
       unsubPur();
       unsubProd();
       unsubStock();
+      unsubCategories();
     };
   }, []);
 
@@ -1184,7 +1191,8 @@ export default function Reports({
 
       {activeTab === "transactions" && visibleReportTabs.some(t => t.id === "transactions") && (
         <TransactionsReport 
-          transactions={transactions} 
+          transactions={transactions}
+          customCategories={customCategories}
           companyName={companyName}
           companyAddress={companyAddress}
           companyPhone={companyPhone}
@@ -1199,6 +1207,8 @@ export default function Reports({
         <InventoryReportSection
           products={products}
           stockLedger={stockLedger}
+          customCategories={customCategories}
+          purchases={purchases as any}
           companyName={companyName}
           companyAddress={companyAddress}
           companyPhone={companyPhone}
@@ -3396,8 +3406,9 @@ function AttendanceReport({ employees, attendance, companyName, companyAddress, 
 /* ==========================================================================
    ORIGINAL TAB: GENERAL TRANSACTION HISTORY REPORT
    ========================================================================== */
-function TransactionsReport({ transactions, companyName, companyAddress, companyPhone, companyEmail, formatCurrency, globalLedgerTotals, onRegisterExporter }: {
+function TransactionsReport({ transactions, customCategories = [], companyName, companyAddress, companyPhone, companyEmail, formatCurrency, globalLedgerTotals, onRegisterExporter }: {
   transactions: Transaction[];
+  customCategories?: Category[];
   companyName: string;
   companyAddress: string;
   companyPhone: string;
@@ -3416,7 +3427,28 @@ function TransactionsReport({ transactions, companyName, companyAddress, company
     return true;
   });
 
-  const categories = Array.from(new Set(filtered.map(tx => tx.category)));
+  const topIncomeCats = React.useMemo(
+    () =>
+      computeTopCategories({
+        customCategories,
+        transactions: filtered,
+        type: "income",
+        limit: 10,
+      }).topCategories,
+    [customCategories, filtered]
+  );
+
+  const topExpenseCats = React.useMemo(
+    () =>
+      computeTopCategories({
+        customCategories,
+        transactions: filtered,
+        type: "expense",
+        limit: 10,
+      }).topCategories,
+    [customCategories, filtered]
+  );
+
   const incomeTotal = filtered.filter(tx => tx.type === "income").reduce((sum, tx) => sum + tx.amount, 0);
   const expenseTotal = filtered.filter(tx => tx.type === "expense").reduce((sum, tx) => sum + tx.amount, 0);
 
@@ -3552,66 +3584,72 @@ function TransactionsReport({ transactions, companyName, companyAddress, company
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
         <div className="bg-white p-8 rounded-3xl shadow-sm border border-slate-100">
-          <h4 className="text-lg font-extrabold mb-5 flex items-center gap-2 text-slate-800">
-            <Filter className="w-4 h-4 text-blue-600" />
-            <span>Top Income Accounts</span>
+          <h4 className="text-lg font-extrabold mb-5 flex items-center justify-between gap-2 text-slate-800">
+            <span className="flex items-center gap-2">
+              <Filter className="w-4 h-4 text-blue-600" />
+              <span>Top 10 Income Categories</span>
+            </span>
+            <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-blue-50 text-blue-700">Auto Ranked</span>
           </h4>
-          <div className="space-y-5">
-            {categories
-              .map(cat => ({ 
-                cat, 
-                amount: filtered.filter(tx => tx.category === cat && tx.type === "income").reduce((sum, tx) => sum + tx.amount, 0)
-              }))
-              .filter(i => i.amount > 0)
-              .sort((a, b) => b.amount - a.amount)
-              .map(i => (
-                <div key={i.cat}>
-                  <div className="flex justify-between items-center mb-1.5 text-xs">
-                    <span className="font-bold text-slate-700">{i.cat}</span>
-                    <span className="font-extrabold text-blue-600">{i.amount.toLocaleString()} BDT</span>
+          <div className="space-y-4">
+            {topIncomeCats.map(item => {
+              const amount = filtered
+                .filter(tx => tx.type === "income" && ((tx.category || "").toLowerCase() === item.name.toLowerCase() || (tx.subCategory || "").toLowerCase() === item.name.toLowerCase()))
+                .reduce((sum, tx) => sum + tx.amount, 0);
+              return (
+                <div key={`rep-inc-${item.name}`}>
+                  <div className="flex justify-between items-center mb-1.5 text-xs gap-2">
+                    <span className="font-bold text-slate-700 truncate">
+                      #{item.rank} {item.name}
+                      <span className="ml-1.5 text-[10px] font-semibold text-slate-400">({item.usageCount}x)</span>
+                    </span>
+                    <span className="font-extrabold text-blue-600 shrink-0">{amount.toLocaleString()} BDT</span>
                   </div>
                   <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden">
-                    <motion.div 
+                    <motion.div
                       initial={{ width: 0 }}
-                      animate={{ width: `${incomeTotal > 0 ? (i.amount / incomeTotal) * 100 : 0}%` }}
+                      animate={{ width: `${incomeTotal > 0 ? Math.min(100, (amount / incomeTotal) * 100) : 0}%` }}
                       className="h-full bg-blue-600 rounded-full"
                     />
                   </div>
                 </div>
-              ))
-            }
+              );
+            })}
           </div>
         </div>
 
         <div className="bg-white p-8 rounded-3xl shadow-sm border border-slate-100">
-          <h4 className="text-lg font-extrabold mb-5 flex items-center gap-2 text-slate-800">
-            <Filter className="w-4 h-4 text-red-600" />
-            <span>Top Spending Accounts</span>
+          <h4 className="text-lg font-extrabold mb-5 flex items-center justify-between gap-2 text-slate-800">
+            <span className="flex items-center gap-2">
+              <Filter className="w-4 h-4 text-red-600" />
+              <span>Top 10 Spending Categories</span>
+            </span>
+            <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-rose-50 text-rose-700">Auto Ranked</span>
           </h4>
-          <div className="space-y-5">
-            {categories
-              .map(cat => ({ 
-                cat, 
-                amount: filtered.filter(tx => tx.category === cat && tx.type === "expense").reduce((sum, tx) => sum + tx.amount, 0)
-              }))
-              .filter(i => i.amount > 0)
-              .sort((a, b) => b.amount - a.amount)
-              .map(i => (
-                <div key={i.cat}>
-                  <div className="flex justify-between items-center mb-1.5 text-xs">
-                    <span className="font-bold text-slate-700">{i.cat}</span>
-                    <span className="font-extrabold text-red-600">{i.amount.toLocaleString()} BDT</span>
+          <div className="space-y-4">
+            {topExpenseCats.map(item => {
+              const amount = filtered
+                .filter(tx => tx.type === "expense" && ((tx.category || "").toLowerCase() === item.name.toLowerCase() || (tx.subCategory || "").toLowerCase() === item.name.toLowerCase()))
+                .reduce((sum, tx) => sum + tx.amount, 0);
+              return (
+                <div key={`rep-exp-${item.name}`}>
+                  <div className="flex justify-between items-center mb-1.5 text-xs gap-2">
+                    <span className="font-bold text-slate-700 truncate">
+                      #{item.rank} {item.name}
+                      <span className="ml-1.5 text-[10px] font-semibold text-slate-400">({item.usageCount}x)</span>
+                    </span>
+                    <span className="font-extrabold text-red-600 shrink-0">{amount.toLocaleString()} BDT</span>
                   </div>
                   <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden">
-                    <motion.div 
+                    <motion.div
                       initial={{ width: 0 }}
-                      animate={{ width: `${expenseTotal > 0 ? (i.amount / expenseTotal) * 100 : 0}%` }}
+                      animate={{ width: `${expenseTotal > 0 ? Math.min(100, (amount / expenseTotal) * 100) : 0}%` }}
                       className="h-full bg-red-600 rounded-full"
                     />
                   </div>
                 </div>
-              ))
-            }
+              );
+            })}
           </div>
         </div>
       </div>
@@ -3622,9 +3660,11 @@ function TransactionsReport({ transactions, companyName, companyAddress, company
 /* ==========================================================================
    NEW TAB 8: DYNAMIC REAL-TIME INVENTORY AND STOCK MOVEMENTS REPORT
    ========================================================================== */
-function InventoryReportSection({ products = [], stockLedger = [], companyName, companyAddress, companyPhone, companyEmail, formatCurrency, globalLedgerTotals, onRegisterExporter }: {
+function InventoryReportSection({ products = [], stockLedger = [], customCategories = [], purchases = [], companyName, companyAddress, companyPhone, companyEmail, formatCurrency, globalLedgerTotals, onRegisterExporter }: {
   products: Product[];
   stockLedger: StockLedgerEntry[];
+  customCategories?: Category[];
+  purchases?: any[];
   companyName: string;
   companyAddress: string;
   companyPhone: string;
@@ -3641,11 +3681,28 @@ function InventoryReportSection({ products = [], stockLedger = [], companyName, 
   const [startDate, setStartDate] = useState(format(subDays(new Date(), 30), "yyyy-MM-dd"));
   const [endDate, setEndDate] = useState(format(new Date(), "yyyy-MM-dd"));
 
-  // Derive unique categories dynamically
+  // Derive ranked Top-10 & full categories dynamically
+  const { topCategories: topInventoryCategories, allRanked: rankedInventoryCats } = React.useMemo(() => {
+    return computeTopCategories({
+      customCategories,
+      products,
+      purchases,
+      type: "product",
+      limit: 10,
+    });
+  }, [customCategories, products, purchases]);
+
   const categories = React.useMemo(() => {
-    const cats = new Set(products.map(p => p.category).filter(Boolean));
-    return ["all", ...Array.from(cats)];
-  }, [products]);
+    const ordered = rankedInventoryCats.map(c => c.name);
+    const seen = new Set(ordered.map(c => c.toLowerCase()));
+    products.forEach(p => {
+      if (p.category && !seen.has(p.category.toLowerCase())) {
+        seen.add(p.category.toLowerCase());
+        ordered.push(p.category);
+      }
+    });
+    return ["all", ...ordered];
+  }, [rankedInventoryCats, products]);
 
   // Filtered Products Catalog
   const filteredProducts = React.useMemo(() => {
@@ -3837,7 +3894,7 @@ function InventoryReportSection({ products = [], stockLedger = [], companyName, 
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 pt-2 font-sans">
-          {/* Category Dropdown */}
+          {/* Category Dropdown (Top 10 Most Used First) */}
           <div className="space-y-1">
             <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Filter By Category</label>
             <select
@@ -3845,11 +3902,21 @@ function InventoryReportSection({ products = [], stockLedger = [], companyName, 
               onChange={(e) => setSelectedCategory(e.target.value)}
               className="w-full p-2.5 text-xs font-bold rounded-xl border border-gray-200 bg-slate-50 focus:outline-none focus:ring-1 focus:ring-slate-400"
             >
-              {categories.map(cat => (
-                <option key={cat} value={cat}>
-                  {cat === "all" ? "All Categories" : cat}
-                </option>
-              ))}
+              <option value="all">All Categories</option>
+              {topInventoryCategories.length > 0 && (
+                <optgroup label="★ Top 10 Most Used Categories">
+                  {topInventoryCategories.map(cat => (
+                    <option key={`rep-top-${cat.name}`} value={cat.name}>
+                      ★ {cat.name}{cat.usageCount > 0 ? ` (${cat.usageCount})` : ""}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {categories
+                .filter(cat => cat !== "all" && !topInventoryCategories.some(t => t.name.toLowerCase() === cat.toLowerCase()))
+                .map(cat => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
             </select>
           </div>
 

@@ -15,11 +15,12 @@ import {
   updateDoc
 } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError } from "@/src/lib/firebase";
-import { Product, StockLedgerEntry, UserRole } from "@/src/types";
+import { Category, Product, StockLedgerEntry, UserRole } from "@/src/types";
 import { cn, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { useLanguage } from "../contexts/LanguageContext";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
 import YearMonthFilter from "@/src/components/YearMonthFilter";
+import { computeTopCategories } from "@/src/lib/categoryRanking";
 import { 
   Plus, Search, Edit2, Trash2, Calendar, FileText, ClipboardList, Wallet, Landmark, 
   X, Check, AlertCircle, ShoppingBag, Sparkles, Loader2, ArrowUpRight, ArrowDownRight, 
@@ -42,12 +43,13 @@ export default function Inventory({
 
   // State lists
   const [products, setProducts] = useState<Product[]>([]);
+  const [customCategories, setCustomCategories] = useState<Category[]>([]);
   const [stockLedger, setStockLedger] = useState<StockLedgerEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedYear, setSelectedYear] = useState<number>(() => getDefaultFilterYear());
   const [selectedMonth, setSelectedMonth] = useState<MonthFilterValue>("all");
 
-  // Firestore loading for products
+  // Firestore loading for products & custom categories
   useEffect(() => {
     setLoading(true);
     const unsubProducts = onSnapshot(
@@ -67,8 +69,17 @@ export default function Inventory({
       }
     );
 
+    const unsubCats = onSnapshot(
+      collection(db, "categories"),
+      (snap) => {
+        setCustomCategories(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Category)));
+      },
+      (err) => console.warn("Could not load categories in Inventory:", err)
+    );
+
     return () => {
       unsubProducts();
+      unsubCats();
     };
   }, []);
 
@@ -106,11 +117,27 @@ export default function Inventory({
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [lowStockFilter, setLowStockFilter] = useState(false);
 
-  // Derive categories
+  // Derive ranked Top-10 & full category list
+  const { topCategories: topInventoryCategories, allRanked: allRankedCategories } = React.useMemo(() => {
+    return computeTopCategories({
+      customCategories,
+      products,
+      type: "product",
+      limit: 10,
+    });
+  }, [customCategories, products]);
+
   const categories = React.useMemo(() => {
-    const cats = new Set(products.map(p => p.category).filter(Boolean));
-    return ["all", ...Array.from(cats)];
-  }, [products]);
+    const ordered = allRankedCategories.map((c) => c.name);
+    const seen = new Set(ordered.map((c) => c.toLowerCase()));
+    products.forEach((p) => {
+      if (p.category && !seen.has(p.category.toLowerCase())) {
+        seen.add(p.category.toLowerCase());
+        ordered.push(p.category);
+      }
+    });
+    return ["all", ...ordered];
+  }, [allRankedCategories, products]);
 
   // Filtered Products
   const filteredProducts = React.useMemo(() => {
@@ -598,44 +625,91 @@ export default function Inventory({
           {activeSubTab === "catalog" && (
             <div className="space-y-6">
               {/* Filter Row */}
-              <div className="bg-white p-6 rounded-3xl shadow-xs border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="flex-1 max-w-md relative">
-                  <Search className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400 font-semibold" />
-                  <input
-                    type="text"
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder="Search commodities, yarn species, or fabric categories..."
-                    className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-slate-400"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Category:</span>
-                    <select
-                      value={selectedCategory}
-                      onChange={(e) => setSelectedCategory(e.target.value)}
-                      className="border border-slate-200 bg-white rounded-xl py-2 px-3.5 text-xs font-bold focus:outline-none"
-                    >
-                      {categories.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {cat === "all" ? "All Categories" : cat}
-                        </option>
-                      ))}
-                    </select>
+              <div className="bg-white p-6 rounded-3xl shadow-xs border border-slate-200 space-y-4">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="flex-1 max-w-md relative">
+                    <Search className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400 font-semibold" />
+                    <input
+                      type="text"
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      placeholder="Search commodities, yarn species, or fabric categories..."
+                      className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-slate-400"
+                    />
                   </div>
 
-                  <label className="flex items-center gap-2 py-2 px-3.5 bg-slate-50 hover:bg-slate-100 rounded-xl border border-slate-200 cursor-pointer text-xs font-bold select-none text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={lowStockFilter}
-                      onChange={(e) => setLowStockFilter(e.target.checked)}
-                      className="w-4 h-4 text-indigo-600 rounded"
-                    />
-                    Low Stock Alerts
-                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Category:</span>
+                      <select
+                        value={selectedCategory}
+                        onChange={(e) => setSelectedCategory(e.target.value)}
+                        className="border border-slate-200 bg-white rounded-xl py-2 px-3.5 text-xs font-bold focus:outline-none"
+                      >
+                        <option value="all">All Categories</option>
+                        {topInventoryCategories.length > 0 && (
+                          <optgroup label="★ Top 10 Most Used Categories">
+                            {topInventoryCategories.map((cat) => (
+                              <option key={`inv-top-${cat.name}`} value={cat.name}>
+                                ★ {cat.name}{cat.usageCount > 0 ? ` (${cat.usageCount})` : ""}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {categories
+                          .filter((cat) => cat !== "all" && !topInventoryCategories.some((t) => t.name.toLowerCase() === cat.toLowerCase()))
+                          .map((cat) => (
+                            <option key={cat} value={cat}>{cat}</option>
+                          ))}
+                      </select>
+                    </div>
+
+                    <label className="flex items-center gap-2 py-2 px-3.5 bg-slate-50 hover:bg-slate-100 rounded-xl border border-slate-200 cursor-pointer text-xs font-bold select-none text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={lowStockFilter}
+                        onChange={(e) => setLowStockFilter(e.target.checked)}
+                        className="w-4 h-4 text-indigo-600 rounded"
+                      />
+                      Low Stock Alerts
+                    </label>
+                  </div>
                 </div>
+
+                {topInventoryCategories.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-indigo-700 mr-1">
+                      <Sparkles className="w-3 h-3" /> Top 10 Categories:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCategory("all")}
+                      className={cn(
+                        "px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer",
+                        selectedCategory === "all"
+                          ? "bg-slate-900 text-white border-slate-900"
+                          : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                      )}
+                    >
+                      All
+                    </button>
+                    {topInventoryCategories.map((cat) => (
+                      <button
+                        key={`chip-${cat.name}`}
+                        type="button"
+                        onClick={() => setSelectedCategory(cat.name)}
+                        className={cn(
+                          "px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer",
+                          selectedCategory === cat.name
+                            ? "bg-indigo-600 text-white border-indigo-600"
+                            : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-indigo-50"
+                        )}
+                      >
+                        {cat.name}{cat.usageCount > 0 ? ` (${cat.usageCount})` : ""}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Items Card Grid */}
@@ -1189,16 +1263,41 @@ export default function Inventory({
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {/* Category */}
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <label className="text-[10px] uppercase font-black text-slate-400 block">Category *</label>
+                    <datalist id="inventory-top-categories-list">
+                      {topInventoryCategories.map((c) => (
+                        <option key={c.name} value={c.name} />
+                      ))}
+                    </datalist>
                     <input
                       type="text"
+                      list="inventory-top-categories-list"
                       value={prodCategory}
                       onChange={(e) => setProdCategory(e.target.value)}
                       required
                       placeholder="e.g. Cotton, Lace, Silk Yarn"
                       className="w-full p-2.5 border border-slate-200 bg-slate-50 focus:bg-white rounded-xl focus:outline-none"
                     />
+                    {topInventoryCategories.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {topInventoryCategories.slice(0, 6).map((c) => (
+                          <button
+                            key={`modal-cat-${c.name}`}
+                            type="button"
+                            onClick={() => setProdCategory(c.name)}
+                            className={cn(
+                              "px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer",
+                              prodCategory === c.name
+                                ? "bg-indigo-600 text-white border-indigo-600"
+                                : "bg-slate-50 hover:bg-indigo-50 text-slate-600 border-slate-200"
+                            )}
+                          >
+                            {c.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Sub-Category */}

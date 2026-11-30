@@ -22,6 +22,7 @@ import { logUserActivity, isSuperAdminUser, canViewAllAmounts } from "@/src/lib/
 import { saveTransactionToSupabase, deleteTransactionFromSupabase } from "@/src/lib/supabaseDb";
 import ReceiptPhotoUploader from "@/src/components/ReceiptPhotoUploader";
 import YearMonthFilter from "@/src/components/YearMonthFilter";
+import { computeTopCategories } from "@/src/lib/categoryRanking";
 
 export default function Transactions({ 
   user, 
@@ -862,28 +863,70 @@ export default function Transactions({
     .filter(tx => tx.type === "expense")
     .reduce((sum, x) => sum + x.amount, 0);
 
-  const quickIncomeCats = [
-    "Counter Sales",
-    "Wholesale Sales",
-    "Customer Receipt",
-    "Employee Advance Received",
-    "Service Charge",
-    "Previous Cash",
-    "Other Income"
-  ];
+  const { topCategories: topIncomeRanked } = React.useMemo(
+    () =>
+      computeTopCategories({
+        customCategories: categories,
+        transactions,
+        type: "income",
+        limit: 10,
+      }),
+    [categories, transactions]
+  );
 
-  const quickExpenseCats = [
-    "Shop Rent",
-    "Electricity & Utilities",
-    "Food & Tea",
-    "Transport & Delivery",
-    "Office Supplies",
-    "Staff Salary",
-    "Other Advance",
-    "Supplier Due Payment",
-    "Repairs & Maintenance",
-    "Other"
-  ];
+  const { topCategories: topExpenseRanked } = React.useMemo(
+    () =>
+      computeTopCategories({
+        customCategories: categories,
+        transactions,
+        type: "expense",
+        limit: 10,
+      }),
+    [categories, transactions]
+  );
+
+  const quickIncomeCats = React.useMemo(() => {
+    const topNames = topIncomeRanked.map((c) => c.name);
+    const defaults = [
+      "Counter Sales",
+      "Wholesale Sales",
+      "Customer Receipt",
+      "Employee Advance Received",
+      "Service Charge",
+      "Previous Cash",
+    ];
+    if (topNames.length >= 10) return topNames.slice(0, 10);
+    const merged = [...topNames];
+    defaults.forEach((d) => {
+      if (merged.length < 10 && !merged.some((x) => x.toLowerCase() === d.toLowerCase())) {
+        merged.push(d);
+      }
+    });
+    return merged;
+  }, [topIncomeRanked]);
+
+  const quickExpenseCats = React.useMemo(() => {
+    const topNames = topExpenseRanked.map((c) => c.name);
+    const essentials = [
+      "Supplier Due Payment",
+      "Staff Salary",
+      "Shop Rent",
+      "Electricity & Utilities",
+      "Food & Tea",
+      "Transport & Delivery",
+      "Office Supplies",
+      "Other Advance",
+      "Repairs & Maintenance",
+    ];
+    if (topNames.length >= 10) return topNames.slice(0, 10);
+    const merged = [...topNames];
+    essentials.forEach((d) => {
+      if (merged.length < 10 && !merged.some((x) => x.toLowerCase() === d.toLowerCase())) {
+        merged.push(d);
+      }
+    });
+    return merged;
+  }, [topExpenseRanked]);
 
   const myRecentTransactions = transactions
     .filter(tx => {
@@ -1114,33 +1157,53 @@ export default function Transactions({
                 </div>
               </div>
 
-              {/* Quick Category Chips */}
+              {/* Top 10 Quick Category Chips */}
               <div className="space-y-1.5">
-                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1">Quick Category</label>
+                <div className="flex items-center justify-between px-1">
+                  <label className="text-[10px] font-black text-emerald-700 uppercase tracking-widest">
+                    ★ Top 10 Most-Used Income Categories
+                  </label>
+                  <span className="text-[10px] font-bold text-slate-400">Auto-ranked</span>
+                </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {quickIncomeCats.map(cat => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => {
-                        if (cat === "Employee Advance Received") {
-                          setCategory("Employee Advance Received");
-                          setSubCategory("Employee Advance Received");
-                        } else {
-                          setCategory(cat === "Previous Cash" ? "Previous Cash" : "Income");
-                          setSubCategory(cat);
-                        }
-                      }}
-                      className={cn(
-                        "px-2.5 py-1 text-xs font-bold rounded-lg border transition-all cursor-pointer",
-                        subCategory === cat 
-                          ? "bg-emerald-50 border-emerald-300 text-emerald-800 shadow-2xs font-extrabold" 
-                          : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
-                      )}
-                    >
-                      {cat}
-                    </button>
-                  ))}
+                  {quickIncomeCats.map(cat => {
+                    const ranked = topIncomeRanked.find(r => r.name.toLowerCase() === cat.toLowerCase());
+                    const isSelected = subCategory === cat || category === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          if (cat === "Employee Advance Received") {
+                            setCategory("Employee Advance Received");
+                            setSubCategory("Employee Advance Received");
+                          } else if (cat === "Previous Cash") {
+                            setCategory("Previous Cash");
+                            setSubCategory("Previous Cash");
+                          } else if (ranked?.isCustom) {
+                            setCategory(cat);
+                            setSubCategory(cat);
+                          } else {
+                            setCategory("Income");
+                            setSubCategory(cat);
+                          }
+                        }}
+                        className={cn(
+                          "px-2.5 py-1 text-xs font-bold rounded-lg border transition-all cursor-pointer inline-flex items-center gap-1",
+                          isSelected
+                            ? "bg-emerald-50 border-emerald-300 text-emerald-800 shadow-2xs font-extrabold"
+                            : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+                        )}
+                      >
+                        <span>{cat}</span>
+                        {ranked && ranked.usageCount > 0 && (
+                          <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono">
+                            {ranked.usageCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1303,30 +1366,43 @@ export default function Transactions({
                 </div>
               </div>
 
-              {/* Quick Category Chips */}
+              {/* Top 10 Quick Category Chips */}
               <div className="space-y-1.5">
-                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1">Spend Category</label>
+                <div className="flex items-center justify-between px-1">
+                  <label className="text-[10px] font-black text-rose-700 uppercase tracking-widest">
+                    ★ Top 10 Most-Used Spend Categories
+                  </label>
+                  <span className="text-[10px] font-bold text-slate-400">Auto-ranked</span>
+                </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {quickExpenseCats.map(cat => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => {
-                        setCategory(cat);
-                        if (cat !== "Supplier Due Payment" && cat !== "Staff Salary") {
-                          setSubCategory(cat);
-                        }
-                      }}
-                      className={cn(
-                        "px-2.5 py-1 text-xs font-bold rounded-lg border transition-all cursor-pointer",
-                        category === cat 
-                          ? "bg-rose-50 border-rose-300 text-rose-800 shadow-2xs font-extrabold" 
-                          : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
-                      )}
-                    >
-                      {cat}
-                    </button>
-                  ))}
+                  {quickExpenseCats.map(cat => {
+                    const ranked = topExpenseRanked.find(r => r.name.toLowerCase() === cat.toLowerCase());
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          setCategory(cat);
+                          if (cat !== "Supplier Due Payment" && cat !== "Staff Salary") {
+                            setSubCategory(cat);
+                          }
+                        }}
+                        className={cn(
+                          "px-2.5 py-1 text-xs font-bold rounded-lg border transition-all cursor-pointer inline-flex items-center gap-1",
+                          category === cat
+                            ? "bg-rose-50 border-rose-300 text-rose-800 shadow-2xs font-extrabold"
+                            : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+                        )}
+                      >
+                        <span>{cat}</span>
+                        {ranked && ranked.usageCount > 0 && (
+                          <span className="text-[9px] px-1 py-0.2 rounded bg-rose-100 text-rose-800 font-mono">
+                            {ranked.usageCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1342,18 +1418,29 @@ export default function Transactions({
                   className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-xs outline-none focus:bg-white focus:border-rose-600"
                 >
                   <option value="">Select Spend Category...</option>
-                  <option value="Shop Rent">Shop Rent</option>
-                  <option value="Electricity & Utilities">Electricity & Utilities</option>
-                  <option value="Food & Tea">Food & Tea</option>
-                  <option value="Transport & Delivery">Transport & Delivery</option>
-                  <option value="Office Supplies">Office Supplies</option>
-                  <option value="Supplier Due Payment">Supplier Due Settlement</option>
-                  <option value="Staff Salary">Staff Monthly Salary</option>
-                  <option value="Employee Advance">Employee Advance Disbursement</option>
-                  <option value="Other Advance">Other Advance (অন্যান্য অগ্রিম)</option>
-                  <option value="Repairs & Maintenance">Repairs & Maintenance</option>
+                  {topExpenseRanked.length > 0 && (
+                    <optgroup label="★ Top 10 Most Used Categories">
+                      {topExpenseRanked.map(c => (
+                        <option key={`top-exp-${c.name}`} value={c.name}>
+                          ★ {c.name}{c.usageCount > 0 ? ` (${c.usageCount}x)` : ""}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Standard & System Categories">
+                    <option value="Shop Rent">Shop Rent</option>
+                    <option value="Electricity & Utilities">Electricity & Utilities</option>
+                    <option value="Food & Tea">Food & Tea</option>
+                    <option value="Transport & Delivery">Transport & Delivery</option>
+                    <option value="Office Supplies">Office Supplies</option>
+                    <option value="Supplier Due Payment">Supplier Due Settlement</option>
+                    <option value="Staff Salary">Staff Monthly Salary</option>
+                    <option value="Employee Advance">Employee Advance Disbursement</option>
+                    <option value="Other Advance">Other Advance (অন্যান্য অগ্রিম)</option>
+                    <option value="Repairs & Maintenance">Repairs & Maintenance</option>
+                  </optgroup>
                   {categories
-                    .filter(c => c.type === "expense" && !["Supplier Due Payment", "Staff Salary", "Employee Advance", "Other Advance", "Shop Rent", "Electricity & Utilities", "Food & Tea", "Transport & Delivery", "Office Supplies", "Repairs & Maintenance"].includes(c.name))
+                    .filter(c => c.type === "expense" && !["Supplier Due Payment", "Staff Salary", "Employee Advance", "Other Advance", "Shop Rent", "Electricity & Utilities", "Food & Tea", "Transport & Delivery", "Office Supplies", "Repairs & Maintenance"].includes(c.name) && !topExpenseRanked.some(r => r.name.toLowerCase() === c.name.toLowerCase()))
                     .map(c => (
                       <option key={c.id} value={c.name}>{c.name}</option>
                     ))}
@@ -2242,9 +2329,41 @@ export default function Transactions({
                   </div>
 
                   {/* Operational Settings dynamic selector */}
+                  {activeTab === "income" && (
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-black text-emerald-700 uppercase tracking-widest pl-1">
+                        ★ Top 10 Income Categories
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {quickIncomeCats.map(cat => {
+                          const ranked = topIncomeRanked.find(r => r.name.toLowerCase() === cat.toLowerCase());
+                          const isSelected = category === cat || subCategory === cat;
+                          return (
+                            <button
+                              key={`inout-inc-${cat}`}
+                              type="button"
+                              onClick={() => {
+                                setCategory(ranked?.isCustom ? cat : cat === "Previous Cash" ? "Previous Cash" : "Income");
+                                setSubCategory(cat);
+                              }}
+                              className={cn(
+                                "px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer",
+                                isSelected
+                                  ? "bg-emerald-600 text-white border-emerald-600"
+                                  : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-emerald-50"
+                              )}
+                            >
+                              {cat}{ranked && ranked.usageCount > 0 ? ` (${ranked.usageCount})` : ""}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {activeTab === "expense" && (
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1">Operational Spend Category</label>
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1">Operational Spend Category (Top 10 First)</label>
                       <select
                         required
                         value={category}
@@ -2255,13 +2374,25 @@ export default function Transactions({
                         className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:border-slate-800 font-semibold text-sm outline-none transition-all"
                       >
                         <option value="">Select Spend Category...</option>
-                        <option value="Supplier Due Payment">Supplier Due Settlement</option>
-                        <option value="Staff Salary">Staff Monthly Salary</option>
-                        <option value="Employee Advance">Employee Advance Disbursement</option>
+                        {topExpenseRanked.length > 0 && (
+                          <optgroup label="★ Top 10 Most Used Categories">
+                            {topExpenseRanked.map(c => (
+                              <option key={`inout-top-${c.name}`} value={c.name}>
+                                ★ {c.name}{c.usageCount > 0 ? ` (${c.usageCount}x)` : ""}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <optgroup label="System & Standard Categories">
+                          <option value="Supplier Due Payment">Supplier Due Settlement</option>
+                          <option value="Staff Salary">Staff Monthly Salary</option>
+                          <option value="Employee Advance">Employee Advance Disbursement</option>
+                        </optgroup>
                         {categories
                           .filter(c => {
                             if (c.type !== "expense") return false;
                             if (["Supplier Due Payment", "Staff Salary", "Employee Advance", "Previous Cash", "Bank Deposit", "Bank Credit", "Loan Deposit", "Loan Credit"].includes(c.name)) return false;
+                            if (topExpenseRanked.some(r => r.name.toLowerCase() === c.name.toLowerCase())) return false;
                             return true;
                           })
                           .map(c => (

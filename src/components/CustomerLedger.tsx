@@ -13,9 +13,11 @@ import {
   getDocs
 } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, cleanFirestoreData, updateDoc } from "@/src/lib/firebase";
-import { CustomerProfile, CustomerPayment, CounterSale, Bank, Transaction } from "@/src/types";
+import { CustomerProfile, CustomerPayment, CounterSale, SlipItem, Bank, Transaction } from "@/src/types";
 import { cn, formatCurrency, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
-import { exportHtmlToPdf, escapePdfHtml } from "@/src/lib/pdfExport";
+import { exportHtmlToPdf, escapePdfHtml, PdfCompanyInfo } from "@/src/lib/pdfExport";
+import { printHtmlWithCompanyPad, buildPrintableCompanyBannerHtml } from "@/src/lib/customerPrintHelpers";
+import { saveCounterSaleToSupabase } from "@/src/lib/supabaseDb";
 import { useLanguage } from "../contexts/LanguageContext";
 import YearMonthFilter from "@/src/components/YearMonthFilter";
 import { 
@@ -45,7 +47,8 @@ import {
   ChevronRight,
   Filter,
   Trash2,
-  RefreshCw
+  RefreshCw,
+  Percent
 } from "lucide-react";
 import { format } from "date-fns";
 import { motion, AnimatePresence } from "motion/react";
@@ -69,20 +72,41 @@ export default function CustomerLedger({
 
   // Company Branding parameters
   const [companyName, setCompanyName] = useState("Modern Cloth Store");
+  const [companyTagline, setCompanyTagline] = useState("Since : 1983 - POS & Inventory");
+  const [companyLogoUrl, setCompanyLogoUrl] = useState("");
   const [companyPhone, setCompanyPhone] = useState("+880 1234 567890");
+  const [companyEmail, setCompanyEmail] = useState("info@modernmanager.com");
   const [companyAddress, setCompanyAddress] = useState("Dhaka, Bangladesh");
+  const [companyPoweredBy, setCompanyPoweredBy] = useState("Powered by ModernManager");
+  const [showPoweredBy, setShowPoweredBy] = useState(true);
 
   useEffect(() => {
     const unsub = onSnapshot(doc(db, "settings", "company"), (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data();
         setCompanyName(data.companyName || "Modern Cloth Store");
+        setCompanyTagline(data.companyTagline || "Since : 1983 - POS & Inventory");
+        setCompanyLogoUrl(data.companyLogoUrl || "");
         setCompanyPhone(data.companyPhone || "+880 1234 567890");
+        setCompanyEmail(data.companyEmail || "info@modernmanager.com");
         setCompanyAddress(data.companyAddress || "Dhaka, Bangladesh");
+        setCompanyPoweredBy(data.companyPoweredBy || "Powered by ModernManager");
+        setShowPoweredBy(data.showPoweredBy ?? true);
       }
     });
     return () => unsub();
   }, []);
+
+  const fullCompanyInfo: PdfCompanyInfo = useMemo(() => ({
+    companyName,
+    companyTagline,
+    companyLogoUrl,
+    companyPhone,
+    companyEmail,
+    companyAddress,
+    companyPoweredBy,
+    showPoweredBy,
+  }), [companyName, companyTagline, companyLogoUrl, companyPhone, companyEmail, companyAddress, companyPoweredBy, showPoweredBy]);
 
   // Main collections state
   const [customers, setCustomers] = useState<CustomerProfile[]>([]);
@@ -106,6 +130,20 @@ export default function CustomerLedger({
   const [paymentNotes, setPaymentNotes] = useState<string>("");
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
   const [receiptToShow, setReceiptToShow] = useState<CustomerPayment | null>(null);
+
+  // New Purchase for Selected Customer Modal State ("+ নতুন ক্রয়")
+  const [isNewPurchaseModalOpen, setIsNewPurchaseModalOpen] = useState(false);
+  const [purchaseSlips, setPurchaseSlips] = useState<Array<{ slipNo: string; amount: string; notes: string }>>([
+    { slipNo: "1", amount: "", notes: "" }
+  ]);
+  const [purchaseDiscountType, setPurchaseDiscountType] = useState<"amount" | "percent">("amount");
+  const [purchaseDiscountInput, setPurchaseDiscountInput] = useState<string>("");
+  const [purchaseReceivedInput, setPurchaseReceivedInput] = useState<string>("");
+  const [purchasePaymentMethod, setPurchasePaymentMethod] = useState<string>("Cash");
+  const [purchaseDate, setPurchaseDate] = useState<string>(() => format(new Date(), "yyyy-MM-dd"));
+  const [purchaseNotes, setPurchaseNotes] = useState<string>("");
+  const [isSubmittingPurchase, setIsSubmittingPurchase] = useState(false);
+  const [purchaseVoucherToShow, setPurchaseVoucherToShow] = useState<CounterSale | null>(null);
 
   // New Customer Profile Modal State
   const [isAddCustomerModalOpen, setIsAddCustomerModalOpen] = useState(false);
@@ -712,145 +750,423 @@ export default function CustomerLedger({
   };
 
   // -------------------------------------------------------------
-  // PRINT SLIP VOUCHER UTILITY
+  // ACTION: New Purchase for Selected Customer ("+ নতুন ক্রয়")
   // -------------------------------------------------------------
-  const handlePrintSlip = (sale: CounterSale) => {
-    const printWindow = window.open("", "_blank", "width=380,height=600");
-    if (!printWindow) {
-      alert("অনুগ্রহ করে পপ-আপ অনুমোদন করুন (Please allow popups to print)");
+  const purchaseTotalSlips = useMemo(() => {
+    return purchaseSlips.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0);
+  }, [purchaseSlips]);
+
+  const purchaseDiscountVal = useMemo(() => {
+    const raw = parseFloat(purchaseDiscountInput) || 0;
+    if (raw <= 0 || purchaseTotalSlips <= 0) return 0;
+    if (purchaseDiscountType === "percent") {
+      return Math.min(purchaseTotalSlips, Math.round((purchaseTotalSlips * raw) / 100));
+    }
+    return Math.min(purchaseTotalSlips, raw);
+  }, [purchaseDiscountInput, purchaseDiscountType, purchaseTotalSlips]);
+
+  const purchaseNetPayable = Math.max(0, purchaseTotalSlips - purchaseDiscountVal);
+  const purchaseReceivedVal = Math.max(0, parseFloat(purchaseReceivedInput) || 0);
+  const purchaseDueVal = Math.max(0, purchaseNetPayable - purchaseReceivedVal);
+  const purchaseChangeVal = Math.max(0, purchaseReceivedVal - purchaseNetPayable);
+  const purchaseIsBalanced = purchaseTotalSlips > 0 && Math.abs(purchaseNetPayable - purchaseReceivedVal) < 0.01;
+
+  const handleOpenNewPurchase = () => {
+    if (!selectedCustomer) return;
+    setPurchaseSlips([{ slipNo: "1", amount: "", notes: "" }]);
+    setPurchaseDiscountType("amount");
+    setPurchaseDiscountInput("");
+    setPurchaseReceivedInput("");
+    setPurchasePaymentMethod("Cash");
+    setPurchaseDate(format(new Date(), "yyyy-MM-dd"));
+    setPurchaseNotes("");
+    setIsNewPurchaseModalOpen(true);
+  };
+
+  const handleAddPurchaseSlipRow = () => {
+    setPurchaseSlips(prev => [...prev, { slipNo: String(prev.length + 1), amount: "", notes: "" }]);
+  };
+
+  const handleRemovePurchaseSlipRow = (index: number) => {
+    setPurchaseSlips(prev => prev.length <= 1 ? prev : prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleSubmitNewPurchase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCustomer || !selectedCustomer.id) return;
+    const validSlips: SlipItem[] = purchaseSlips
+      .filter(s => (parseFloat(s.amount) || 0) > 0)
+      .map((s, idx) => ({
+        slipNo: s.slipNo.trim() || String(idx + 1),
+        amount: parseFloat(s.amount) || 0,
+        notes: s.notes.trim() || undefined
+      }));
+
+    if (validSlips.length === 0 || purchaseTotalSlips <= 0) {
       return;
     }
+
+    setIsSubmittingPurchase(true);
+    try {
+      const now = new Date();
+      const timeStr = format(now, "HH:mm:ss");
+      const saleId = `SL-${format(now, "yyMMdd")}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const isFullDue = purchaseReceivedVal === 0 && purchaseDueVal > 0;
+      const balanceStatus: "balanced" | "due" | "change" = purchaseIsBalanced
+        ? "balanced"
+        : purchaseDueVal > 0
+          ? "due"
+          : "change";
+
+      const salePayload: Record<string, any> = {
+        saleId,
+        date: purchaseDate,
+        time: timeStr,
+        dateTime: new Date(`${purchaseDate}T${timeStr}`).toISOString(),
+        slips: validSlips,
+        totalSlipsAmount: purchaseTotalSlips,
+        discountType: purchaseDiscountType,
+        discountPercent: purchaseDiscountType === "percent" ? (parseFloat(purchaseDiscountInput) || 0) : 0,
+        discountAmount: purchaseDiscountVal,
+        netPayable: purchaseNetPayable,
+        receivedAmount: purchaseReceivedVal,
+        dueAmount: purchaseDueVal,
+        changeAmount: purchaseChangeVal,
+        isBalanced: purchaseIsBalanced,
+        isFullDue,
+        balanceStatus,
+        paymentMethod: purchasePaymentMethod,
+        customerId: selectedCustomer.id,
+        customerName: selectedCustomer.name,
+        customerPhone: selectedCustomer.phone || "",
+        customerAddress: selectedCustomer.address || "",
+        notes: purchaseNotes.trim(),
+        createdBy: user?.uid || "system",
+        createdAt: now.toISOString()
+      };
+
+      const saleDocRef = await addDoc(collection(db, "counterSales"), cleanFirestoreData(salePayload));
+
+      const netCashCollected = Math.min(purchaseReceivedVal, purchaseNetPayable);
+      const custDocRef = doc(db, "customers", selectedCustomer.id);
+      await updateDoc(custDocRef, cleanFirestoreData({
+        totalPurchases: (selectedCustomer.totalPurchases || 0) + purchaseNetPayable,
+        totalPaid: (selectedCustomer.totalPaid || 0) + netCashCollected,
+        totalDue: (selectedCustomer.totalDue || 0) + purchaseDueVal,
+        totalDiscount: (selectedCustomer.totalDiscount || 0) + purchaseDiscountVal,
+        totalPurchasesCount: (selectedCustomer.totalPurchasesCount || 0) + 1,
+        totalDueCount: (selectedCustomer.totalDueCount || 0) + (purchaseDueVal > 0 ? 1 : 0),
+        lastTransactionDate: purchaseDate,
+        updatedAt: now.toISOString()
+      }));
+
+      if (netCashCollected > 0) {
+        try {
+          const txDoc = await addDoc(collection(db, "transactions"), cleanFirestoreData({
+            date: new Date(`${purchaseDate}T${timeStr}`).toISOString(),
+            type: "income",
+            category: "Counter Sale",
+            subCategory: saleId,
+            amount: netCashCollected,
+            paymentMethod: purchasePaymentMethod,
+            notes: `কাস্টমার ক্রয়: ${selectedCustomer.name} (${saleId})${purchaseNotes.trim() ? ` • ${purchaseNotes.trim()}` : ""}`,
+            createdBy: user?.uid || "system",
+            createdAt: now.toISOString()
+          }));
+          await updateDoc(doc(db, "counterSales", saleDocRef.id), { transactionId: txDoc.id });
+        } catch (txErr) {
+          console.warn("Could not record income transaction for new customer purchase:", txErr);
+        }
+
+        if (purchasePaymentMethod !== "Cash") {
+          const targetBank = banks.find(b => b.name === purchasePaymentMethod);
+          if (targetBank && targetBank.id) {
+            try {
+              await updateDoc(doc(db, "banks", targetBank.id), {
+                balance: (targetBank.balance || 0) + netCashCollected,
+                lastUpdated: now.toISOString()
+              });
+            } catch (bErr) {
+              console.warn("Could not update bank balance:", bErr);
+            }
+          }
+        }
+      }
+
+      const fullSavedSale = { id: saleDocRef.id, ...salePayload } as CounterSale;
+
+      saveCounterSaleToSupabase(fullSavedSale).catch(sbErr => {
+        console.warn("Supabase sync warning (counterSale):", sbErr);
+      });
+
+      if (user) {
+        logUserActivity({
+          userId: user.uid,
+          userName: user.displayName || user.email?.split("@")[0] || "User",
+          userEmail: user.email || "",
+          userRole: role || "user",
+          menuId: "customerLedger",
+          menuLabel: "কাস্টমার লেজার (খতিয়ান)",
+          action: "create",
+          title: `বাকি কাস্টমারের নতুন ক্রয় এন্ট্রি (${saleId})`,
+          note: `গ্রাহক: ${selectedCustomer.name} | প্রদেয়: ৳${purchaseNetPayable} | পরিশোধ: ৳${purchaseReceivedVal} | বাকি: ৳${purchaseDueVal}`
+        });
+      }
+
+      setIsNewPurchaseModalOpen(false);
+      setPurchaseVoucherToShow(fullSavedSale);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, "counterSales");
+    } finally {
+      setIsSubmittingPurchase(false);
+    }
+  };
+
+  // -------------------------------------------------------------
+  // PRINT SLIP VOUCHER UTILITY (Company Pad Branded)
+  // -------------------------------------------------------------
+  const handlePrintSlip = async (sale: CounterSale) => {
+    const payable = sale.netPayable ?? (sale.totalSlipsAmount - (sale.discountAmount || 0));
+    const { headerHtml, footerHtml } = await buildPrintableCompanyBannerHtml(fullCompanyInfo, {
+      compact: true,
+      docBadge: `কাউন্টার সেল ভাউচার (${sale.saleId})`,
+      accentColor: "#0f172a"
+    });
 
     const slipsRows = (sale.slips || [])
       .map(
         (s, idx) => `
-        <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px;">
-          <span>স্লিপ #${s.slipNo || idx + 1} ${s.notes ? `(${s.notes})` : ""}</span>
-          <span style="font-family: monospace; font-weight: bold;">৳ ${s.amount.toLocaleString()}</span>
+        <div style="display: flex; justify-content: space-between; font-size: 12px; padding: 3px 0; border-bottom: 1px dashed #e2e8f0;">
+          <span>স্লিপ #${escapePdfHtml(s.slipNo || idx + 1)} ${s.notes ? `(${escapePdfHtml(s.notes)})` : ""}</span>
+          <span style="font-family: 'JetBrains Mono', monospace; font-weight: bold;">৳ ${s.amount.toLocaleString()}</span>
         </div>`
       )
       .join("");
 
-    printWindow.document.write(`
+    const html = `
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Slip Voucher - ${sale.saleId}</title>
+          <meta charset="utf-8" />
+          <title>Slip Voucher - ${escapePdfHtml(sale.saleId)}</title>
           <style>
-            @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700&family=JetBrains+Mono:wght@400;700&display=swap');
-            body { font-family: 'Hind Siliguri', sans-serif; margin: 0; padding: 16px; font-size: 12px; color: #1e293b; }
-            .header { text-align: center; border-bottom: 2px dashed #94a3b8; padding-bottom: 10px; margin-bottom: 12px; }
-            .title { font-size: 16px; font-weight: 800; text-transform: uppercase; color: #0f172a; }
-            .subtitle { font-size: 11px; color: #64748b; margin-top: 2px; }
-            .badge { display: inline-block; background: #0f172a; color: white; padding: 2px 8px; border-radius: 4px; font-size: 10px; font-weight: bold; margin-top: 4px; }
-            .info-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; margin-bottom: 12px; font-size: 11px; }
-            .row { display: flex; justify-content: space-between; margin-bottom: 4px; }
-            .total-box { border-top: 2px solid #0f172a; border-bottom: 2px solid #0f172a; padding: 8px 0; margin: 10px 0; font-size: 13px; font-weight: bold; }
+            @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap');
+            @page { margin: 8mm; }
+            body { font-family: 'Hind Siliguri', sans-serif; margin: 0 auto; max-width: 420px; padding: 16px; font-size: 12px; color: #0f172a; background: #ffffff; }
+            .info-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; margin-bottom: 12px; font-size: 11px; }
+            .row { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+            .total-box { border-top: 2px solid #0f172a; border-bottom: 2px solid #0f172a; padding: 8px 0; margin: 10px 0; font-size: 12.5px; font-weight: bold; }
+            .sign-row { display: flex; justify-content: space-between; margin-top: 32px; font-size: 10px; text-align: center; }
+            .sign-line { border-top: 1px dashed #94a3b8; width: 120px; padding-top: 4px; color: #475569; font-weight: 700; }
           </style>
         </head>
         <body>
-          <div class="header">
-            <div class="title">${companyName}</div>
-            <div class="subtitle">${companyAddress} • ফোন: ${companyPhone}</div>
-            <div class="badge">কাউন্টার সেল ভাউচার (${sale.saleId})</div>
-          </div>
+          ${headerHtml}
           <div class="info-box">
             <div class="row">
-              <span><strong>তারিখ:</strong> ${sale.date} ${sale.time || ""}</span>
-              <span><strong>পদ্ধতি:</strong> ${sale.paymentMethod || "Cash"}</span>
+              <span><strong>তারিখ:</strong> ${escapePdfHtml(sale.date)} ${escapePdfHtml(sale.time || "")}</span>
+              <span><strong>পদ্ধতি:</strong> ${escapePdfHtml(sale.paymentMethod || "Cash")}</span>
             </div>
-            ${sale.customerName ? `<div class="row"><span><strong>গ্রাহক:</strong> ${sale.customerName}</span>${sale.customerPhone ? `<span><strong>মোবাইল:</strong> ${sale.customerPhone}</span>` : ""}</div>` : ""}
+            ${sale.customerName ? `<div class="row"><span><strong>গ্রাহক:</strong> ${escapePdfHtml(sale.customerName)}</span>${sale.customerPhone ? `<span><strong>মোবাইল:</strong> ${escapePdfHtml(sale.customerPhone)}</span>` : ""}</div>` : ""}
+            ${sale.customerAddress ? `<div class="row"><span><strong>ঠিকানা:</strong> ${escapePdfHtml(sale.customerAddress)}</span></div>` : ""}
+            ${sale.notes ? `<div class="row"><span><strong>মন্তব্য:</strong> ${escapePdfHtml(sale.notes)}</span></div>` : ""}
           </div>
           <div style="margin-bottom: 12px;">
+            <div style="font-size: 10.5px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 4px;">স্লিপের হিসাব বিবরণী:</div>
             ${slipsRows}
           </div>
           <div class="total-box">
             <div class="row">
               <span>মোট স্লিপ:</span>
-              <span style="font-family: monospace;">৳ ${sale.totalSlipsAmount.toLocaleString()}</span>
+              <span style="font-family: 'JetBrains Mono', monospace;">৳ ${sale.totalSlipsAmount.toLocaleString()}</span>
             </div>
             ${sale.discountAmount && sale.discountAmount > 0 ? `
             <div class="row" style="color: #e11d48; font-size: 11px;">
-              <span>ছাড়:</span>
-              <span style="font-family: monospace;">- ৳ ${sale.discountAmount.toLocaleString()}</span>
+              <span>ছাড় / ডিসকাউন্ট:</span>
+              <span style="font-family: 'JetBrains Mono', monospace;">- ৳ ${sale.discountAmount.toLocaleString()}</span>
             </div>` : ""}
             <div class="row" style="font-size: 14px; font-weight: 900;">
               <span>প্রদেয় বিল:</span>
-              <span style="font-family: monospace;">৳ ${(sale.netPayable ?? (sale.totalSlipsAmount - (sale.discountAmount || 0))).toLocaleString()}</span>
+              <span style="font-family: 'JetBrains Mono', monospace;">৳ ${payable.toLocaleString()}</span>
             </div>
-            <div class="row" style="font-size: 11px; color: #047857;">
+            <div class="row" style="font-size: 11.5px; color: #047857;">
               <span>পরিশোধিত:</span>
-              <span style="font-family: monospace;">৳ ${(sale.receivedAmount || 0).toLocaleString()}</span>
+              <span style="font-family: 'JetBrains Mono', monospace;">৳ ${(sale.receivedAmount || 0).toLocaleString()}</span>
             </div>
             ${(sale.dueAmount || 0) > 0 ? `
-            <div class="row" style="font-size: 12px; color: #b45309; font-weight: bold;">
+            <div class="row" style="font-size: 12.5px; color: #b45309; font-weight: 900;">
               <span>বকেয়া বাকি:</span>
-              <span style="font-family: monospace;">৳ ${sale.dueAmount.toLocaleString()}</span>
-            </div>` : ""}
+              <span style="font-family: 'JetBrains Mono', monospace;">৳ ${sale.dueAmount.toLocaleString()}</span>
+            </div>` : `
+            <div class="row" style="font-size: 11px; color: #047857;">
+              <span>অবস্থা:</span>
+              <span>✓ সম্পূর্ণ পরিশোধিত</span>
+            </div>`}
           </div>
-          <script>
-            window.onload = function() {
-              window.print();
-            };
-          </script>
+          <div class="sign-row">
+            <div class="sign-line">গ্রাহকের স্বাক্ষর</div>
+            <div class="sign-line">বিক্রেতা / ক্যাশিয়ার</div>
+          </div>
+          ${footerHtml}
+          <script>window.onload = function() { window.print(); };</script>
         </body>
       </html>
-    `);
-    printWindow.document.close();
+    `;
+    await printHtmlWithCompanyPad(html, `Slip Voucher - ${sale.saleId}`);
   };
 
   // -------------------------------------------------------------
-  // PRINT & PDF EXPORT UTILITIES
+  // DOWNLOAD SINGLE SLIP VOUCHER PDF (Company Pad Branded)
   // -------------------------------------------------------------
-  const handlePrintCollectionReceipt = (payment: CustomerPayment) => {
-    const printWindow = window.open("", "_blank", "width=380,height=620");
-    if (!printWindow) {
-      alert("অনুগ্রহ করে পপ-আপ অনুমোদন করুন (Please allow popups to print)");
-      return;
-    }
+  const handleDownloadSlipPdf = async (sale: CounterSale) => {
+    setIsExportingPdf(true);
+    try {
+      const payable = sale.netPayable ?? (sale.totalSlipsAmount - (sale.discountAmount || 0));
+      const slipsRows = (sale.slips || []).map((s, idx) => `
+        <tr>
+          <td>স্লিপ #${escapePdfHtml(s.slipNo || idx + 1)}</td>
+          <td>${escapePdfHtml(s.notes || "—")}</td>
+          <td class="font-mono" style="text-align: right; font-weight: bold;">৳${s.amount.toLocaleString()}</td>
+        </tr>
+      `).join("");
 
-    printWindow.document.write(`
+      const html = `
+        <div style="max-width: 600px; margin: 0 auto;">
+          <table style="width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 14px;">
+            <thead>
+              <tr>
+                <th style="text-align: left;">স্লিপ নং</th>
+                <th style="text-align: left;">বিবরণ / মন্তব্য</th>
+                <th style="text-align: right;">টাকা</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${slipsRows || `<tr><td colspan="3" style="text-align:center;color:#94a3b8;padding:12px;">কোন স্লিপ তথ্য নেই</td></tr>`}
+            </tbody>
+          </table>
+
+          <div class="pdf-keep-together" style="background: rgba(248, 250, 252, 0.94); border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; font-size: 12px;">
+            <div style="display: flex; justify-content: space-between; font-weight: bold; margin-bottom: 4px;">
+              <span>সর্বমোট স্লিপ:</span>
+              <span class="font-mono">৳${sale.totalSlipsAmount.toLocaleString()}</span>
+            </div>
+            ${(sale.discountAmount && sale.discountAmount > 0) ? `
+            <div style="display: flex; justify-content: space-between; color: #b91c1c; margin-bottom: 4px;">
+              <span>ছাড় / ডিসকাউন্ট ${sale.discountPercent ? `(${sale.discountPercent}%)` : ""}:</span>
+              <span class="font-mono">- ৳${sale.discountAmount.toLocaleString()}</span>
+            </div>` : ""}
+            <div style="display: flex; justify-content: space-between; font-weight: 900; font-size: 13px; border-top: 1px dashed #cbd5e1; padding-top: 5px; margin-bottom: 4px;">
+              <span>মোট প্রদেয় বিল:</span>
+              <span class="font-mono">৳${payable.toLocaleString()}</span>
+            </div>
+            <div style="display: flex; justify-content: space-between; color: #047857; font-weight: 700; margin-bottom: 4px;">
+              <span>পরিশোধিত টাকা:</span>
+              <span class="font-mono">৳${(sale.receivedAmount || 0).toLocaleString()}</span>
+            </div>
+            <div style="display: flex; justify-content: space-between; font-weight: 900; border-top: 1px solid #cbd5e1; padding-top: 6px; margin-top: 4px; color: ${(sale.dueAmount || 0) > 0 ? "#b45309" : "#047857"};">
+              <span>অবস্থা:</span>
+              <span class="font-mono">${(sale.dueAmount || 0) > 0 ? `বকেয়া বাকি: ৳${sale.dueAmount.toLocaleString()}` : (sale.changeAmount || 0) > 0 ? `ফেরত: ৳${sale.changeAmount.toLocaleString()}` : "✓ সম্পূর্ণ পরিশোধিত"}</span>
+            </div>
+            ${sale.notes ? `<div style="margin-top: 8px; font-size: 10.5px; color: #475569; border-top: 1px dashed #e2e8f0; padding-top: 6px;"><strong>নোট:</strong> ${escapePdfHtml(sale.notes)}</div>` : ""}
+          </div>
+
+          <div class="pdf-keep-together" style="display: flex; justify-content: space-between; margin-top: 34px; padding: 0 12px; font-size: 10px;">
+            <div style="text-align: center;">
+              <div style="border-top: 1px dashed #64748b; width: 140px; margin-bottom: 4px;"></div>
+              <span style="font-weight: 700; color: #475569;">ক্রেতার স্বাক্ষর</span>
+            </div>
+            <div style="text-align: center;">
+              <div style="border-top: 1px dashed #64748b; width: 140px; margin-bottom: 4px;"></div>
+              <span style="font-weight: 700; color: #475569;">ক্যাশিয়ার / বিক্রেতা</span>
+            </div>
+          </div>
+        </div>
+      `;
+
+      await exportHtmlToPdf(html, `Voucher_${sale.saleId}`, {
+        company: fullCompanyInfo,
+        padHeader: {
+          docType: "SALE VOUCHER",
+          title: "কাস্টমার ক্রয় ও স্লিপ ভাউচার",
+          subtitle: `ভাউচার নং: ${sale.saleId}`,
+          accentColor: "#0f172a",
+          metaRight: [
+            { label: "ভাউচার নং", value: sale.saleId },
+            { label: "তারিখ ও সময়", value: `${sale.date} ${sale.time || ""}`.trim() },
+            { label: "পেমেন্ট মাধ্যম", value: sale.paymentMethod || "Cash" },
+          ],
+        },
+        partyDetails: {
+          heading: "CUSTOMER DETAILS / ক্রেতার বিবরণ",
+          name: sale.customerName || selectedCustomer?.name || "কাস্টমার",
+          badge: sale.customerPhone || selectedCustomer?.phone || sale.saleId,
+          accentColor: "#0f172a",
+          fields: [
+            { label: "মোবাইল", value: sale.customerPhone || selectedCustomer?.phone || "দেওয়া হয়নি", mono: true },
+            { label: "ঠিকানা", value: sale.customerAddress || selectedCustomer?.address || "দেওয়া হয়নি" },
+            { label: "মোট বিল", value: `৳${payable.toLocaleString()}`, mono: true },
+            {
+              label: "বাকি / অবস্থা",
+              value: (sale.dueAmount || 0) > 0 ? `বাকি ৳${sale.dueAmount.toLocaleString()}` : "পরিশোধিত",
+              highlight: (sale.dueAmount || 0) > 0 ? "amber" : "green",
+              mono: true,
+            },
+          ],
+        },
+      });
+    } catch (err) {
+      console.error("Failed to export slip voucher PDF:", err);
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  // -------------------------------------------------------------
+  // PRINT & PDF EXPORT UTILITIES (COLLECTION RECEIPT & LEDGER)
+  // -------------------------------------------------------------
+  const handlePrintCollectionReceipt = async (payment: CustomerPayment) => {
+    const { headerHtml, footerHtml } = await buildPrintableCompanyBannerHtml(fullCompanyInfo, {
+      compact: true,
+      docBadge: "বাকি আদায় মানি রিসিট (MONEY RECEIPT)",
+      accentColor: "#059669"
+    });
+
+    const html = `
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Money Receipt - ${payment.receiptNo || "CR"}</title>
+          <meta charset="utf-8" />
+          <title>Money Receipt - ${escapePdfHtml(payment.receiptNo || "CR")}</title>
           <style>
-            @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700&family=JetBrains+Mono:wght@400;700&display=swap');
-            body { font-family: 'Hind Siliguri', sans-serif; margin: 0; padding: 16px; font-size: 12px; color: #1e293b; }
+            @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap');
+            @page { margin: 8mm; }
+            body { font-family: 'Hind Siliguri', sans-serif; margin: 0 auto; max-width: 420px; padding: 16px; font-size: 12px; color: #0f172a; background: #ffffff; }
             .font-mono { font-family: 'JetBrains Mono', monospace; }
-            .header { text-align: center; border-bottom: 2px dashed #94a3b8; padding-bottom: 10px; margin-bottom: 12px; }
-            .title { font-size: 16px; font-weight: 800; text-transform: uppercase; color: #0f172a; }
-            .subtitle { font-size: 11px; color: #64748b; margin-top: 2px; }
-            .badge { display: inline-block; background: #0f172a; color: white; padding: 2px 8px; border-radius: 4px; font-size: 10px; font-weight: bold; margin-top: 4px; }
-            .info-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; margin-bottom: 12px; font-size: 11px; }
-            .row { display: flex; justify-content: space-between; margin-bottom: 4px; }
+            .info-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; margin-bottom: 12px; font-size: 11px; }
+            .row { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
             .amount-box { background: #ecfdf5; border: 2px solid #059669; border-radius: 8px; padding: 12px; text-align: center; margin-bottom: 12px; }
             .amount-label { font-size: 10px; font-weight: bold; color: #065f46; text-transform: uppercase; }
             .amount-val { font-size: 22px; font-weight: 900; color: #047857; font-family: 'JetBrains Mono', monospace; }
-            .footer { margin-top: 30px; display: flex; justify-content: space-between; font-size: 10px; text-align: center; }
-            .sign-line { border-top: 1px dashed #94a3b8; width: 100px; margin-bottom: 4px; }
+            .footer { margin-top: 28px; display: flex; justify-content: space-between; font-size: 10px; text-align: center; }
+            .sign-line { border-top: 1px dashed #94a3b8; width: 120px; margin-bottom: 4px; }
           </style>
         </head>
         <body>
-          <div class="header">
-            <div class="title">${companyName}</div>
-            <div class="subtitle">${companyAddress} • ফোন: ${companyPhone}</div>
-            <div class="badge">বাকি আদায় মানি রিসিট (MONEY RECEIPT)</div>
-          </div>
+          ${headerHtml}
 
           <div class="info-box">
             <div class="row">
-              <span><strong>রশিদ নং:</strong> <span class="font-mono">${payment.receiptNo}</span></span>
-              <span><strong>তারিখ:</strong> ${payment.date} ${payment.time || ""}</span>
+              <span><strong>রশিদ নং:</strong> <span class="font-mono">${escapePdfHtml(payment.receiptNo)}</span></span>
+              <span><strong>তারিখ:</strong> ${escapePdfHtml(payment.date)} ${escapePdfHtml(payment.time || "")}</span>
             </div>
             <div class="row">
-              <span><strong>গ্রাহক:</strong> ${payment.customerName}</span>
-              ${payment.customerPhone ? `<span><strong>মোবাইল:</strong> ${payment.customerPhone}</span>` : ""}
+              <span><strong>গ্রাহক:</strong> ${escapePdfHtml(payment.customerName)}</span>
+              ${payment.customerPhone ? `<span><strong>মোবাইল:</strong> ${escapePdfHtml(payment.customerPhone)}</span>` : ""}
             </div>
-            ${payment.customerAddress ? `<div class="row"><span><strong>ঠিকানা:</strong> ${payment.customerAddress}</span></div>` : ""}
+            ${payment.customerAddress ? `<div class="row"><span><strong>ঠিকানা:</strong> ${escapePdfHtml(payment.customerAddress)}</span></div>` : ""}
             <div class="row">
-              <span><strong>মাধ্যম:</strong> ${payment.paymentMethod}</span>
-              ${payment.notes ? `<span><strong>নোট:</strong> ${payment.notes}</span>` : ""}
+              <span><strong>মাধ্যম:</strong> ${escapePdfHtml(payment.paymentMethod)}</span>
+              ${payment.notes ? `<span><strong>নোট:</strong> ${escapePdfHtml(payment.notes)}</span>` : ""}
             </div>
           </div>
 
@@ -886,15 +1202,177 @@ export default function CustomerLedger({
               <span>আদায়কারীর স্বাক্ষর</span>
             </div>
           </div>
-          <script>
-            window.onload = function() {
-              window.print();
-            };
-          </script>
+          ${footerHtml}
+          <script>window.onload = function() { window.print(); };</script>
         </body>
       </html>
-    `);
-    printWindow.document.close();
+    `;
+    await printHtmlWithCompanyPad(html, `Money Receipt - ${payment.receiptNo || "CR"}`);
+  };
+
+  const handleDownloadCollectionReceiptPdf = async (payment: CustomerPayment) => {
+    setIsExportingPdf(true);
+    try {
+      const receiptNo = payment.receiptNo || `CR-${payment.date.replace(/-/g, "")}`;
+      const html = `
+        <div style="max-width: 560px; margin: 0 auto;">
+          <div class="pdf-keep-together" style="background-color: rgba(236, 253, 245, 0.94); border: 2px solid #059669; border-radius: 10px; padding: 14px; text-align: center; margin-bottom: 14px;">
+            <div style="font-size: 10px; font-weight: 800; color: #065f46; text-transform: uppercase;">আদায়কৃত মোট টাকা (Collected Amount)</div>
+            <div class="font-mono" style="font-size: 26px; font-weight: 900; color: #047857; margin-top: 3px;">
+              ৳ ${(payment.amount || 0).toLocaleString()}
+            </div>
+            ${payment.notes ? `<div style="margin-top: 6px; font-size: 10.5px; color: #334155;"><strong>মন্তব্য:</strong> ${escapePdfHtml(payment.notes)}</div>` : ""}
+          </div>
+
+          <div class="pdf-keep-together" style="font-size: 11.5px; padding: 12px 14px; background: rgba(248, 250, 252, 0.94); border: 1px solid #cbd5e1; border-radius: 8px; margin-bottom: 24px;">
+            ${payment.previousDue !== undefined ? `
+            <div style="display: flex; justify-content: space-between; margin-bottom: 5px;">
+              <span style="color: #64748b; font-weight: 600;">পূর্বের মোট বাকি:</span>
+              <span class="font-mono" style="font-weight: 700;">৳ ${payment.previousDue.toLocaleString()}</span>
+            </div>` : ""}
+            <div style="display: flex; justify-content: space-between; margin-bottom: 5px; color: #047857; font-weight: 700;">
+              <span>জমা প্রদান:</span>
+              <span class="font-mono">- ৳ ${(payment.amount || 0).toLocaleString()}</span>
+            </div>
+            ${payment.remainingDue !== undefined ? `
+            <div style="display: flex; justify-content: space-between; border-top: 1px dashed #cbd5e1; padding-top: 6px; margin-top: 4px; font-weight: 900; color: ${payment.remainingDue > 0 ? "#b45309" : "#047857"}; font-size: 13px;">
+              <span>বর্তমান অবশিষ্ট বাকি:</span>
+              <span class="font-mono">৳ ${payment.remainingDue.toLocaleString()}</span>
+            </div>` : ""}
+          </div>
+
+          <div class="pdf-keep-together" style="display: flex; justify-content: space-between; margin-top: 34px; padding: 0 12px; font-size: 10px;">
+            <div style="text-align: center;">
+              <div style="border-top: 1px dashed #64748b; width: 140px; margin-bottom: 4px;"></div>
+              <span style="font-weight: 700; color: #475569;">গ্রাহকের স্বাক্ষর</span>
+            </div>
+            <div style="text-align: center;">
+              <div style="border-top: 1px dashed #64748b; width: 140px; margin-bottom: 4px;"></div>
+              <span style="font-weight: 700; color: #475569;">আদায়কারীর স্বাক্ষর</span>
+            </div>
+          </div>
+        </div>
+      `;
+
+      await exportHtmlToPdf(html, `Money_Receipt_${receiptNo}`, {
+        company: fullCompanyInfo,
+        padHeader: {
+          docType: "MONEY RECEIPT",
+          title: "বাকি আদায়ের মানি রিসিট",
+          subtitle: `রিসিট নং: ${receiptNo}`,
+          accentColor: "#059669",
+          metaRight: [
+            { label: "রিসিট নং", value: receiptNo },
+            { label: "তারিখ ও সময়", value: `${payment.date} ${payment.time || ""}`.trim() },
+            { label: "পেমেন্ট মাধ্যম", value: payment.paymentMethod || "Cash" },
+          ],
+        },
+        partyDetails: {
+          heading: "CUSTOMER DETAILS / গ্রাহকের তথ্য",
+          name: payment.customerName,
+          badge: payment.paymentMethod || "Cash",
+          accentColor: "#059669",
+          fields: [
+            { label: "মোবাইল", value: payment.customerPhone || "দেওয়া হয়নি", mono: true },
+            { label: "ঠিকানা", value: payment.customerAddress || "দেওয়া হয়নি" },
+            { label: "আদায়কৃত টাকা", value: `৳${(payment.amount || 0).toLocaleString()}`, highlight: "green", mono: true },
+            {
+              label: "বর্তমান বাকি",
+              value: payment.remainingDue !== undefined ? `৳${payment.remainingDue.toLocaleString()}` : "—",
+              highlight: (payment.remainingDue || 0) > 0 ? "amber" : "green",
+              mono: true,
+            },
+          ],
+        },
+      });
+    } catch (err) {
+      console.error("Failed to export money receipt PDF:", err);
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const handlePrintLedger = async () => {
+    if (!selectedCustomer) return;
+    let runningBalance = 0;
+    const rowsHtml = unifiedLedgerEntries.map((entry) => {
+      runningBalance += entry.dueImpact;
+      const isSale = entry.type === "sale";
+      return `
+        <tr style="border-bottom: 1px solid #e2e8f0; font-size: 11px;">
+          <td style="padding: 7px 8px; font-family: 'JetBrains Mono', monospace;">${escapePdfHtml(entry.date)}</td>
+          <td style="padding: 7px 8px; font-family: 'JetBrains Mono', monospace; font-weight: bold; color: ${isSale ? "#0f172a" : "#047857"};">${escapePdfHtml(entry.refNo)}</td>
+          <td style="padding: 7px 8px;">
+            <strong>${escapePdfHtml(entry.particulars)}</strong>
+            ${entry.method ? `<span style="display:block;color:#64748b;font-size:10px;">(${escapePdfHtml(entry.method)})</span>` : ""}
+          </td>
+          <td style="padding: 7px 8px; text-align: right; font-family: 'JetBrains Mono', monospace; font-weight: bold;">${entry.debit > 0 ? `৳${entry.debit.toLocaleString()}` : "—"}</td>
+          <td style="padding: 7px 8px; text-align: right; font-family: 'JetBrains Mono', monospace; font-weight: bold; color: #047857;">${entry.credit > 0 ? `৳${entry.credit.toLocaleString()}` : "—"}</td>
+          <td style="padding: 7px 8px; text-align: right; font-family: 'JetBrains Mono', monospace; font-weight: 800; color: ${runningBalance > 0 ? "#b45309" : "#047857"};">৳${runningBalance.toLocaleString()}</td>
+        </tr>
+      `;
+    }).join("");
+
+    const { headerHtml, footerHtml } = await buildPrintableCompanyBannerHtml(fullCompanyInfo, {
+      docBadge: "CUSTOMER STATEMENT",
+      subtitle: `গ্রাহক: ${selectedCustomer.name} • তারিখ: ${format(new Date(), "yyyy-MM-dd")}`,
+      accentColor: "#0284c7"
+    });
+
+    const html = `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>Customer Statement - ${escapePdfHtml(selectedCustomer.name)}</title>
+          <style>
+            @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap');
+            @page { margin: 12mm; }
+            body { font-family: 'Hind Siliguri', sans-serif; margin: 0 auto; max-width: 820px; padding: 16px; color: #0f172a; background: #ffffff; font-size: 12px; }
+            table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+            th { background: #0f172a; color: #ffffff; font-size: 10.5px; text-transform: uppercase; padding: 8px; text-align: left; }
+            .summary-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 12px 0 16px; }
+            .summary-card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px; text-align: center; background: #f8fafc; }
+          </style>
+        </head>
+        <body>
+          ${headerHtml}
+          <div style="border: 1px solid #bae6fd; background: #f0f9ff; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 11.5px;">
+            <div><strong>গ্রাহকের নাম:</strong> ${escapePdfHtml(selectedCustomer.name)}</div>
+            <div><strong>মোবাইল:</strong> ${escapePdfHtml(selectedCustomer.phone || "দেওয়া হয়নি")}</div>
+            <div><strong>ঠিকানা:</strong> ${escapePdfHtml(selectedCustomer.address || "দেওয়া হয়নি")}</div>
+          </div>
+          <div class="summary-grid">
+            <div class="summary-card"><div style="font-size:10px;color:#64748b;font-weight:700;">মোট কেনাকাটা</div><div style="font-size:14px;font-weight:900;font-family:'JetBrains Mono',monospace;">৳${(selectedCustomer.totalPurchases || 0).toLocaleString()}</div></div>
+            <div class="summary-card"><div style="font-size:10px;color:#065f46;font-weight:700;">মোট পরিশোধ</div><div style="font-size:14px;font-weight:900;color:#047857;font-family:'JetBrains Mono',monospace;">৳${(selectedCustomer.totalPaid || 0).toLocaleString()}</div></div>
+            <div class="summary-card"><div style="font-size:10px;color:#92400e;font-weight:700;">মোট ছাড়</div><div style="font-size:14px;font-weight:900;color:#b45309;font-family:'JetBrains Mono',monospace;">৳${(selectedCustomer.totalDiscount || 0).toLocaleString()}</div></div>
+            <div class="summary-card" style="background:#fff1f2;border-color:#fda4af;"><div style="font-size:10px;color:#9f1239;font-weight:800;">বর্তমান বাকি</div><div style="font-size:15px;font-weight:900;color:#e11d48;font-family:'JetBrains Mono',monospace;">৳${(selectedCustomer.totalDue || 0).toLocaleString()}</div></div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>তারিখ</th>
+                <th>ভাউচার / রিসিট</th>
+                <th>বিবরণ</th>
+                <th style="text-align:right;">ডেবিট (+বিল)</th>
+                <th style="text-align:right;">ক্রেডিট (-জমা)</th>
+                <th style="text-align:right;">অবশিষ্ট বকেয়া</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml || `<tr><td colspan="6" style="padding:16px;text-align:center;color:#94a3b8;">কোন লেনদেনের রেকর্ড পাওয়া যায়নি</td></tr>`}
+            </tbody>
+          </table>
+          <div style="display:flex;justify-content:space-between;margin-top:40px;padding:0 16px;font-size:10.5px;">
+            <div style="text-align:center;"><div style="border-top:1px dashed #64748b;width:150px;margin-bottom:4px;"></div><strong>গ্রাহকের স্বাক্ষর</strong></div>
+            <div style="text-align:center;"><div style="border-top:1px dashed #64748b;width:150px;margin-bottom:4px;"></div><strong>ম্যানেজার / হিসাব রক্ষক</strong></div>
+          </div>
+          ${footerHtml}
+          <script>window.onload = function() { window.print(); };</script>
+        </body>
+      </html>
+    `;
+    await printHtmlWithCompanyPad(html, `Statement - ${selectedCustomer.name}`);
   };
 
   const handleDownloadLedgerPdf = async () => {
@@ -988,11 +1466,7 @@ export default function CustomerLedger({
       `;
 
       await exportHtmlToPdf(html, `Statement_${selectedCustomer.name.replace(/\s+/g, "_")}`, {
-        company: {
-          companyName,
-          companyPhone,
-          companyAddress,
-        },
+        company: fullCompanyInfo,
         padHeader: {
           docType: "CUSTOMER STATEMENT",
           title: "গ্রাহকের পূর্ণাঙ্গ হিসাব খাতা ও স্টেটমেন্ট",
@@ -1019,7 +1493,6 @@ export default function CustomerLedger({
       });
     } catch (err) {
       console.error("PDF export error:", err);
-      alert("স্টেটমেন্ট পিডিএফ তৈরিতে সমস্যা হয়েছে।");
     } finally {
       setIsExportingPdf(false);
     }
@@ -1297,15 +1770,37 @@ export default function CustomerLedger({
 
                   {/* Primary Action Buttons */}
                   <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                    {/* Record Payment Button - Exactly matches user prompt! */}
+                    {/* New Purchase Button */}
+                    <button
+                      type="button"
+                      onClick={handleOpenNewPurchase}
+                      className="flex-1 sm:flex-initial px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer"
+                      title="এই কাস্টমারের নামে নতুন ক্রয় এন্ট্রি করুন"
+                    >
+                      <ShoppingBag className="w-3.5 h-3.5" />
+                      <span>+ নতুন ক্রয়</span>
+                    </button>
+
+                    {/* Record Payment Button */}
                     <button
                       type="button"
                       onClick={handleOpenRecordPayment}
-                      className="flex-1 sm:flex-initial px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer"
+                      className="flex-1 sm:flex-initial px-3.5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer"
                       title="বাকি আদায় / পেমেন্ট জমা করুন"
                     >
-                      <DollarSign className="w-4 h-4" />
-                      <span>Record Payment (বাকি আদায়)</span>
+                      <DollarSign className="w-3.5 h-3.5" />
+                      <span>বাকি আদায়</span>
+                    </button>
+
+                    {/* Print Statement */}
+                    <button
+                      type="button"
+                      onClick={handlePrintLedger}
+                      className="px-3.5 py-2.5 bg-white hover:bg-gray-100 text-gray-800 border border-gray-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition-all cursor-pointer"
+                      title="স্টেটমেন্ট প্রিন্ট করুন"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>প্রিন্ট</span>
                     </button>
 
                     {/* Statement PDF Download */}
@@ -1317,7 +1812,7 @@ export default function CustomerLedger({
                       title="লেজার স্টেটমেন্ট PDF ডাউনলোড করুন"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>{isExportingPdf ? "প্রস্তুত..." : "Statement PDF"}</span>
+                      <span>{isExportingPdf ? "প্রস্তুত..." : "PDF ডাউনলোড"}</span>
                     </button>
 
                     {/* Delete Customer Profile Button */}
@@ -1512,6 +2007,15 @@ export default function CustomerLedger({
                                           >
                                             <Printer className="w-3.5 h-3.5" />
                                           </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDownloadCollectionReceiptPdf(entry.rawItem as CustomerPayment)}
+                                            disabled={isExportingPdf}
+                                            className="p-1.5 text-gray-600 hover:text-gray-900 rounded-lg hover:bg-gray-100 cursor-pointer"
+                                            title="মানি রিসিট PDF ডাউনলোড করুন"
+                                          >
+                                            <Download className="w-3.5 h-3.5" />
+                                          </button>
                                           {isSuperAdmin && (
                                             <button
                                               type="button"
@@ -1532,6 +2036,15 @@ export default function CustomerLedger({
                                             title="স্লিপ ভাউচার প্রিন্ট করুন"
                                           >
                                             <Printer className="w-3.5 h-3.5" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDownloadSlipPdf(entry.rawItem as CounterSale)}
+                                            disabled={isExportingPdf}
+                                            className="p-1.5 text-gray-600 hover:text-gray-900 rounded-lg hover:bg-gray-100 cursor-pointer"
+                                            title="স্লিপ ভাউচার PDF ডাউনলোড করুন"
+                                          >
+                                            <Download className="w-3.5 h-3.5" />
                                           </button>
                                           {isSuperAdmin && (
                                             <button
@@ -1632,6 +2145,15 @@ export default function CustomerLedger({
                                   >
                                     <Printer className="w-3.5 h-3.5" />
                                   </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownloadSlipPdf(sale)}
+                                    disabled={isExportingPdf}
+                                    className="p-1.5 text-gray-600 hover:text-gray-900 rounded-lg hover:bg-gray-100 cursor-pointer"
+                                    title="স্লিপ ভাউচার PDF ডাউনলোড করুন"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                  </button>
                                   {isSuperAdmin && (
                                     <button
                                       type="button"
@@ -1713,6 +2235,15 @@ export default function CustomerLedger({
                                     title="রশিদ প্রিন্ট"
                                   >
                                     <Printer className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownloadCollectionReceiptPdf(p)}
+                                    disabled={isExportingPdf}
+                                    className="p-1.5 text-gray-600 hover:text-gray-900 rounded-lg hover:bg-gray-100 cursor-pointer"
+                                    title="রশিদ PDF ডাউনলোড"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
                                   </button>
                                   {isSuperAdmin && (
                                     <button
@@ -1936,19 +2467,28 @@ export default function CustomerLedger({
               </div>
             </div>
 
-            <div className="flex gap-2 pt-1">
+            <div className="flex flex-wrap gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => handlePrintCollectionReceipt(receiptToShow)}
-                className="flex-1 py-2.5 bg-gray-900 hover:bg-black text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                className="flex-1 min-w-[120px] py-2.5 bg-gray-900 hover:bg-black text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>রশিদ প্রিন্ট করুন</span>
+                <span>রশিদ প্রিন্ট</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownloadCollectionReceiptPdf(receiptToShow)}
+                disabled={isExportingPdf}
+                className="flex-1 min-w-[120px] py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{isExportingPdf ? "প্রস্তুত..." : "PDF ডাউনলোড"}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setReceiptToShow(null)}
-                className="px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold cursor-pointer"
+                className="w-full py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold cursor-pointer"
               >
                 বন্ধ করুন
               </button>
@@ -2211,6 +2751,307 @@ export default function CustomerLedger({
                 className="px-5 py-3 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold transition-all cursor-pointer"
               >
                 বাতিল
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* ================= MODAL 4: NEW PURCHASE FOR SELECTED DUE CUSTOMER (+ নতুন ক্রয়) ================= */}
+      {isNewPurchaseModalOpen && selectedCustomer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-2xs overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 border border-gray-200 shadow-2xl space-y-4 my-auto max-h-[92vh] overflow-y-auto animate-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs">
+                  <ShoppingBag className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-base text-gray-900">
+                    নতুন ক্রয় এন্ট্রি (New Purchase)
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    কাস্টমার: <strong className="text-gray-900">{selectedCustomer.name}</strong> • পূর্বের বাকি: <strong className="font-mono text-amber-800">৳{(selectedCustomer.totalDue || 0).toLocaleString()}</strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsNewPurchaseModalOpen(false)}
+                className="text-gray-400 hover:text-gray-700 text-sm font-bold p-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitNewPurchase} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">তারিখ (Date):</label>
+                  <input
+                    type="date"
+                    value={purchaseDate}
+                    onChange={e => setPurchaseDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-white rounded-xl border border-gray-300 text-xs font-mono font-bold text-gray-900 focus:outline-none focus:border-gray-900"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">পেমেন্ট মাধ্যম:</label>
+                  <select
+                    value={purchasePaymentMethod}
+                    onChange={e => setPurchasePaymentMethod(e.target.value)}
+                    className="w-full px-3 py-2 bg-white rounded-xl border border-gray-300 text-xs font-bold text-gray-900 focus:outline-none focus:border-gray-900 cursor-pointer"
+                  >
+                    <option value="Cash">ক্যাশ (Cash Drawer)</option>
+                    {banks.map(b => (
+                      <option key={b.id} value={b.name}>{b.name} (৳{b.balance.toLocaleString()})</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Slip Rows */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="font-black text-gray-800 uppercase text-[11px] tracking-wider">
+                    স্লিপ / পণ্যের হিসাব <span className="text-rose-500">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleAddPurchaseSlipRow}
+                    className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>আরও স্লিপ যোগ</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                  {purchaseSlips.map((slip, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-slate-50 p-2 rounded-xl border border-gray-200">
+                      <input
+                        type="text"
+                        placeholder={`#${idx + 1}`}
+                        value={slip.slipNo}
+                        onChange={e => setPurchaseSlips(prev => prev.map((row, i) => i === idx ? { ...row, slipNo: e.target.value } : row))}
+                        className="col-span-2 px-2 py-1.5 bg-white rounded-lg border border-gray-300 text-xs font-mono font-bold text-center text-gray-900"
+                      />
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder="টাকা ৳"
+                        value={slip.amount}
+                        onChange={e => setPurchaseSlips(prev => prev.map((row, i) => i === idx ? { ...row, amount: e.target.value } : row))}
+                        className="col-span-4 px-2.5 py-1.5 bg-white rounded-lg border border-gray-300 text-xs font-mono font-black text-gray-900"
+                        required={idx === 0}
+                      />
+                      <input
+                        type="text"
+                        placeholder="বিবরণ / কাপড়ের নাম..."
+                        value={slip.notes}
+                        onChange={e => setPurchaseSlips(prev => prev.map((row, i) => i === idx ? { ...row, notes: e.target.value } : row))}
+                        className="col-span-5 px-2.5 py-1.5 bg-white rounded-lg border border-gray-300 text-xs text-gray-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleRemovePurchaseSlipRow(idx)}
+                        disabled={purchaseSlips.length <= 1}
+                        className="col-span-1 p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg disabled:opacity-30 cursor-pointer flex justify-center"
+                        title="মুছুন"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Discount & Paid Amount */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">ছাড় / ডিসকাউন্ট (ঐচ্ছিক):</label>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPurchaseDiscountType(prev => prev === "amount" ? "percent" : "amount")}
+                      className="px-2.5 py-2 bg-gray-100 hover:bg-gray-200 border border-gray-300 rounded-xl font-black text-gray-800 cursor-pointer flex items-center gap-1"
+                      title="টাকা বা % পরিবর্তন করুন"
+                    >
+                      {purchaseDiscountType === "percent" ? <Percent className="w-3.5 h-3.5" /> : "৳"}
+                    </button>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      placeholder={purchaseDiscountType === "percent" ? "যেমন: 5%" : "0"}
+                      value={purchaseDiscountInput}
+                      onChange={e => setPurchaseDiscountInput(e.target.value)}
+                      className="flex-1 px-3 py-2 bg-white rounded-xl border border-gray-300 text-xs font-mono font-bold text-gray-900 focus:outline-none focus:border-gray-900"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-bold text-gray-700">আজ পরিশোধ (Paid Now):</label>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setPurchaseReceivedInput("0")}
+                        className="px-1.5 py-0.5 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded text-[10px] font-bold cursor-pointer"
+                      >
+                        ১০০% বাকি
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPurchaseReceivedInput(purchaseNetPayable.toString())}
+                        className="px-1.5 py-0.5 bg-emerald-100 hover:bg-emerald-200 text-emerald-900 rounded text-[10px] font-bold cursor-pointer"
+                      >
+                        ১০০% নগদ
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="0 (বাকি রাখলে 0 দিন)"
+                    value={purchaseReceivedInput}
+                    onChange={e => setPurchaseReceivedInput(e.target.value)}
+                    className="w-full px-3 py-2 bg-white rounded-xl border border-gray-300 text-xs font-mono font-black text-gray-900 focus:outline-none focus:border-gray-900"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">নোট / মন্তব্য (ঐচ্ছিক):</label>
+                <input
+                  type="text"
+                  placeholder="যেমন: চালান নং বা পরিশোধের তারিখ..."
+                  value={purchaseNotes}
+                  onChange={e => setPurchaseNotes(e.target.value)}
+                  className="w-full px-3 py-2 bg-white rounded-xl border border-gray-300 text-xs text-gray-900 focus:outline-none focus:border-gray-900"
+                />
+              </div>
+
+              {/* Live Summary Box */}
+              <div className="p-3.5 bg-slate-50 rounded-2xl border border-gray-200 space-y-1.5 text-xs">
+                <div className="flex justify-between text-gray-600">
+                  <span>পূর্বের বাকি:</span>
+                  <span className="font-mono font-bold">৳{(selectedCustomer.totalDue || 0).toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between text-gray-900 font-bold">
+                  <span>নতুন বিল (ছাড় বাদে):</span>
+                  <span className="font-mono">৳{purchaseNetPayable.toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between text-emerald-700 font-bold">
+                  <span>আজ পরিশোধ:</span>
+                  <span className="font-mono">- ৳{purchaseReceivedVal.toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between text-amber-800 font-bold">
+                  <span>এই বিলে বাকি:</span>
+                  <span className="font-mono">৳{purchaseDueVal.toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between font-black text-gray-900 border-t border-dashed border-gray-300 pt-1.5 text-sm">
+                  <span>সর্বমোট নতুন বাকি:</span>
+                  <span className="font-mono text-rose-600">
+                    ৳{((selectedCustomer.totalDue || 0) + purchaseDueVal).toLocaleString()}
+                  </span>
+                </div>
+              </div>
+
+              <div className="pt-1 flex gap-2">
+                <button
+                  type="submit"
+                  disabled={isSubmittingPurchase || purchaseTotalSlips <= 0}
+                  className="flex-1 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
+                >
+                  {isSubmittingPurchase ? "সংরক্ষণ হচ্ছে..." : "ক্রয় সংরক্ষণ ও ভাউচার তৈরি ✓"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsNewPurchaseModalOpen(false)}
+                  className="px-4 py-3 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  বাতিল
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL 5: PURCHASE VOUCHER CONFIRMATION (PRINT & PDF) ================= */}
+      {purchaseVoucherToShow && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-2xs">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-gray-200 shadow-2xl space-y-4 animate-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-base text-gray-900">নতুন ক্রয় সংরক্ষিত হয়েছে</h3>
+                  <p className="text-xs text-indigo-700 font-bold font-mono">{purchaseVoucherToShow.saleId}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPurchaseVoucherToShow(null)}
+                className="text-gray-400 hover:text-gray-600 text-sm font-bold p-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-4 bg-slate-50 rounded-2xl border border-gray-200 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-gray-500">গ্রাহক:</span>
+                <strong className="text-gray-900">{purchaseVoucherToShow.customerName}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">তারিখ:</span>
+                <span className="font-mono font-bold text-gray-800">{purchaseVoucherToShow.date}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">প্রদেয় বিল:</span>
+                <span className="font-mono font-black text-gray-900">৳{(purchaseVoucherToShow.netPayable ?? purchaseVoucherToShow.totalSlipsAmount).toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-emerald-700 font-bold">পরিশোধিত:</span>
+                <span className="font-mono font-bold text-emerald-700">৳{(purchaseVoucherToShow.receivedAmount || 0).toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between border-t border-dashed border-gray-300 pt-1.5">
+                <span className="text-amber-900 font-bold">বকেয়া বাকি:</span>
+                <span className="font-mono font-black text-amber-900">৳{(purchaseVoucherToShow.dueAmount || 0).toLocaleString()}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => handlePrintSlip(purchaseVoucherToShow)}
+                className="flex-1 min-w-[120px] py-2.5 bg-gray-900 hover:bg-black text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>ভাউচার প্রিন্ট</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownloadSlipPdf(purchaseVoucherToShow)}
+                disabled={isExportingPdf}
+                className="flex-1 min-w-[120px] py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{isExportingPdf ? "প্রস্তুত..." : "PDF ডাউনলোড"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPurchaseVoucherToShow(null)}
+                className="w-full py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                বন্ধ করুন
               </button>
             </div>
           </div>

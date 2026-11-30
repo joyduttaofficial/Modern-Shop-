@@ -11,12 +11,16 @@ import {
   Download,
   Eye,
   Trash2,
+  ChevronLeft,
+  ChevronRight,
+  Sparkles,
 } from "lucide-react";
-import { cn, compressReceiptImages } from "@/src/lib/utils";
+import { cn, compressHdPurchaseImages } from "@/src/lib/utils";
+import type { PurchasePdfAttachment } from "@/src/types";
 
-// Leave generous headroom below Firestore's 1 MiB (1,048,576 byte) document limit
-export const MAX_PURCHASE_ATTACHMENT_BYTES = 780 * 1024;
-const MAX_PHOTOS = 4;
+export const MAX_HD_PHOTOS = 20; // Supports 10+ HD photos (up to 20 per purchase)
+export const MAX_PDF_FILES = 10; // Supports 5+ PDFs (up to 10 per purchase)
+export const MAX_SINGLE_PDF_RAW_BYTES = 6 * 1024 * 1024; // 6 MB per PDF (chunked automatically)
 
 export function dataUrlToBlobUrl(dataUrl: string): string | null {
   try {
@@ -43,51 +47,71 @@ export function formatBytesCompact(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+    reader.onloadend = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      if (!result || !result.startsWith("data:")) {
+        reject(new Error(`Invalid file encoding for ${file.name}`));
+        return;
+      }
+      resolve(result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 interface PurchaseAttachmentUploaderProps {
   photos: string[];
-  pdfDataUrl: string;
-  pdfName: string;
-  onChange: (next: { photos: string[]; pdfDataUrl: string; pdfName: string }) => void;
+  pdfs: PurchasePdfAttachment[];
+  onChange: (next: { photos: string[]; pdfs: PurchasePdfAttachment[] }) => void;
   disabled?: boolean;
   compact?: boolean;
+  loadingAttachments?: boolean;
 }
 
 export default function PurchaseAttachmentUploader({
   photos,
-  pdfDataUrl,
-  pdfName,
+  pdfs,
   onChange,
   disabled = false,
   compact = false,
+  loadingAttachments = false,
 }: PurchaseAttachmentUploaderProps) {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
 
-  const [processing, setProcessing] = useState(false);
+  const [processingLabel, setProcessingLabel] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
-  const [previewPhotoSrc, setPreviewPhotoSrc] = useState<string | null>(null);
-  const [showPdfPreview, setShowPdfPreview] = useState(false);
+  const [previewPhotoIdx, setPreviewPhotoIdx] = useState<number | null>(null);
+  const [previewPdfItem, setPreviewPdfItem] = useState<PurchasePdfAttachment | null>(null);
 
-  const photosBytes = useMemo(
-    () => photos.reduce((sum, p) => sum + (p?.length || 0), 0),
-    [photos]
-  );
-  const pdfBytes = pdfDataUrl ? pdfDataUrl.length : 0;
-  const totalBytes = photosBytes + pdfBytes;
-
-  const pdfBlobUrl = useMemo(() => {
-    if (!pdfDataUrl) return null;
-    return dataUrlToBlobUrl(pdfDataUrl);
-  }, [pdfDataUrl]);
+  const pdfBlobUrls = useMemo(() => {
+    const map = new Map<string, string>();
+    pdfs.forEach((pdf) => {
+      const url = dataUrlToBlobUrl(pdf.dataUrl);
+      if (url) map.set(pdf.id, url);
+    });
+    return map;
+  }, [pdfs]);
 
   useEffect(() => {
     return () => {
-      if (pdfBlobUrl) {
-        URL.revokeObjectURL(pdfBlobUrl);
-      }
+      pdfBlobUrls.forEach((url) => URL.revokeObjectURL(url));
     };
-  }, [pdfBlobUrl]);
+  }, [pdfBlobUrls]);
+
+  const totalRawBytes = useMemo(() => {
+    const photoTotal = photos.reduce((sum, src) => sum + Math.floor((src?.length || 0) * 0.75), 0);
+    const pdfTotal = pdfs.reduce(
+      (sum, pdf) => sum + (pdf.sizeBytes || Math.floor((pdf.dataUrl?.length || 0) * 0.75)),
+      0
+    );
+    return photoTotal + pdfTotal;
+  }, [photos, pdfs]);
 
   const handlePhotoFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
@@ -95,133 +119,140 @@ export default function PurchaseAttachmentUploader({
     const files: File[] = Array.from(fileList);
     e.target.value = "";
 
-    const remainingByteBudget = Math.max(0, MAX_PURCHASE_ATTACHMENT_BYTES - pdfBytes);
-    if (remainingByteBudget < 40 * 1024) {
-      setStatusError(
-        "Attached PDF already uses most of the storage budget. Remove or use a smaller PDF before adding photos."
-      );
-      return;
-    }
-
-    setProcessing(true);
+    setProcessingLabel(`Optimizing ${files.length} HD photo(s)...`);
     setStatusError(null);
     try {
-      const { photos: updated, addedCount, skippedReason } = await compressReceiptImages(
+      const { photos: updated, addedCount, skippedReason } = await compressHdPurchaseImages(
         files,
         photos,
-        MAX_PHOTOS,
-        remainingByteBudget
+        MAX_HD_PHOTOS
       );
       if (addedCount > 0) {
         onChange({
           photos: updated,
-          pdfDataUrl,
-          pdfName,
+          pdfs,
         });
       }
       if (skippedReason) {
         setStatusError(skippedReason);
       }
     } catch (err) {
-      console.error("Failed to compress purchase invoice photos:", err);
-      setStatusError("Could not process selected photo(s). Please try another image.");
+      console.error("Failed to compress purchase HD invoice photos:", err);
+      setStatusError("Could not process selected HD photo(s). Please try valid image files.");
     } finally {
-      setProcessing(false);
+      setProcessingLabel(null);
     }
   };
 
-  const handlePdfSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handlePdfsSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const files: File[] = Array.from(fileList);
     e.target.value = "";
-    if (!file) return;
 
-    const isPdf =
-      file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-    if (!isPdf) {
-      setStatusError("Please select a valid PDF file (.pdf).");
+    if (pdfs.length >= MAX_PDF_FILES) {
+      setStatusError(`সর্বোচ্চ ${MAX_PDF_FILES} টি PDF ফাইল সংযুক্ত করা যাবে।`);
       return;
     }
 
-    const remainingByteBudget = Math.max(0, MAX_PURCHASE_ATTACHMENT_BYTES - photosBytes);
-    // Base64 expands raw bytes by ~4/3; check raw file size first for immediate feedback
-    const maxRawBytes = Math.floor(remainingByteBudget * 0.74);
-    if (file.size > maxRawBytes) {
-      setStatusError(
-        `PDF is too large (${formatBytesCompact(file.size)}). Max PDF size with current attachments is ~${formatBytesCompact(maxRawBytes)} so it saves safely to database.`
-      );
-      return;
-    }
-
-    setProcessing(true);
+    setProcessingLabel(`Preparing ${files.length} PDF file(s)...`);
     setStatusError(null);
-    const reader = new FileReader();
-    reader.onerror = () => {
-      setProcessing(false);
-      setStatusError("Failed to read PDF file. Please try again.");
-    };
-    reader.onloadend = () => {
-      setProcessing(false);
-      const result = typeof reader.result === "string" ? reader.result : "";
-      if (!result || !result.startsWith("data:")) {
-        setStatusError("Could not encode PDF file.");
-        return;
+
+    const added: PurchasePdfAttachment[] = [];
+    const errors: string[] = [];
+
+    for (const file of files) {
+      if (pdfs.length + added.length >= MAX_PDF_FILES) {
+        errors.push(`সর্বোচ্চ ${MAX_PDF_FILES} টি PDF সংযুক্ত করা যাবে।`);
+        break;
       }
-      if (photosBytes + result.length > MAX_PURCHASE_ATTACHMENT_BYTES) {
-        setStatusError(
-          `Encoded PDF exceeds save limit (${formatBytesCompact(MAX_PURCHASE_ATTACHMENT_BYTES)} total). Please choose a smaller PDF.`
+
+      const isPdf =
+        file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+      if (!isPdf) {
+        errors.push(`"${file.name}" সঠিক PDF ফাইল নয়।`);
+        continue;
+      }
+
+      if (file.size > MAX_SINGLE_PDF_RAW_BYTES) {
+        errors.push(
+          `"${file.name}" (${formatBytesCompact(file.size)}) ৬ MB সীমার চেয়ে বড়।`
         );
-        return;
+        continue;
       }
+
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        added.push({
+          id: `pdf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+          name: file.name || `invoice_${pdfs.length + added.length + 1}.pdf`,
+          dataUrl,
+          sizeBytes: file.size,
+        });
+      } catch {
+        errors.push(`"${file.name}" পড়া যায়নি।`);
+      }
+    }
+
+    setProcessingLabel(null);
+    if (added.length > 0) {
       onChange({
         photos,
-        pdfDataUrl: result,
-        pdfName: file.name || "invoice.pdf",
+        pdfs: [...pdfs, ...added],
       });
-    };
-    reader.readAsDataURL(file);
+    }
+    if (errors.length > 0) {
+      setStatusError(errors.join(" "));
+    }
   };
 
   const handleRemovePhoto = (index: number) => {
     setStatusError(null);
     onChange({
       photos: photos.filter((_, i) => i !== index),
-      pdfDataUrl,
-      pdfName,
+      pdfs,
     });
   };
 
-  const handleRemovePdf = () => {
+  const handleRemovePdf = (pdfId: string) => {
     setStatusError(null);
-    setShowPdfPreview(false);
+    if (previewPdfItem?.id === pdfId) {
+      setPreviewPdfItem(null);
+    }
     onChange({
       photos,
-      pdfDataUrl: "",
-      pdfName: "",
+      pdfs: pdfs.filter((item) => item.id !== pdfId),
     });
   };
 
-  const remainingPhotoSlots = Math.max(0, MAX_PHOTOS - photos.length);
+  const processing = Boolean(processingLabel) || loadingAttachments;
+  const remainingPhotoSlots = Math.max(0, MAX_HD_PHOTOS - photos.length);
+  const remainingPdfSlots = Math.max(0, MAX_PDF_FILES - pdfs.length);
+  const previewPhotoSrc =
+    previewPhotoIdx !== null && photos[previewPhotoIdx] ? photos[previewPhotoIdx] : null;
+  const previewPdfBlobUrl = previewPdfItem ? pdfBlobUrls.get(previewPdfItem.id) || null : null;
 
   return (
     <div
       className={cn(
-        "rounded-2xl border border-slate-200 bg-slate-50/70",
+        "rounded-2xl border border-slate-200 bg-slate-50/80",
         compact ? "p-3 space-y-2.5" : "p-3.5 space-y-3"
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <span className="block text-xs font-bold text-slate-800">
-            Invoice Photo &amp; PDF (Optional)
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+            <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+            HD Invoice Photos (10+) &amp; Multi-PDF (5+)
           </span>
-          <span className="text-[11px] text-slate-500">
-            Attach photo(s) or PDF invoice — auto-optimized for reliable saving
+          <span className="block text-[11px] text-slate-500">
+            Up to {MAX_HD_PHOTOS} HD photos (1920px crisp) &amp; {MAX_PDF_FILES} PDFs — auto-chunked cloud save
           </span>
         </div>
-        {(photos.length > 0 || pdfDataUrl) && (
+        {(photos.length > 0 || pdfs.length > 0) && (
           <span className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200">
             <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-            {formatBytesCompact(totalBytes)} / {formatBytesCompact(MAX_PURCHASE_ATTACHMENT_BYTES)}
+            {photos.length} HD • {pdfs.length} PDF ({formatBytesCompact(totalRawBytes)})
           </span>
         )}
       </div>
@@ -249,12 +280,13 @@ export default function PurchaseAttachmentUploader({
         ref={pdfInputRef}
         type="file"
         accept="application/pdf,.pdf"
-        disabled={disabled || processing}
-        onChange={handlePdfSelected}
+        multiple
+        disabled={disabled || processing || remainingPdfSlots === 0}
+        onChange={handlePdfsSelected}
         className="hidden"
       />
 
-      {/* Upload Action Buttons */}
+      {/* Upload Action Buttons — preserves button:nth-of-type(2) as Add HD Photo */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
         <button
           type="button"
@@ -267,14 +299,14 @@ export default function PurchaseAttachmentUploader({
           ) : (
             <Camera className="w-3.5 h-3.5 text-sky-600" />
           )}
-          <span>Camera Photo</span>
+          <span>Camera HD</span>
         </button>
 
         <button
           type="button"
           disabled={disabled || processing || remainingPhotoSlots === 0}
           onClick={() => photoInputRef.current?.click()}
-          className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs py-2 px-2.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          className="flex items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-800 font-bold text-xs py-2 px-2.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-2xs"
         >
           {processing ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
@@ -282,17 +314,17 @@ export default function PurchaseAttachmentUploader({
             <ImagePlus className="w-3.5 h-3.5 text-indigo-600" />
           )}
           <span>
-            Add Photo ({photos.length}/{MAX_PHOTOS})
+            Add HD Photo ({photos.length}/{MAX_HD_PHOTOS})
           </span>
         </button>
 
         <button
           type="button"
-          disabled={disabled || processing}
+          disabled={disabled || processing || remainingPdfSlots === 0}
           onClick={() => pdfInputRef.current?.click()}
           className={cn(
             "flex items-center justify-center gap-1.5 rounded-xl border font-bold text-xs py-2 px-2.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-            pdfDataUrl
+            pdfs.length > 0
               ? "border-rose-300 bg-rose-50/70 hover:bg-rose-100/70 text-rose-800"
               : "border-rose-200 bg-white hover:bg-rose-50 text-rose-700"
           )}
@@ -302,9 +334,25 @@ export default function PurchaseAttachmentUploader({
           ) : (
             <FileText className="w-3.5 h-3.5 text-rose-600" />
           )}
-          <span>{pdfDataUrl ? "Replace PDF" : "Upload PDF"}</span>
+          <span>
+            Add PDFs ({pdfs.length}/{MAX_PDF_FILES})
+          </span>
         </button>
       </div>
+
+      {processingLabel && (
+        <div className="flex items-center gap-2 rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-2 text-[11px] font-bold text-indigo-800">
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 shrink-0" />
+          <span>{processingLabel}</span>
+        </div>
+      )}
+
+      {loadingAttachments && (
+        <div className="flex items-center gap-2 rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-600">
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 shrink-0" />
+          <span>Loading stored HD photos &amp; PDFs...</span>
+        </div>
+      )}
 
       {statusError && (
         <div className="flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] font-semibold text-amber-800">
@@ -313,125 +361,189 @@ export default function PurchaseAttachmentUploader({
         </div>
       )}
 
-      {/* Photo Thumbnails */}
+      {/* HD Photo Thumbnails Grid */}
       {photos.length > 0 && (
-        <div className="grid grid-cols-4 gap-2 pt-0.5">
-          {photos.map((src, idx) => (
-            <div
-              key={`${idx}-${src.slice(-16)}`}
-              className="group relative aspect-square rounded-xl overflow-hidden border border-slate-200 bg-white shadow-2xs"
-            >
-              <img
-                src={src}
-                alt={`Invoice Photo #${idx + 1}`}
-                onClick={() => setPreviewPhotoSrc(src)}
-                className="w-full h-full object-cover cursor-zoom-in transition-transform group-hover:scale-105"
-              />
-              <button
-                type="button"
-                onClick={() => setPreviewPhotoSrc(src)}
-                title="Zoom Photo"
-                className="absolute bottom-1 right-1 rounded bg-white/90 p-1 text-slate-700 opacity-0 group-hover:opacity-100 transition-opacity shadow-xs cursor-pointer"
-              >
-                <ZoomIn className="w-3 h-3" />
-              </button>
-              {!disabled && (
-                <button
-                  type="button"
-                  onClick={() => handleRemovePhoto(idx)}
-                  title="Remove Photo"
-                  className="absolute top-1 right-1 rounded-full bg-red-600 hover:bg-red-700 text-white p-0.5 shadow-sm cursor-pointer"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Attached PDF Card */}
-      {pdfDataUrl && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-white px-3 py-2 shadow-2xs">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-rose-50 border border-rose-100 flex items-center justify-center shrink-0">
-              <FileText className="w-4 h-4 text-rose-600" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-slate-800 truncate">
-                {pdfName || "invoice.pdf"}
-              </p>
-              <p className="text-[10px] font-semibold text-slate-400">
-                PDF Attached • {formatBytesCompact(Math.floor(pdfBytes * 0.75))}
-              </p>
-            </div>
+        <div className="space-y-1.5 pt-0.5">
+          <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+            <span>HD Photos ({photos.length})</span>
+            <span>Click any photo to zoom HD</span>
           </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {pdfBlobUrl && (
-              <>
+          <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
+            {photos.map((src, idx) => (
+              <div
+                key={`${idx}-${src.slice(-16)}`}
+                className="group relative aspect-square rounded-xl overflow-hidden border border-slate-200 bg-white shadow-2xs"
+              >
+                <img
+                  src={src}
+                  alt={`HD Invoice Photo #${idx + 1}`}
+                  onClick={() => setPreviewPhotoIdx(idx)}
+                  className="w-full h-full object-cover cursor-zoom-in transition-transform group-hover:scale-105"
+                />
+                <span className="absolute bottom-1 left-1 rounded bg-slate-900/75 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                  #{idx + 1}
+                </span>
                 <button
                   type="button"
-                  onClick={() => setShowPdfPreview(true)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-100 hover:bg-slate-200 px-2 py-1 text-[11px] font-bold text-slate-700 cursor-pointer"
-                  title="Preview PDF"
+                  onClick={() => setPreviewPhotoIdx(idx)}
+                  title="Zoom HD Photo"
+                  className="absolute bottom-1 right-1 rounded bg-white/90 p-1 text-slate-700 opacity-0 group-hover:opacity-100 transition-opacity shadow-xs cursor-pointer"
                 >
-                  <Eye className="w-3 h-3" /> Preview
+                  <ZoomIn className="w-3 h-3" />
                 </button>
-                <a
-                  href={pdfBlobUrl}
-                  download={pdfName || "invoice.pdf"}
-                  className="inline-flex items-center gap-1 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 px-2 py-1 text-[11px] font-bold text-sky-700"
-                  title="Download PDF"
-                >
-                  <Download className="w-3 h-3" />
-                </a>
-              </>
-            )}
-            {!disabled && (
-              <button
-                type="button"
-                onClick={handleRemovePdf}
-                className="inline-flex items-center rounded-lg bg-red-50 hover:bg-red-100 p-1.5 text-red-600 cursor-pointer"
-                title="Remove PDF"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
+                {!disabled && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemovePhoto(idx)}
+                    title="Remove Photo"
+                    className="absolute top-1 right-1 rounded-full bg-red-600 hover:bg-red-700 text-white p-0.5 shadow-sm cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
         </div>
       )}
 
-      {/* Photo Lightbox */}
-      {previewPhotoSrc && (
+      {/* Multi-PDF Cards List */}
+      {pdfs.length > 0 && (
+        <div className="space-y-1.5 pt-0.5">
+          <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-rose-600">
+            <span>Attached PDFs ({pdfs.length})</span>
+            <span>Max {MAX_PDF_FILES} PDFs</span>
+          </div>
+          <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+            {pdfs.map((pdf, idx) => {
+              const blobUrl = pdfBlobUrls.get(pdf.id);
+              const byteEstimate =
+                pdf.sizeBytes || Math.floor((pdf.dataUrl?.length || 0) * 0.75);
+              return (
+                <div
+                  key={pdf.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-white px-3 py-2 shadow-2xs"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-rose-50 border border-rose-100 flex items-center justify-center shrink-0">
+                      <FileText className="w-4 h-4 text-rose-600" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-800 truncate">
+                        {idx + 1}. {pdf.name || `invoice_${idx + 1}.pdf`}
+                      </p>
+                      <p className="text-[10px] font-semibold text-slate-400">
+                        PDF Document • {formatBytesCompact(byteEstimate)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {blobUrl && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewPdfItem(pdf)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-slate-100 hover:bg-slate-200 px-2 py-1 text-[11px] font-bold text-slate-700 cursor-pointer"
+                          title="Preview PDF"
+                        >
+                          <Eye className="w-3 h-3" /> Preview
+                        </button>
+                        <a
+                          href={blobUrl}
+                          download={pdf.name || `invoice_${idx + 1}.pdf`}
+                          className="inline-flex items-center gap-1 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 px-2 py-1 text-[11px] font-bold text-sky-700"
+                          title="Download PDF"
+                        >
+                          <Download className="w-3 h-3" />
+                        </a>
+                      </>
+                    )}
+                    {!disabled && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemovePdf(pdf.id)}
+                        className="inline-flex items-center rounded-lg bg-red-50 hover:bg-red-100 p-1.5 text-red-600 cursor-pointer"
+                        title="Remove PDF"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* HD Photo Lightbox with Next / Prev & Download */}
+      {previewPhotoSrc && previewPhotoIdx !== null && (
         <div
-          onClick={() => setPreviewPhotoSrc(null)}
-          className="fixed inset-0 z-[70] bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewPhotoIdx(null)}
+          className="fixed inset-0 z-[70] bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="relative max-w-2xl w-full bg-white rounded-2xl p-3 shadow-2xl"
+            className="relative max-w-3xl w-full bg-white rounded-2xl p-3 shadow-2xl space-y-2.5"
           >
-            <button
-              type="button"
-              onClick={() => setPreviewPhotoSrc(null)}
-              className="absolute -top-3 -right-3 rounded-full bg-slate-900 text-white p-1.5 shadow-lg hover:bg-red-600 transition-colors cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-            <img
-              src={previewPhotoSrc}
-              alt="Invoice Preview"
-              className="w-full max-h-[78vh] object-contain rounded-xl bg-slate-50"
-            />
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-extrabold text-slate-700">
+                HD Invoice Photo #{previewPhotoIdx + 1} of {photos.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={previewPhotoSrc}
+                  download={`invoice_hd_photo_${previewPhotoIdx + 1}.jpg`}
+                  className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white px-2.5 py-1 text-[11px] font-bold"
+                >
+                  <Download className="w-3.5 h-3.5" /> Save HD
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewPhotoIdx(null)}
+                  className="rounded-lg bg-slate-900 text-white p-1.5 hover:bg-red-600 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="relative flex items-center justify-center bg-slate-50 rounded-xl overflow-hidden">
+              <img
+                src={previewPhotoSrc}
+                alt={`HD Invoice Preview #${previewPhotoIdx + 1}`}
+                className="w-full max-h-[76vh] object-contain"
+              />
+              {photos.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewPhotoIdx((previewPhotoIdx - 1 + photos.length) % photos.length)
+                    }
+                    className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full bg-slate-900/75 hover:bg-slate-900 text-white p-2 shadow-lg cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPhotoIdx((previewPhotoIdx + 1) % photos.length)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-slate-900/75 hover:bg-slate-900 text-white p-2 shadow-lg cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}
 
       {/* PDF Inline Preview Modal */}
-      {showPdfPreview && pdfBlobUrl && (
+      {previewPdfItem && previewPdfBlobUrl && (
         <div
-          onClick={() => setShowPdfPreview(false)}
+          onClick={() => setPreviewPdfItem(null)}
           className="fixed inset-0 z-[70] bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div
@@ -442,20 +554,20 @@ export default function PurchaseAttachmentUploader({
               <div className="flex items-center gap-2 min-w-0">
                 <FileText className="w-4 h-4 text-rose-600 shrink-0" />
                 <span className="text-xs font-bold text-slate-800 truncate">
-                  {pdfName || "Invoice PDF"}
+                  {previewPdfItem.name || "Invoice PDF"}
                 </span>
               </div>
               <div className="flex items-center gap-2">
                 <a
-                  href={pdfBlobUrl}
-                  download={pdfName || "invoice.pdf"}
+                  href={previewPdfBlobUrl}
+                  download={previewPdfItem.name || "invoice.pdf"}
                   className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white px-3 py-1.5 text-xs font-bold"
                 >
                   <Download className="w-3.5 h-3.5" /> Download
                 </a>
                 <button
                   type="button"
-                  onClick={() => setShowPdfPreview(false)}
+                  onClick={() => setPreviewPdfItem(null)}
                   className="rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 p-1.5 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -463,8 +575,8 @@ export default function PurchaseAttachmentUploader({
               </div>
             </div>
             <iframe
-              src={pdfBlobUrl}
-              title={pdfName || "Invoice PDF Preview"}
+              src={previewPdfBlobUrl}
+              title={previewPdfItem.name || "Invoice PDF Preview"}
               className="w-full flex-1 bg-slate-100"
             />
           </div>

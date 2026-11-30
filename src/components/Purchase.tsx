@@ -16,7 +16,7 @@ import { exportHtmlToPdf, escapePdfHtml } from "@/src/lib/pdfExport";
 import YearMonthFilter from "@/src/components/YearMonthFilter";
 import { computeTopCategories } from "@/src/lib/categoryRanking";
 import BarcodeDisplay from "@/src/components/BarcodeDisplay";
-import { generateUniqueBarcode, printBarcodeLabels, PrintableBarcodeLabelItem } from "@/src/lib/barcode";
+import { generateUniqueBarcode, encodePriceToAlphabetCode, printBarcodeLabels, PrintableBarcodeLabelItem } from "@/src/lib/barcode";
 import { calculatePurchaseItemPricing, round2 } from "@/src/lib/pricingAndMeasure";
 import {
   savePurchaseAttachments,
@@ -83,7 +83,7 @@ export default function Purchase({
     return used;
   };
 
-  const recomputePurchaseItemRow = (item: PurchaseItem): PurchaseItem => {
+  const recomputePurchaseItemRow = (item: PurchaseItem, options?: { syncBarcode?: boolean; prevSellingPrice?: number }): PurchaseItem => {
     const pricing = calculatePurchaseItemPricing({
       quantity: Number(item.quantity) || 0,
       unitPrice: Number(item.unitPrice) || 0,
@@ -92,8 +92,20 @@ export default function Purchase({
       profitType: item.profitType || "percent",
       profitValue: Number(item.profitValue) || 0,
     });
+
+    let nextBarcode = item.barcode;
+    if (options?.syncBarcode) {
+      const currentTrimmed = (item.barcode || "").trim();
+      const prevExpected = encodePriceToAlphabetCode(options.prevSellingPrice ?? item.sellingPrice ?? 0);
+      const isLegacyNumeric = /^26\d{8}$/.test(currentTrimmed);
+      if (!currentTrimmed || currentTrimmed === prevExpected || isLegacyNumeric) {
+        nextBarcode = encodePriceToAlphabetCode(pricing.sellingPrice);
+      }
+    }
+
     return {
       ...item,
+      barcode: nextBarcode,
       totalAmount: pricing.baseTotal,
       transportCostType: pricing.transportType,
       transportCostValue: pricing.transportValue,
@@ -108,7 +120,6 @@ export default function Purchase({
   };
 
   const handleAddRow = () => {
-    const newBarcode = generateUniqueBarcode(collectExistingBarcodes());
     setPurchaseItems([
       ...purchaseItems,
       recomputePurchaseItemRow({
@@ -119,12 +130,12 @@ export default function Purchase({
         quantity: 1,
         unitPrice: 0,
         totalAmount: 0,
-        barcode: newBarcode,
+        barcode: "",
         transportCostType: "amount",
         transportCostValue: 0,
         profitType: "percent",
         profitValue: 0,
-      })
+      }, { syncBarcode: true, prevSellingPrice: 0 })
     ]);
   };
 
@@ -134,8 +145,10 @@ export default function Purchase({
 
   const handleRowChange = (index: number, field: keyof PurchaseItem, value: any) => {
     const updated = [...purchaseItems];
+    const prevItem = updated[index];
+    const prevSellingPrice = prevItem.sellingPrice || 0;
     let nextItem: PurchaseItem = {
-      ...updated[index],
+      ...prevItem,
       [field]: value
     };
 
@@ -145,7 +158,9 @@ export default function Purchase({
         (p) => p.name.trim().toLowerCase() === String(value || "").trim().toLowerCase()
       );
       if (matchedProd) {
-        if (matchedProd.barcode) nextItem.barcode = matchedProd.barcode;
+        if (matchedProd.barcode && !/^26\d{8}$/.test(matchedProd.barcode.trim())) {
+          nextItem.barcode = matchedProd.barcode;
+        }
         if (!nextItem.category && matchedProd.category) nextItem.category = matchedProd.category;
         if (!nextItem.subCategory && matchedProd.subCategory) nextItem.subCategory = matchedProd.subCategory;
         if (matchedProd.unit) nextItem.unit = matchedProd.unit as PurchaseItem["unit"];
@@ -163,14 +178,19 @@ export default function Purchase({
       }
     }
 
-    updated[index] = recomputePurchaseItemRow(nextItem);
+    updated[index] = recomputePurchaseItemRow(nextItem, {
+      syncBarcode: field !== "barcode",
+      prevSellingPrice,
+    });
     setPurchaseItems(updated);
   };
 
   // Allow user to directly type Selling Price on a purchase item and back-calculate profit ৳
   const handleDirectSellingPriceChange = (index: number, newSellingRaw: string) => {
     const updated = [...purchaseItems];
-    const current = recomputePurchaseItemRow(updated[index]);
+    const prevItem = updated[index];
+    const prevSellingPrice = prevItem.sellingPrice || 0;
+    const current = recomputePurchaseItemRow(prevItem);
     const landed = current.landedUnitCost || 0;
     const desiredSell = Math.max(0, parseFloat(newSellingRaw) || 0);
     const diffProfit = round2(Math.max(0, desiredSell - landed));
@@ -178,15 +198,20 @@ export default function Purchase({
       ...current,
       profitType: "amount",
       profitValue: diffProfit,
+    }, {
+      syncBarcode: true,
+      prevSellingPrice,
     });
     setPurchaseItems(updated);
   };
 
   const handleRegenerateRowBarcode = (index: number) => {
     const updated = [...purchaseItems];
+    const computed = recomputePurchaseItemRow(updated[index]);
+    const priceAlphaCode = encodePriceToAlphabetCode(computed.sellingPrice || 0);
     updated[index] = {
-      ...updated[index],
-      barcode: generateUniqueBarcode(collectExistingBarcodes(index)),
+      ...computed,
+      barcode: priceAlphaCode || generateUniqueBarcode(collectExistingBarcodes(index)),
     };
     setPurchaseItems(updated);
   };
@@ -621,18 +646,20 @@ export default function Purchase({
       const usedBarcodes = new Set<string>(products.map((p) => p.barcode || "").filter(Boolean));
       const normalizedValidItems: PurchaseItem[] = rawValidItems.map((raw) => {
         const trimmedName = raw.productName.trim();
+        const recomputed = recomputePurchaseItemRow(raw);
         const existingProd = products.find(
           (p) =>
             (raw.barcode && p.barcode === raw.barcode) ||
             p.name.trim().toLowerCase() === trimmedName.toLowerCase()
         );
-        let assignedBarcode = (raw.barcode || existingProd?.barcode || "").trim();
+        const priceAlphaCode = encodePriceToAlphabetCode(recomputed.sellingPrice || 0);
+        let assignedBarcode = (raw.barcode || priceAlphaCode || existingProd?.barcode || "").trim();
         if (!assignedBarcode) {
           assignedBarcode = generateUniqueBarcode(usedBarcodes);
         }
         usedBarcodes.add(assignedBarcode);
         return {
-          ...recomputePurchaseItemRow(raw),
+          ...recomputed,
           productName: trimmedName,
           barcode: assignedBarcode,
         };
@@ -714,7 +741,7 @@ export default function Purchase({
             const productData = productDoc.data();
             const currentStock = productData.stock || 0;
             const newStock = currentStock + addedQty;
-            const finalBarcode = productData.barcode || itemBarcode;
+            const finalBarcode = itemBarcode || productData.barcode;
             const newTotalValue = round2(newStock * landedUnitCostVal);
             
             await updateDoc(doc(db, "products", productId), cleanFirestoreData({
@@ -1901,17 +1928,17 @@ export default function Purchase({
                                     </span>
                                   </div>
 
-                                  {/* Auto-Generated Barcode */}
+                                  {/* Auto-Generated Price-Alphabet Barcode */}
                                   <div className="md:col-span-3 space-y-1">
                                     <div className="flex items-center justify-between">
                                       <label className="text-[10px] font-black text-slate-600 uppercase flex items-center gap-1">
-                                        <QrCode className="w-3 h-3" /> অটো বারকোড
+                                        <QrCode className="w-3 h-3" /> অটো বারকোড (আলফাবেট)
                                       </label>
                                       <button
                                         type="button"
                                         onClick={() => handleRegenerateRowBarcode(index)}
                                         className="text-[10px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-0.5 cursor-pointer"
-                                        title="নতুন বারকোড তৈরি করুন"
+                                        title="দাম অনুযায়ী আলফাবেট বারকোড তৈরি করুন"
                                       >
                                         <RefreshCw className="w-3 h-3" /> নতুন
                                       </button>
@@ -1920,12 +1947,17 @@ export default function Purchase({
                                       type="text"
                                       value={item.barcode || ""}
                                       onChange={(e) => handleRowChange(index, "barcode", e.target.value)}
-                                      placeholder="Auto barcode"
-                                      className="w-full p-2 text-xs font-mono font-bold rounded-lg border border-slate-200 bg-white"
+                                      placeholder="দাম দিলে অটো কোড হবে"
+                                      className="w-full p-2 text-xs font-mono font-bold tracking-wider uppercase rounded-lg border border-slate-200 bg-white"
                                     />
+                                    {pricing.sellingPrice > 0 && (
+                                      <div className="text-[10px] font-mono text-indigo-700 font-bold">
+                                        ৳{pricing.sellingPrice} → {encodePriceToAlphabetCode(pricing.sellingPrice)}
+                                      </div>
+                                    )}
                                     {item.barcode && (
                                       <div className="pt-0.5 flex items-center justify-between gap-2">
-                                        <BarcodeDisplay code={item.barcode} height={22} showText={false} className="px-1.5 py-0.5" />
+                                        <BarcodeDisplay code={item.barcode} height={24} showText={true} className="px-1.5 py-0.5" />
                                         <button
                                           type="button"
                                           onClick={() =>

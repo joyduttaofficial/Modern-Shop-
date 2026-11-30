@@ -22,6 +22,73 @@ const CODE128_PATTERNS: readonly string[] = [
 ];
 
 /**
+ * Shop price cipher mapping:
+ * 1=B, 2=I, 3=S, 4=H, 5=W, 6=O, 7=N, 8=A, 9=T, 0=X
+ */
+export const PRICE_CIPHER_DIGITS: Readonly<Record<string, string>> = {
+  "1": "B",
+  "2": "I",
+  "3": "S",
+  "4": "H",
+  "5": "W",
+  "6": "O",
+  "7": "N",
+  "8": "A",
+  "9": "T",
+  "0": "X",
+};
+
+export const CIPHER_TO_DIGIT: Readonly<Record<string, string>> = {
+  B: "1",
+  I: "2",
+  S: "3",
+  H: "4",
+  W: "5",
+  O: "6",
+  N: "7",
+  A: "8",
+  T: "9",
+  X: "0",
+};
+
+/**
+ * Converts a numeric product price into the exact BISHWONATX alphabet barcode code.
+ * Example: 450 -> "HWX", 1250 -> "BIWX", 1234567890 -> "BISHWONATX".
+ */
+export function encodePriceToAlphabetCode(price: number | string | null | undefined): string {
+  const num = typeof price === "number" ? price : parseFloat(String(price ?? ""));
+  if (!Number.isFinite(num) || num <= 0) {
+    return "";
+  }
+  const rounded = Math.round(num * 100) / 100;
+  const numericStr = Number.isInteger(rounded) ? String(rounded) : String(rounded);
+  return numericStr
+    .split("")
+    .map((ch) => PRICE_CIPHER_DIGITS[ch] ?? ch)
+    .join("");
+}
+
+/**
+ * Decodes an alphabet price code back into its numeric value (returns null if invalid).
+ */
+export function decodeAlphabetCodeToPrice(code: string | null | undefined): number | null {
+  const raw = (code || "").trim().toUpperCase();
+  if (!raw) return null;
+  let numericStr = "";
+  for (const ch of raw) {
+    if (CIPHER_TO_DIGIT[ch] !== undefined) {
+      numericStr += CIPHER_TO_DIGIT[ch];
+    } else if (ch === ".") {
+      numericStr += ".";
+    } else {
+      return null;
+    }
+  }
+  const parsed = Number(numericStr);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
  * Generates a unique, scanner-friendly 10-digit numeric Code 128B barcode.
  * Prefix '26' matches store year 2026+ internal SKU standard.
  */

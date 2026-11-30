@@ -162,14 +162,26 @@ export interface SupplierTransaction {
   createdAt: string;
 }
 
+export type PricingAdjustmentMode = "amount" | "percent";
+
 export interface PurchaseItem {
   productName: string;
   category: string;
   subCategory: string;
   unit: "Yard" | "Meter" | "Roll" | "Piece" | "Pair" | "Dozen";
   quantity: number;
-  unitPrice: number;
-  totalAmount: number;
+  unitPrice: number; // Base purchase rate per unit
+  totalAmount: number; // Base line purchase total (quantity * unitPrice)
+  barcode?: string;
+  transportCostType?: PricingAdjustmentMode;
+  transportCostValue?: number; // Per-unit ৳ or % of unitPrice
+  transportPerUnit?: number;
+  landedUnitCost?: number; // unitPrice + transportPerUnit
+  profitType?: PricingAdjustmentMode;
+  profitValue?: number; // Per-unit ৳ or % of landedUnitCost
+  profitPerUnit?: number;
+  sellingPrice?: number; // landedUnitCost + profitPerUnit
+  profitTotal?: number; // quantity * profitPerUnit
 }
 
 export interface Product {
@@ -179,8 +191,17 @@ export interface Product {
   subCategory: string;
   unit: string;
   stock: number;
-  lastPurchasePrice: number;
-  totalPurchaseValue: number; // calculated as stock * lastPurchasePrice or similar
+  lastPurchasePrice: number; // Base purchase rate
+  totalPurchaseValue: number; // calculated as stock * (landedCostPrice || lastPurchasePrice)
+  barcode?: string;
+  transportCostType?: PricingAdjustmentMode;
+  transportCostValue?: number;
+  transportCostPerUnit?: number;
+  landedCostPrice?: number; // Base purchase + transport per unit
+  profitType?: PricingAdjustmentMode;
+  profitValue?: number;
+  profitPerUnit?: number;
+  sellingPrice?: number; // Auto-calculated selling price per unit/yard
   createdAt: string;
   updatedAt: string;
   minStock?: number;
@@ -241,6 +262,10 @@ export interface PurchaseModel {
   hdPhotoCount?: number; // quick count badge for list view
   pdfCount?: number; // quick count badge for list view
   items?: PurchaseItem[]; // itemized purchase entries
+  baseItemsTotal?: number;
+  transportCostTotal?: number;
+  expectedSellingTotal?: number;
+  expectedProfitTotal?: number;
   createdAt: string;
 }
 
@@ -248,6 +273,28 @@ export interface SlipItem {
   slipNo: number;
   amount: number;
   notes?: string;
+}
+
+export interface CounterSaleItem {
+  id?: string;
+  productId: string;
+  productName: string;
+  barcode?: string;
+  category?: string;
+  subCategory?: string;
+  unit: string;
+  measureMode: "cloth" | "unit";
+  yards?: number;
+  gira?: number;
+  effectiveQty: number;
+  basePurchaseCost?: number;
+  unitCost: number; // Landed cost per unit/yard
+  defaultSellingRate: number; // Suggested 1-yard/unit selling price from inventory
+  sellingRate: number; // Actual charged rate per yard/unit (equal or higher)
+  lineTotal: number;
+  lineCost: number;
+  lineProfit: number;
+  formattedMeasure?: string;
 }
 
 export interface CounterSale {
@@ -258,8 +305,12 @@ export interface CounterSale {
   dateTime: string; // ISO date-time string
   date: string; // YYYY-MM-DD
   time: string; // HH:mm:ss
+  saleMode?: "slip" | "barcode_cloth";
   slips: SlipItem[];
+  soldItems?: CounterSaleItem[];
   totalSlipsAmount: number;
+  totalCost?: number;
+  totalProfit?: number;
   discountType?: "amount" | "percent"; // Discount mode (ফিক্সড টাকা বা শতকরা %)
   discountPercent?: number; // e.g. 5 for 5%
   discountAmount?: number; // Discount subtracted from total (টোটাল থেকে মাইনাস)

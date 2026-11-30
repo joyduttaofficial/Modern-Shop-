@@ -129,6 +129,7 @@ export default function Dashboard({
     todayDiscount: 0,
     todayNetPayable: 0,
     todayDue: 0,
+    todayProfit: 0,
     todayCount: 0,
     todayEqualCount: 0,
     todayDueCount: 0,
@@ -137,6 +138,7 @@ export default function Dashboard({
     totalDiscount: 0,
     totalNetPayable: 0,
     totalDue: 0,
+    totalProfit: 0,
     totalCount: 0
   });
 
@@ -151,6 +153,41 @@ export default function Dashboard({
       // 1. Delete counterSales document from Firestore
       await deleteDoc(doc(db, "counterSales", sale.id));
       setRawCounterSales(prev => prev.filter(c => c.id !== sale.id));
+
+      // 1b. Restore inventory stock & clean stockLedger entries if soldItems exist
+      if (Array.isArray(sale.soldItems) && sale.soldItems.length > 0) {
+        for (const item of sale.soldItems) {
+          if (!item.productId || !item.effectiveQty) continue;
+          try {
+            const prodRef = doc(db, "products", item.productId);
+            const prodSnap = await getDoc(prodRef);
+            if (prodSnap.exists()) {
+              const pData = prodSnap.data() as any;
+              const restoredStock = Math.round(((Number(pData.stock) || 0) + Number(item.effectiveQty)) * 100) / 100;
+              const unitCost = pData.landedCostPrice ?? pData.lastPurchasePrice ?? item.unitCost ?? 0;
+              await updateDoc(prodRef, cleanFirestoreData({
+                stock: restoredStock,
+                totalPurchaseValue: Math.round(restoredStock * unitCost * 100) / 100,
+                updatedAt: new Date().toISOString(),
+              }));
+            }
+          } catch (restErr) {
+            console.warn("Could not restore stock in dashboard:", item.productName, restErr);
+          }
+        }
+        try {
+          if (sale.saleId) {
+            const slSnap = await getDocs(query(collection(db, "stockLedger"), where("refNo", "==", sale.saleId)));
+            for (const slDoc of slSnap.docs) {
+              if (slDoc.data()?.type === "sale") {
+                await deleteDoc(doc(db, "stockLedger", slDoc.id));
+              }
+            }
+          }
+        } catch (slErr) {
+          console.warn("Could not clean stockLedger in dashboard:", slErr);
+        }
+      }
 
       // 2. Delete linked income transaction from general transactions collection
       if (sale.transactionId) {
@@ -619,6 +656,7 @@ export default function Dashboard({
       let todayCounterDiscount = 0;
       let todayCounterNetPayable = 0;
       let todayCounterDue = 0;
+      let todayCounterProfit = 0;
       let todayCounterCount = 0;
       let todayCounterEqualCount = 0;
       let todayCounterDueCount = 0;
@@ -628,6 +666,7 @@ export default function Dashboard({
       let totalCounterDiscount = 0;
       let totalCounterNetPayable = 0;
       let totalCounterDue = 0;
+      let totalCounterProfit = 0;
       let totalCounterCount = 0;
 
       counterSalesFiltered.forEach(cs => {
@@ -644,12 +683,14 @@ export default function Dashboard({
         const discount = cs.discountAmount || 0;
         const net = cs.netPayable !== undefined ? cs.netPayable : Math.max(0, gross - discount);
         const due = cs.dueAmount || 0;
+        const profit = typeof cs.totalProfit === "number" ? cs.totalProfit : 0;
 
         totalCounterCash += received;
         totalCounterGrossSlips += gross;
         totalCounterDiscount += discount;
         totalCounterNetPayable += net;
         totalCounterDue += due;
+        totalCounterProfit += profit;
         totalCounterCount += 1;
 
         if (isToday) {
@@ -658,6 +699,7 @@ export default function Dashboard({
           todayCounterDiscount += discount;
           todayCounterNetPayable += net;
           todayCounterDue += due;
+          todayCounterProfit += profit;
           todayCounterCount += 1;
           if (cs.balanceStatus === "equal" || cs.isBalanced) {
             todayCounterEqualCount += 1;
@@ -674,6 +716,7 @@ export default function Dashboard({
         todayDiscount: todayCounterDiscount,
         todayNetPayable: todayCounterNetPayable,
         todayDue: todayCounterDue,
+        todayProfit: todayCounterProfit,
         todayCount: todayCounterCount,
         todayEqualCount: todayCounterEqualCount,
         todayDueCount: todayCounterDueCount,
@@ -682,6 +725,7 @@ export default function Dashboard({
         totalDiscount: totalCounterDiscount,
         totalNetPayable: totalCounterNetPayable,
         totalDue: totalCounterDue,
+        totalProfit: totalCounterProfit,
         totalCount: totalCounterCount
       });
 
@@ -2295,6 +2339,12 @@ export default function Dashboard({
                         <span>কাস্টমার বাকি:</span>
                         <span className="font-mono tabular-nums break-words">৳{counterSalesStats.todayDue.toLocaleString()}</span>
                       </div>
+                      {counterSalesStats.todayProfit !== 0 && (
+                        <div className="flex flex-wrap justify-between gap-1 font-black text-emerald-700">
+                          <span>নিট লাভ (POS):</span>
+                          <span className="font-mono tabular-nums break-words">৳{counterSalesStats.todayProfit.toLocaleString()}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -2320,6 +2370,12 @@ export default function Dashboard({
                         <span>মোট বাকি (Due):</span>
                         <span className="font-mono tabular-nums break-words">৳{counterSalesStats.totalDue.toLocaleString()}</span>
                       </div>
+                      {counterSalesStats.totalProfit !== 0 && (
+                        <div className="flex flex-wrap justify-between gap-1 font-black text-emerald-700">
+                          <span>মোট লাভ (POS):</span>
+                          <span className="font-mono tabular-nums break-words">৳{counterSalesStats.totalProfit.toLocaleString()}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

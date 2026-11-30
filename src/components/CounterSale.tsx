@@ -11,13 +11,16 @@ import {
   serverTimestamp,
   getDocs,
   where,
-  getDoc
+  getDoc,
+  increment
 } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, cleanFirestoreData, updateDoc } from "@/src/lib/firebase";
-import { CounterSale, SlipItem, Bank, UserRole, Transaction, CustomerProfile, CustomerPayment } from "@/src/types";
+import { CounterSale, SlipItem, Bank, UserRole, Transaction, CustomerProfile, CustomerPayment, Product, CounterSaleItem } from "@/src/types";
 import { cn, formatCurrency, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange, getRecordYearMonth } from "@/src/lib/utils";
 import { exportHtmlToPdf, escapePdfHtml, PdfCompanyInfo } from "@/src/lib/pdfExport";
 import { printHtmlWithCompanyPad, buildPrintableCompanyBannerHtml } from "@/src/lib/customerPrintHelpers";
+import { calculateClothLine, isClothUnit, getUnitLabelBn, round2 } from "@/src/lib/pricingAndMeasure";
+import BarcodeDisplay from "@/src/components/BarcodeDisplay";
 import { useLanguage } from "../contexts/LanguageContext";
 import YearMonthFilter from "@/src/components/YearMonthFilter";
 import { 
@@ -55,7 +58,12 @@ import {
   MapPin,
   Users,
   X,
-  FileSpreadsheet
+  FileSpreadsheet,
+  ScanLine,
+  Camera,
+  TrendingUp,
+  ShoppingCart,
+  Package
 } from "lucide-react";
 import { format } from "date-fns";
 import { motion, AnimatePresence } from "motion/react";
@@ -68,7 +76,7 @@ interface CounterSaleProps {
   onNavigateToStaffSales?: () => void;
   onNavigateToSalesLedger?: () => void;
   onNavigateToCustomerLedger?: () => void;
-  initialTab?: "entry" | "register" | "customers";
+  initialTab?: "entry" | "scanSale" | "register" | "customers";
 }
 
 export default function CounterSaleView({ 
@@ -120,8 +128,8 @@ export default function CounterSaleView({
     showPoweredBy,
   }), [companyName, companyTagline, companyLogoUrl, companyPhone, companyEmail, companyAddress, companyPoweredBy, showPoweredBy]);
 
-  // Mode: "entry" | "register" | "customers"
-  const [activeTab, setActiveTab] = useState<"entry" | "register" | "customers">(initialTab);
+  // Mode: "entry" | "scanSale" | "register" | "customers"
+  const [activeTab, setActiveTab] = useState<"entry" | "scanSale" | "register" | "customers">(initialTab);
 
   useEffect(() => {
     if (initialTab) {
@@ -295,16 +303,43 @@ export default function CounterSaleView({
   const [salesFilterType, setSalesFilterType] = useState<"all" | "balanced" | "due" | "fullDue">("all");
   const [selectedSaleForView, setSelectedSaleForView] = useState<CounterSale | null>(null);
 
+  // Barcode Scan & Cloth Measurement POS states ("scanSale" tab)
+  const [productsList, setProductsList] = useState<Product[]>([]);
+  const [scanCodeInput, setScanCodeInput] = useState<string>("");
+  const [selectedScanProduct, setSelectedScanProduct] = useState<Product | null>(null);
+  const [measureMode, setMeasureMode] = useState<"cloth" | "unit">("cloth");
+  const [scanYards, setScanYards] = useState<string>("1");
+  const [scanGira, setScanGira] = useState<string>("0");
+  const [scanManualQty, setScanManualQty] = useState<string>("1");
+  const [scanRateInput, setScanRateInput] = useState<string>("");
+  const [scanCartItems, setScanCartItems] = useState<CounterSaleItem[]>([]);
+  const [scanNotice, setScanNotice] = useState<{ type: "error" | "info"; text: string } | null>(null);
+  const [showCameraScanner, setShowCameraScanner] = useState<boolean>(false);
+  const [cameraStatusText, setCameraStatusText] = useState<string>("");
+  const scanInputRef = useRef<HTMLInputElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
   // Active Date for Day-wise Sequence ID
   const activeDate = isManualTime ? customDate : format(currentDateTime, "yyyy-MM-dd");
   const activeEntryYear = getRecordYearMonth(activeDate)?.year ?? getDefaultFilterYear();
-  const effectiveQueryYear = activeTab === "entry" ? activeEntryYear : selectedYear;
+  const effectiveQueryYear = (activeTab === "entry" || activeTab === "scanSale") ? activeEntryYear : selectedYear;
   const effectiveQueryMonth: MonthFilterValue = activeTab === "register" ? selectedMonth : "all";
 
   // Load Banks
   useEffect(() => {
     const unsub = onSnapshot(collection(db, "banks"), (snap) => {
       setBanks(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank)));
+    });
+    return () => unsub();
+  }, []);
+
+  // Load Inventory Products for Barcode Scan & Cloth Measurement POS
+  useEffect(() => {
+    const unsub = onSnapshot(collection(db, "products"), (snap) => {
+      const list = snap.docs
+        .map(d => ({ id: d.id, ...d.data() } as Product))
+        .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+      setProductsList(list);
     });
     return () => unsub();
   }, []);
@@ -361,9 +396,202 @@ export default function CounterSaleView({
     setCurrentDailySerial(nextInfo.dailySerial);
   }, [activeDate, counterSalesList]);
 
-  // Calculations
+  // Product selection & barcode lookup helpers
+  const selectProductForScan = (prod: Product) => {
+    setSelectedScanProduct(prod);
+    const isCloth = isClothUnit(prod.unit);
+    setMeasureMode(isCloth ? "cloth" : "unit");
+    setScanYards("1");
+    setScanGira("0");
+    setScanManualQty("1");
+    const defaultSell = prod.sellingPrice ?? prod.landedCostPrice ?? prod.lastPurchasePrice ?? 0;
+    setScanRateInput(defaultSell > 0 ? String(defaultSell) : "");
+    setScanNotice(null);
+  };
+
+  const handleBarcodeLookup = (overrideCode?: string) => {
+    const q = (overrideCode !== undefined ? overrideCode : scanCodeInput).trim().toLowerCase();
+    if (!q) {
+      setScanNotice({ type: "error", text: "বারকোড নম্বর বা পণ্যের নাম লিখুন।" });
+      return;
+    }
+    const exactBarcode = productsList.find(p => (p.barcode || "").trim().toLowerCase() === q);
+    if (exactBarcode) {
+      selectProductForScan(exactBarcode);
+      setScanCodeInput("");
+      return;
+    }
+    const exactName = productsList.find(p => (p.name || "").trim().toLowerCase() === q);
+    if (exactName) {
+      selectProductForScan(exactName);
+      setScanCodeInput("");
+      return;
+    }
+    const matches = productsList.filter(
+      p =>
+        (p.barcode || "").toLowerCase().includes(q) ||
+        (p.name || "").toLowerCase().includes(q) ||
+        (p.category || "").toLowerCase().includes(q)
+    );
+    if (matches.length === 1) {
+      selectProductForScan(matches[0]);
+      setScanCodeInput("");
+      return;
+    }
+    if (matches.length === 0) {
+      setScanNotice({ type: "error", text: `"${overrideCode ?? scanCodeInput}" বারকোডের কোনো পণ্য ইনভেন্টরিতে পাওয়া যায়নি।` });
+    } else {
+      setScanNotice({ type: "info", text: `${matches.length}টি পণ্য মিলেছে — নিচের তালিকা থেকে সিলেক্ট করুন।` });
+    }
+  };
+
+  // Optional Browser Camera BarcodeDetector Loop
+  useEffect(() => {
+    if (!showCameraScanner) return;
+    let stream: MediaStream | null = null;
+    let timerId: number | null = null;
+    let stopped = false;
+
+    const startCamera = async () => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraStatusText("এই ব্রাউজারে ক্যামেরা অ্যাক্সেস সমর্থিত নয়। অনুগ্রহ করে USB/ব্লুটুথ স্ক্যানার বা ম্যানুয়াল সার্চ ব্যবহার করুন।");
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "environment" },
+        });
+        if (stopped) {
+          stream.getTracks().forEach(t => t.stop());
+          return;
+        }
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
+        }
+        const DetectorCtor = (window as unknown as { BarcodeDetector?: any }).BarcodeDetector;
+        if (!DetectorCtor) {
+          setCameraStatusText("এই ব্রাউজারে অটো ক্যামেরা বারকোড রিডার নেই; USB স্ক্যানার বা বারকোড লিখে সার্চ করুন।");
+          return;
+        }
+        const detector = new DetectorCtor({
+          formats: ["code_128", "ean_13", "ean_8", "code_39", "upc_a", "qr_code"],
+        });
+        setCameraStatusText("ক্যামেরার সামনে বারকোড ধরুন...");
+
+        const scanTick = async () => {
+          if (stopped || !videoRef.current) return;
+          try {
+            if (videoRef.current.readyState >= 2) {
+              const detected = await detector.detect(videoRef.current);
+              if (detected && detected.length > 0 && detected[0].rawValue) {
+                const code = String(detected[0].rawValue).trim();
+                handleBarcodeLookup(code);
+                setShowCameraScanner(false);
+                return;
+              }
+            }
+          } catch {
+            // ignore transient frame read error
+          }
+          timerId = window.setTimeout(scanTick, 250);
+        };
+        timerId = window.setTimeout(scanTick, 350);
+      } catch {
+        setCameraStatusText("ক্যামেরা চালু করা যায়নি। পারমিশন চেক করুন অথবা বারকোড টাইপ/স্ক্যান করুন।");
+      }
+    };
+
+    startCamera();
+
+    return () => {
+      stopped = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+      }
+    };
+  }, [showCameraScanner, productsList]);
+
+  // Live Line Preview for Selected Scanned Product
+  const selectedUnitCost = selectedScanProduct
+    ? (selectedScanProduct.landedCostPrice ?? selectedScanProduct.lastPurchasePrice ?? 0)
+    : 0;
+  const currentScanCalc = useMemo(() => {
+    if (!selectedScanProduct) return null;
+    const calc = calculateClothLine({
+      measureMode,
+      yards: parseFloat(scanYards) || 0,
+      gira: parseFloat(scanGira) || 0,
+      manualQty: parseFloat(scanManualQty) || 0,
+      ratePerUnit: parseFloat(scanRateInput) || 0,
+      unitCost: selectedUnitCost,
+    });
+    if (measureMode === "unit") {
+      calc.formattedMeasure = `${calc.effectiveQty} ${getUnitLabelBn(selectedScanProduct.unit)}`;
+    }
+    return calc;
+  }, [selectedScanProduct, measureMode, scanYards, scanGira, scanManualQty, scanRateInput, selectedUnitCost]);
+
+  const handleAddScanItemToCart = () => {
+    if (!selectedScanProduct || !selectedScanProduct.id || !currentScanCalc) return;
+    if (currentScanCalc.effectiveQty <= 0) {
+      setScanNotice({ type: "error", text: "সঠিক পরিমাণ (গজ/গিরা বা পিস) দিন।" });
+      return;
+    }
+    const sellingRateNum = parseFloat(scanRateInput) || 0;
+    if (sellingRateNum <= 0) {
+      setScanNotice({ type: "error", text: "১ গজ / ইউনিটের বিক্রয় মূল্য (৳) দিন।" });
+      return;
+    }
+
+    const alreadyInCartQty = scanCartItems
+      .filter(i => i.productId === selectedScanProduct.id)
+      .reduce((s, i) => s + i.effectiveQty, 0);
+    const remainingAvailable = round2((selectedScanProduct.stock || 0) - alreadyInCartQty);
+    if (currentScanCalc.effectiveQty > remainingAvailable + 0.001) {
+      setScanNotice({
+        type: "error",
+        text: `স্টক পর্যাপ্ত নয়! অবশিষ্ট স্টক: ${Math.max(0, remainingAvailable)} ${getUnitLabelBn(selectedScanProduct.unit)}।`,
+      });
+      return;
+    }
+
+    const newItem: CounterSaleItem = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      productId: selectedScanProduct.id,
+      productName: selectedScanProduct.name,
+      barcode: selectedScanProduct.barcode || "",
+      category: selectedScanProduct.category || "",
+      subCategory: selectedScanProduct.subCategory || "",
+      unit: selectedScanProduct.unit || "Yard",
+      measureMode,
+      yards: measureMode === "cloth" ? currentScanCalc.normalizedYards : 0,
+      gira: measureMode === "cloth" ? currentScanCalc.normalizedGira : 0,
+      effectiveQty: currentScanCalc.effectiveQty,
+      basePurchaseCost: selectedScanProduct.lastPurchasePrice || 0,
+      unitCost: selectedUnitCost,
+      defaultSellingRate: selectedScanProduct.sellingPrice ?? selectedUnitCost,
+      sellingRate: sellingRateNum,
+      lineTotal: currentScanCalc.lineTotal,
+      lineCost: currentScanCalc.lineCost,
+      lineProfit: currentScanCalc.lineProfit,
+      formattedMeasure: currentScanCalc.formattedMeasure,
+    };
+
+    setScanCartItems(prev => [...prev, newItem]);
+    setSelectedScanProduct(null);
+    setScanCodeInput("");
+    setScanNotice(null);
+    setTimeout(() => scanInputRef.current?.focus(), 50);
+  };
+
+  // Calculations (Supports both Fast Slip Entry & Scan Cloth POS)
   const slipAmounts = slips.map(s => parseFloat(s.amount) || 0);
-  const totalSlipsAmount = slipAmounts.reduce((acc, curr) => acc + curr, 0);
+  const slipModeTotal = slipAmounts.reduce((acc, curr) => acc + curr, 0);
+  const scanCartSubtotal = round2(scanCartItems.reduce((sum, item) => sum + item.lineTotal, 0));
+  const scanCartCostTotal = round2(scanCartItems.reduce((sum, item) => sum + item.lineCost, 0));
+  const totalSlipsAmount = activeTab === "scanSale" ? scanCartSubtotal : slipModeTotal;
 
   // Discount calculation
   const discountVal = parseFloat(discountInput) || 0;
@@ -374,7 +602,8 @@ export default function CounterSaleView({
     ? discountVal
     : (totalSlipsAmount > 0 ? Math.round((discountVal / totalSlipsAmount) * 1000) / 10 : 0);
 
-  const netPayable = Math.max(0, totalSlipsAmount - computedDiscountAmount);
+  const netPayable = Math.max(0, round2(totalSlipsAmount - computedDiscountAmount));
+  const scanNetProfit = round2(netPayable - scanCartCostTotal);
   const effectiveReceivedNum = isFullDueMode ? 0 : (parseFloat(receivedAmount) || 0);
 
   // Balancing & Full Due logic ("সমান সমান ও সম্পূর্ণ বাকি নির্ধারণ")
@@ -433,6 +662,10 @@ export default function CounterSaleView({
     setSelectedCustomerId("");
     setCustomerSearchQueryInEntry("");
     setShowCustomerDropdownInEntry(false);
+    setScanCartItems([]);
+    setSelectedScanProduct(null);
+    setScanCodeInput("");
+    setScanNotice(null);
   };
 
   // Quick Action: Match received to net payable ("সমান সমান করুন")
@@ -704,6 +937,256 @@ export default function CounterSaleView({
     }
   };
 
+  // Save Barcode Scan & Cloth Measure Counter Sale
+  const handleSaveScanSale = async () => {
+    if (scanCartItems.length === 0) {
+      alert("অনুগ্রহ করে অন্তত একটি স্ক্যানকৃত পণ্য ও মাপ বিলে যোগ করুন।");
+      return;
+    }
+
+    const isFullDueSale = isFullDueMode || receivedAmount === "0";
+
+    if (isFullDueSale && !customerName.trim() && !selectedCustomerId && !customerPhone.trim()) {
+      const dayCalc = getDayBasedId(isManualTime ? customDate : format(currentDateTime, "yyyy-MM-dd"), counterSalesList);
+      const tempSerial = currentDailySerial || dayCalc.dailySerial;
+      const wantToProceed = confirm(`⚠️ আপনি এই বিক্রয়টি ১০০% সম্পূর্ণ বাকিতে (৳${netPayable.toLocaleString()} বাকি) সম্পন্ন করতে যাচ্ছেন।\n\nকাস্টমারের নাম ইনপুট দেওয়া হয়নি। নাম ছাড়া অটো সিরিয়াল 'কাস্টমার #${tempSerial}' হিসেবে সংরক্ষণ করতে 'OK' চাপুন।`);
+      if (!wantToProceed) return;
+    }
+
+    if (!isFullDueSale && receivedAmount === "") {
+      const proceed = confirm(`প্রাপ্ত টাকার পরিমাণ ইনপুট দেওয়া হয়নি। সর্বমোট প্রদেয় ৳${netPayable.toLocaleString()} সমান সমান (সম্পূর্ণ পরিশোধ) ধরে সংরক্ষণ করবেন?`);
+      if (proceed) {
+        setReceivedAmount(netPayable.toString());
+      } else {
+        return;
+      }
+    }
+
+    const finalReceived = isFullDueSale
+      ? 0
+      : receivedAmount !== ""
+      ? (parseFloat(receivedAmount) || 0)
+      : netPayable;
+    const finalDiff = finalReceived - netPayable;
+    const finalIsBalanced = !isFullDueSale && Math.abs(finalDiff) < 0.01;
+    const dueAmount = isFullDueSale
+      ? netPayable
+      : finalDiff < -0.01
+      ? round2(Math.abs(finalDiff))
+      : 0;
+    const changeAmount = !isFullDueSale && finalDiff > 0.01 ? round2(finalDiff) : 0;
+    const balanceStatus: "equal" | "short" | "excess" =
+      finalIsBalanced ? "equal" : finalDiff < 0 ? "short" : "excess";
+
+    setIsSubmitting(true);
+    try {
+      const isoDateTime = isManualTime
+        ? new Date(`${customDate}T${customTime}`).toISOString()
+        : currentDateTime.toISOString();
+      const datePart = isManualTime ? customDate : format(currentDateTime, "yyyy-MM-dd");
+      const timePart = isManualTime ? customTime : format(currentDateTime, "HH:mm:ss");
+
+      const dayCalc = getDayBasedId(datePart, counterSalesList);
+      const finalSaleId = saleId || dayCalc.saleId;
+      const finalDailySerial = currentDailySerial || dayCalc.dailySerial;
+
+      const trimmedCustomer = customerName.trim();
+      const trimmedPhone = customerPhone.trim();
+      const trimmedAddress = customerAddress.trim();
+      const trimmedNotes = saleNotes.trim();
+
+      // Update/create customer profile if applicable
+      let assignedCustomerId: string | undefined = selectedCustomerId || undefined;
+      const effectiveCustomerName = trimmedCustomer || (dueAmount > 0 ? `কাস্টমার #${finalDailySerial} (${finalSaleId})` : "");
+
+      if (effectiveCustomerName || trimmedPhone || assignedCustomerId) {
+        const existingCust = assignedCustomerId
+          ? customersList.find(c => c.id === assignedCustomerId)
+          : customersList.find(c =>
+              (trimmedPhone && c.phone && c.phone.trim() === trimmedPhone) ||
+              (effectiveCustomerName && c.name.trim().toLowerCase() === effectiveCustomerName.toLowerCase())
+            );
+
+        if (existingCust && existingCust.id) {
+          assignedCustomerId = existingCust.id;
+          const updatePayload: Record<string, any> = {
+            totalPurchases: (existingCust.totalPurchases || 0) + netPayable,
+            totalPaid: (existingCust.totalPaid || 0) + finalReceived,
+            totalDue: Math.max(0, (existingCust.totalDue || 0) + dueAmount),
+            totalDiscount: (existingCust.totalDiscount || 0) + computedDiscountAmount,
+            totalPurchasesCount: (existingCust.totalPurchasesCount || 0) + 1,
+            totalDueCount: dueAmount > 0 ? ((existingCust.totalDueCount || 0) + 1) : (existingCust.totalDueCount || 0),
+            lastTransactionDate: datePart,
+            updatedAt: new Date().toISOString()
+          };
+          if (trimmedCustomer && (!existingCust.name || existingCust.name.startsWith("কাস্টমার #"))) updatePayload.name = trimmedCustomer;
+          if (trimmedPhone && !existingCust.phone) updatePayload.phone = trimmedPhone;
+          if (trimmedAddress && !existingCust.address) updatePayload.address = trimmedAddress;
+          await updateDoc(doc(db, "customers", existingCust.id), cleanFirestoreData(updatePayload));
+        } else {
+          const newCustProfile: Record<string, any> = {
+            name: effectiveCustomerName || `কাস্টমার #${finalDailySerial}`,
+            totalPurchases: netPayable,
+            totalPaid: finalReceived,
+            totalDue: dueAmount,
+            totalDiscount: computedDiscountAmount,
+            totalPurchasesCount: 1,
+            totalDueCount: dueAmount > 0 ? 1 : 0,
+            totalPaymentsCount: 0,
+            lastTransactionDate: datePart,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          };
+          if (trimmedPhone) newCustProfile.phone = trimmedPhone;
+          if (trimmedAddress) newCustProfile.address = trimmedAddress;
+          const newCustRef = await addDoc(collection(db, "customers"), cleanFirestoreData(newCustProfile));
+          assignedCustomerId = newCustRef.id;
+        }
+      }
+
+      // Map scanned items into SlipItem[] so all legacy reports/ledgers remain 100% compatible
+      const mappedSlips: SlipItem[] = scanCartItems.map((item, idx) => ({
+        slipNo: idx + 1,
+        amount: item.lineTotal,
+        notes: `${item.productName} — ${item.formattedMeasure} @ ৳${item.sellingRate}`,
+      }));
+
+      const totalCost = round2(scanCartItems.reduce((sum, i) => sum + i.lineCost, 0));
+      const totalProfit = round2(netPayable - totalCost);
+
+      const newCounterSale: Record<string, any> = {
+        saleId: finalSaleId,
+        dailySerial: finalDailySerial,
+        dateTime: isoDateTime,
+        date: datePart,
+        time: timePart,
+        saleMode: "barcode_cloth",
+        slips: mappedSlips,
+        soldItems: scanCartItems,
+        totalSlipsAmount: scanCartSubtotal,
+        discountType,
+        discountPercent: computedDiscountPercent,
+        discountAmount: computedDiscountAmount,
+        netPayable,
+        totalCost,
+        totalProfit,
+        receivedAmount: finalReceived,
+        changeAmount,
+        dueAmount,
+        isBalanced: finalIsBalanced,
+        balanceStatus,
+        isFullDue: isFullDueSale,
+        paymentMethod,
+        createdBy: user.uid,
+        createdAt: new Date().toISOString(),
+      };
+
+      if (assignedCustomerId) newCounterSale.customerId = assignedCustomerId;
+      if (effectiveCustomerName) newCounterSale.customerName = effectiveCustomerName;
+      if (trimmedPhone) newCounterSale.customerPhone = trimmedPhone;
+      if (trimmedAddress) newCounterSale.customerAddress = trimmedAddress;
+      if (trimmedNotes) newCounterSale.notes = trimmedNotes;
+
+      const docRef = await addDoc(collection(db, "counterSales"), cleanFirestoreData(newCounterSale));
+
+      // Deduct inventory stock & write StockLedger entries per sold item
+      for (const sold of scanCartItems) {
+        if (!sold.productId) continue;
+        try {
+          const prodRef = doc(db, "products", sold.productId);
+          const prodSnap = await getDoc(prodRef);
+          if (prodSnap.exists()) {
+            const pData = prodSnap.data() as Product;
+            const currentStock = Number(pData.stock || 0);
+            const newStock = Math.max(0, round2(currentStock - sold.effectiveQty));
+            const costUnit = pData.landedCostPrice ?? pData.lastPurchasePrice ?? sold.unitCost ?? 0;
+            await updateDoc(prodRef, cleanFirestoreData({
+              stock: newStock,
+              totalPurchaseValue: round2(newStock * costUnit),
+              updatedAt: new Date().toISOString(),
+            }));
+          }
+
+          await addDoc(collection(db, "stockLedger"), cleanFirestoreData({
+            productId: sold.productId,
+            productName: sold.productName,
+            date: datePart,
+            type: "sale",
+            refNo: finalSaleId,
+            quantity: sold.effectiveQty,
+            unit: sold.unit,
+            unitPrice: sold.sellingRate,
+            totalAmount: sold.lineTotal,
+            notes: `POS Scan Sale [${finalSaleId}] (${sold.formattedMeasure}) | খরচ: ৳${sold.lineCost} | লাভ: ৳${sold.lineProfit}`,
+            createdAt: new Date().toISOString(),
+          }));
+        } catch (stockErr) {
+          console.warn("Could not deduct stock for sold item:", sold.productName, stockErr);
+        }
+      }
+
+      // Register received income in general transactions
+      if (finalReceived > 0) {
+        try {
+          const itemsSummary = scanCartItems
+            .map(i => `${i.productName} (${i.formattedMeasure} @ ৳${i.sellingRate})`)
+            .join(", ");
+          const newTx: Record<string, any> = {
+            date: isoDateTime,
+            type: "income",
+            category: "Counter Sale",
+            subCategory: finalSaleId,
+            amount: finalReceived,
+            paymentMethod,
+            notes: `POS Barcode Sale [${finalSaleId}] - ${itemsSummary} | প্রদেয়: ৳${netPayable} | লাভ: ৳${totalProfit} | প্রাপ্ত: ৳${finalReceived}`,
+            createdBy: user.uid,
+          };
+          const txDoc = await addDoc(collection(db, "transactions"), cleanFirestoreData(newTx));
+          newCounterSale.transactionId = txDoc.id;
+          try {
+            await updateDoc(doc(db, "counterSales", docRef.id), { transactionId: txDoc.id });
+          } catch {
+            // ignore
+          }
+        } catch (txErr) {
+          console.warn("Could not log matching transaction record:", txErr);
+        }
+      }
+
+      try {
+        saveCounterSaleToSupabase(newCounterSale as unknown as CounterSale).catch(sbErr => {
+          console.warn("Could not save sale to Supabase (non-fatal):", sbErr);
+        });
+      } catch {
+        // ignore
+      }
+
+      setLastSavedSale({ id: docRef.id, ...newCounterSale } as CounterSale);
+      setSaveSuccess(true);
+      resetForm();
+
+      logUserActivity({
+        userId: user.uid,
+        userName: user.displayName || user.email?.split("@")[0] || "User",
+        userEmail: user.email || "",
+        userRole: role,
+        menuId: "counterSale",
+        menuLabel: "কাউন্টার সেল (বারকোড ও গজ/গিরা)",
+        action: "create",
+        title: `বারকোড/গজ সেল সম্পন্ন (${finalSaleId})`,
+        note: `রসিদ #${finalSaleId} | আইটেম: ${scanCartItems.length}টি | প্রদেয়: ৳${netPayable} | লাভ: ৳${totalProfit} | প্রাপ্ত: ৳${finalReceived} | বাকি: ৳${dueAmount}`,
+      });
+
+      setTimeout(() => {
+        setSaveSuccess(false);
+      }, 4000);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, "counterSales");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   // Thermal Slip Printing Handler (Company Pad Branded + iframe fallback)
   const handlePrintSlip = async (sale: CounterSale) => {
     const { headerHtml, footerHtml } = await buildPrintableCompanyBannerHtml(fullCompanyInfo, {
@@ -712,7 +1195,20 @@ export default function CounterSaleView({
       accentColor: "#0f172a"
     });
 
-    const slipsRows = sale.slips.map((s, idx) => `
+    const hasSoldItems = Array.isArray(sale.soldItems) && sale.soldItems.length > 0;
+    const slipsRows = hasSoldItems
+      ? sale.soldItems!.map((item, idx) => `
+        <div style="padding: 5px 0; border-bottom: 1px dashed #e2e8f0; font-size: 12px;">
+          <div style="display:flex; justify-content:space-between; font-weight:700;">
+            <span>${idx + 1}. ${escapePdfHtml(item.productName)}</span>
+            <span style="font-family: 'JetBrains Mono', monospace;">৳ ${item.lineTotal.toLocaleString()}</span>
+          </div>
+          <div style="font-size:10.5px; color:#475569; margin-top:2px;">
+            ${escapePdfHtml(item.formattedMeasure)} × ৳${item.sellingRate.toLocaleString()}/${escapePdfHtml(getUnitLabelBn(item.unit))}${item.barcode ? ` • [${escapePdfHtml(item.barcode)}]` : ""}
+          </div>
+        </div>
+      `).join("")
+      : sale.slips.map((s, idx) => `
       <div style="display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px dashed #e2e8f0; font-size: 13px;">
         <span>স্লিপ #${escapePdfHtml(s.slipNo || idx + 1)}${s.notes ? ` (${escapePdfHtml(s.notes)})` : ""}</span>
         <span style="font-weight: bold; font-family: 'JetBrains Mono', monospace;">৳ ${s.amount.toLocaleString()}</span>
@@ -1508,13 +2004,26 @@ export default function CounterSaleView({
   const handleDownloadSlipPdf = async (sale: CounterSale) => {
     setIsExportingPdf(true);
     try {
-      const slipsRows = sale.slips.map((s, idx) => `
-        <tr>
-          <td>স্লিপ #${s.slipNo || idx + 1}</td>
-          <td>${escapePdfHtml(s.notes || '-')}</td>
-          <td class="font-mono" style="text-align: right; font-weight: bold;">৳ ${s.amount.toLocaleString()}</td>
-        </tr>
-      `).join("");
+      const hasSoldItems = Array.isArray(sale.soldItems) && sale.soldItems.length > 0;
+      const tableHead = hasSoldItems
+        ? `<tr><th>পণ্য ও বারকোড</th><th>পরিমাণ (গজ/গিরা)</th><th style="text-align:right;">দর</th><th style="text-align: right;">মোট টাকা</th></tr>`
+        : `<tr><th>স্লিপ নং</th><th>মন্তব্য</th><th style="text-align: right;">টাকা</th></tr>`;
+      const slipsRows = hasSoldItems
+        ? sale.soldItems!.map((item, idx) => `
+          <tr>
+            <td><strong>${idx + 1}. ${escapePdfHtml(item.productName)}</strong>${item.barcode ? `<br/><span style="font-size:9px;color:#64748b;font-family:monospace;">[${escapePdfHtml(item.barcode)}]</span>` : ""}</td>
+            <td>${escapePdfHtml(item.formattedMeasure)}</td>
+            <td class="font-mono" style="text-align:right;">৳${item.sellingRate.toLocaleString()}/${escapePdfHtml(getUnitLabelBn(item.unit))}</td>
+            <td class="font-mono" style="text-align: right; font-weight: bold;">৳ ${item.lineTotal.toLocaleString()}</td>
+          </tr>
+        `).join("")
+        : sale.slips.map((s, idx) => `
+          <tr>
+            <td>স্লিপ #${s.slipNo || idx + 1}</td>
+            <td>${escapePdfHtml(s.notes || '-')}</td>
+            <td class="font-mono" style="text-align: right; font-weight: bold;">৳ ${s.amount.toLocaleString()}</td>
+          </tr>
+        `).join("");
 
       const payable = sale.netPayable ?? (sale.totalSlipsAmount - (sale.discountAmount || 0));
 
@@ -1522,11 +2031,7 @@ export default function CounterSaleView({
         <div style="max-width: 580px; margin: 0 auto;">
           <table style="width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 14px;">
             <thead>
-              <tr>
-                <th>স্লিপ নং</th>
-                <th>মন্তব্য</th>
-                <th style="text-align: right;">টাকা</th>
-              </tr>
+              ${tableHead}
             </thead>
             <tbody>
               ${slipsRows}
@@ -1632,6 +2137,41 @@ export default function CounterSaleView({
       }
       await deleteDoc(doc(db, "counterSales", sale.id));
       setCounterSalesList(prev => prev.filter(c => c.id !== sale.id));
+
+      // 1b. If this sale sold inventory items (barcode/cloth POS), restore stock & clean stockLedger entries
+      if (Array.isArray(sale.soldItems) && sale.soldItems.length > 0) {
+        for (const item of sale.soldItems) {
+          if (!item.productId || !item.effectiveQty) continue;
+          try {
+            const prodRef = doc(db, "products", item.productId);
+            const prodSnap = await getDoc(prodRef);
+            if (prodSnap.exists()) {
+              const pData = prodSnap.data() as Product;
+              const restoredStock = round2((Number(pData.stock) || 0) + Number(item.effectiveQty));
+              const unitCost = pData.landedCostPrice ?? pData.lastPurchasePrice ?? item.unitCost ?? 0;
+              await updateDoc(prodRef, cleanFirestoreData({
+                stock: restoredStock,
+                totalPurchaseValue: round2(restoredStock * unitCost),
+                updatedAt: new Date().toISOString(),
+              }));
+            }
+          } catch (restErr) {
+            console.warn("Could not restore stock for deleted sale item:", item.productName, restErr);
+          }
+        }
+        try {
+          if (sale.saleId) {
+            const slSnap = await getDocs(query(collection(db, "stockLedger"), where("refNo", "==", sale.saleId)));
+            for (const slDoc of slSnap.docs) {
+              if (slDoc.data()?.type === "sale") {
+                await deleteDoc(doc(db, "stockLedger", slDoc.id));
+              }
+            }
+          }
+        } catch (slErr) {
+          console.warn("Could not clean stockLedger entries for deleted sale:", slErr);
+        }
+      }
 
       // 2. Delete linked income transaction from general transactions collection
       if (sale.transactionId) {
@@ -1846,6 +2386,21 @@ export default function CounterSaleView({
             >
               <Plus className="w-3.5 h-3.5" />
               <span>নতুন স্লিপ এন্ট্রি</span>
+            </button>
+            <button
+              onClick={() => {
+                setActiveTab("scanSale");
+                setTimeout(() => scanInputRef.current?.focus(), 60);
+              }}
+              className={cn(
+                "flex-1 sm:flex-initial px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer",
+                activeTab === "scanSale"
+                  ? "bg-indigo-600 text-white shadow-xs"
+                  : "text-indigo-700 hover:text-indigo-950 hover:bg-indigo-50"
+              )}
+            >
+              <ScanLine className="w-3.5 h-3.5" />
+              <span>স্ক্যান ও গজ/গিরা সেল</span>
             </button>
             <button
               onClick={() => setActiveTab("register")}
@@ -2783,6 +3338,720 @@ export default function CounterSaleView({
         </div>
       )}
 
+      {/* ================= TAB 1B: BARCODE SCAN & CLOTH MEASUREMENT POS ("স্ক্যান ও গজ/গিরা সেল") ================= */}
+      {activeTab === "scanSale" && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Left Side: Barcode Scanner, Quick Catalog & গজ/গিরা Measurement Desk */}
+          <div className="lg:col-span-7 space-y-5">
+            <div className="bg-white rounded-3xl p-5 sm:p-6 border border-gray-200 shadow-sm space-y-5">
+              {/* Top Sale ID & Live Date/Time Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-gray-100">
+                <div className="flex items-center gap-2.5">
+                  <span className="p-2 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200">
+                    <ScanLine className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <h3 className="text-sm sm:text-base font-black text-gray-900">
+                      বারকোড স্ক্যান ও গজ/গিরা বিক্রয় কেন্দ্র
+                    </h3>
+                    <p className="text-[11px] text-gray-500">
+                      বারকোড স্ক্যান করুন অথবা প্রোডাক্ট বেছে গজ ও গিরা (১ গজ = ১৬ গিরা) ও দর নির্ধারণ করুন
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black font-mono bg-gray-100 text-gray-900 px-3 py-1.5 rounded-xl border border-gray-200">
+                    {saleId}
+                  </span>
+                  {!isManualTime ? (
+                    <button
+                      type="button"
+                      onClick={() => setIsManualTime(true)}
+                      className="text-[11px] font-bold text-gray-600 bg-white border border-gray-200 px-2.5 py-1.5 rounded-xl hover:bg-gray-50 cursor-pointer"
+                    >
+                      {format(currentDateTime, "dd MMM • hh:mm a")}
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="date"
+                        value={customDate}
+                        onChange={e => setCustomDate(e.target.value)}
+                        className="px-2 py-1 text-xs font-bold bg-white rounded-lg border border-gray-300"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setIsManualTime(false)}
+                        className="text-[10px] font-bold text-indigo-600 underline cursor-pointer"
+                      >
+                        লাইভ
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Barcode Scan Input + Camera Button */}
+              <div className="space-y-2.5">
+                <label className="text-xs font-black text-gray-700 uppercase tracking-wider flex items-center gap-1.5">
+                  <Search className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>বারকোড স্ক্যান / পণ্যের নাম লিখে খুঁজুন</span>
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1">
+                    <ScanLine className="w-4 h-4 text-indigo-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      ref={scanInputRef}
+                      type="text"
+                      value={scanCodeInput}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setScanCodeInput(val);
+                        setScanNotice(null);
+                        const exactMatch = productsList.find(
+                          p => p.barcode && p.barcode.trim().toLowerCase() === val.trim().toLowerCase()
+                        );
+                        if (exactMatch && val.trim().length >= 6) {
+                          selectProductForScan(exactMatch);
+                          setScanCodeInput("");
+                        }
+                      }}
+                      onKeyDown={e => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleBarcodeLookup();
+                        }
+                      }}
+                      placeholder="বারকোড স্ক্যান করুন (যেমন: 2600001234) অথবা কাপড়ের নাম লিখুন..."
+                      className="w-full pl-10 pr-4 py-3 bg-white rounded-2xl border-2 border-indigo-200 text-sm font-mono font-bold text-gray-900 placeholder:font-sans placeholder:font-medium placeholder:text-gray-400 focus:outline-none focus:border-indigo-600"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleBarcodeLookup()}
+                    className="px-4 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer shadow-xs shrink-0"
+                  >
+                    <Search className="w-4 h-4" />
+                    <span>খুঁজুন</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCameraScanner(true)}
+                    className="px-4 py-3 bg-white hover:bg-gray-50 text-gray-800 border border-gray-300 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
+                    title="ক্যামেরা দিয়ে বারকোড স্ক্যান করুন"
+                  >
+                    <Camera className="w-4 h-4 text-indigo-600" />
+                    <span>ক্যামেরা</span>
+                  </button>
+                </div>
+
+                {scanNotice && (
+                  <div
+                    className={cn(
+                      "px-3.5 py-2 rounded-xl text-xs font-bold border",
+                      scanNotice.type === "error"
+                        ? "bg-rose-50 text-rose-700 border-rose-200"
+                        : "bg-indigo-50 text-indigo-800 border-indigo-200"
+                    )}
+                  >
+                    {scanNotice.text}
+                  </div>
+                )}
+
+                {/* Quick Filtered Inventory Chips / Dropdown List */}
+                <div className="bg-slate-50/80 border border-slate-200 rounded-2xl p-2.5 max-h-48 overflow-y-auto divide-y divide-slate-200/70">
+                  {productsList
+                    .filter(p => {
+                      const q = scanCodeInput.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        (p.barcode || "").toLowerCase().includes(q) ||
+                        (p.name || "").toLowerCase().includes(q) ||
+                        (p.category || "").toLowerCase().includes(q) ||
+                        (p.subCategory || "").toLowerCase().includes(q)
+                      );
+                    })
+                    .slice(0, 12)
+                    .map(prod => {
+                      const unitCost = prod.landedCostPrice ?? prod.lastPurchasePrice ?? 0;
+                      const sellRate = prod.sellingPrice ?? unitCost;
+                      const isSelected = selectedScanProduct?.id === prod.id;
+                      return (
+                        <button
+                          key={prod.id}
+                          type="button"
+                          onClick={() => selectProductForScan(prod)}
+                          className={cn(
+                            "w-full p-2.5 text-left flex flex-wrap items-center justify-between gap-2 rounded-xl transition-colors cursor-pointer",
+                            isSelected ? "bg-indigo-100/80" : "hover:bg-white"
+                          )}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-extrabold text-xs text-gray-900">{prod.name}</span>
+                              {prod.barcode && (
+                                <span className="text-[10px] font-mono bg-white border border-gray-200 px-1.5 py-0.5 rounded text-gray-600">
+                                  {prod.barcode}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-gray-500">
+                              {prod.category}{prod.subCategory ? ` • ${prod.subCategory}` : ""} • স্টক: <strong className={prod.stock <= 5 ? "text-rose-600" : "text-emerald-700"}>{prod.stock} {getUnitLabelBn(prod.unit)}</strong>
+                            </span>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="block text-xs font-black font-mono text-indigo-700">
+                              ৳{sellRate.toLocaleString()} / {getUnitLabelBn(prod.unit)}
+                            </span>
+                            <span className="block text-[10px] font-mono text-gray-400">
+                              কেনা+খরচ: ৳{unitCost.toLocaleString()}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  {productsList.length === 0 && (
+                    <div className="p-4 text-center text-xs text-gray-400">
+                      ইনভেন্টরিতে এখনো কোনো পণ্য নেই। নতুন পণ্য ক্রয় করলে বারকোডসহ পণ্য যুক্ত হবে।
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Selected Product & গজ / গিরা Calculator Panel */}
+              {selectedScanProduct && currentScanCalc && (
+                <div className="p-4 sm:p-5 rounded-2xl border-2 border-indigo-500 bg-indigo-50/30 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-indigo-200/70 pb-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-lg bg-indigo-600 text-white text-[10px] font-black uppercase">
+                          সিলেক্টেড পণ্য
+                        </span>
+                        <h4 className="font-black text-base text-gray-900">
+                          {selectedScanProduct.name}
+                        </h4>
+                      </div>
+                      <p className="text-xs text-gray-600 mt-1">
+                        স্টক আছে: <strong className="font-mono text-emerald-700">{selectedScanProduct.stock} {getUnitLabelBn(selectedScanProduct.unit)}</strong>
+                        {" • "}আসল খরচ: <strong className="font-mono text-gray-900">৳{selectedUnitCost.toLocaleString()}</strong>
+                        {selectedScanProduct.sellingPrice ? (
+                          <>
+                            {" • "}নির্ধারিত বিক্রয় দর: <strong className="font-mono text-indigo-700">৳{selectedScanProduct.sellingPrice.toLocaleString()}</strong>
+                          </>
+                        ) : null}
+                      </p>
+                    </div>
+                    {selectedScanProduct.barcode && (
+                      <div className="bg-white p-1.5 rounded-xl border border-gray-200">
+                        <BarcodeDisplay code={selectedScanProduct.barcode} height={28} showText />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Measure Mode Switcher */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-black text-gray-700">মাপার পদ্ধতি (Unit Mode):</span>
+                    <div className="flex p-0.5 bg-white rounded-xl border border-indigo-200 text-xs font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setMeasureMode("cloth")}
+                        className={cn(
+                          "px-3 py-1.5 rounded-lg cursor-pointer transition-all",
+                          measureMode === "cloth" ? "bg-indigo-600 text-white shadow-2xs" : "text-gray-600 hover:text-gray-900"
+                        )}
+                      >
+                        গজ ও গিরা (১ গজ = ১৬ গিরা)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMeasureMode("unit")}
+                        className={cn(
+                          "px-3 py-1.5 rounded-lg cursor-pointer transition-all",
+                          measureMode === "unit" ? "bg-indigo-600 text-white shadow-2xs" : "text-gray-600 hover:text-gray-900"
+                        )}
+                      >
+                        সাধারণ সংখ্যা ({getUnitLabelBn(selectedScanProduct.unit)})
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Yard / Gira / Manual Qty & Selling Rate Inputs */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {measureMode === "cloth" ? (
+                      <>
+                        <div>
+                          <label className="block text-xs font-bold text-gray-700 mb-1">
+                            কত গজ (Yards)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={scanYards}
+                            onChange={e => setScanYards(e.target.value)}
+                            className="w-full px-3.5 py-2.5 bg-white rounded-xl border border-indigo-300 text-base font-black font-mono text-gray-900 focus:outline-none focus:border-indigo-600"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-gray-700 mb-1">
+                            কত গিরা (০–১৫ গিরা)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={scanGira}
+                            onChange={e => setScanGira(e.target.value)}
+                            className="w-full px-3.5 py-2.5 bg-white rounded-xl border border-indigo-300 text-base font-black font-mono text-gray-900 focus:outline-none focus:border-indigo-600"
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold text-gray-700 mb-1">
+                          পরিমাণ ({getUnitLabelBn(selectedScanProduct.unit)})
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={scanManualQty}
+                          onChange={e => setScanManualQty(e.target.value)}
+                          className="w-full px-3.5 py-2.5 bg-white rounded-xl border border-indigo-300 text-base font-black font-mono text-gray-900 focus:outline-none focus:border-indigo-600"
+                        />
+                      </div>
+                    )}
+
+                    {/* Selling Rate per Yard / Unit */}
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 mb-1">
+                        ১ {measureMode === "cloth" ? "গজের" : getUnitLabelBn(selectedScanProduct.unit) + " এর"} বিক্রয় দর (৳)
+                      </label>
+                      <div className="relative">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 font-bold text-sm">৳</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={scanRateInput}
+                          onChange={e => setScanRateInput(e.target.value)}
+                          placeholder="দর লিখুন"
+                          className="w-full pl-7 pr-3 py-2.5 bg-white rounded-xl border-2 border-indigo-400 text-base font-black font-mono text-indigo-900 focus:outline-none focus:border-indigo-700"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Quick Gira Fraction Buttons */}
+                  {measureMode === "cloth" && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-gray-500 font-bold mr-1">দ্রুত গিরা:</span>
+                      {[
+                        { label: "০ গিরা", g: "0" },
+                        { label: "৪ গিরা (¼ গজ)", g: "4" },
+                        { label: "৮ গিরা (½ গজ)", g: "8" },
+                        { label: "১২ গিরা (¾ গজ)", g: "12" },
+                      ].map(preset => (
+                        <button
+                          key={preset.g}
+                          type="button"
+                          onClick={() => setScanGira(preset.g)}
+                          className={cn(
+                            "px-2.5 py-1 rounded-lg font-bold border cursor-pointer transition-all",
+                            scanGira === preset.g
+                              ? "bg-indigo-600 text-white border-indigo-600"
+                              : "bg-white text-gray-700 border-gray-200 hover:bg-indigo-50"
+                          )}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Live Item Price & Profit Preview + Add to Cart Button */}
+                  <div className="bg-white rounded-2xl p-3.5 border border-indigo-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-bold text-gray-600">
+                        মোট মাপ: <strong className="text-gray-900">{currentScanCalc.formattedMeasure}</strong>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="text-sm font-black font-mono text-gray-900">
+                          মোট দাম: ৳{currentScanCalc.lineTotal.toLocaleString()}
+                        </span>
+                        <span
+                          className={cn(
+                            "text-xs font-black font-mono px-2 py-0.5 rounded-lg border",
+                            currentScanCalc.lineProfit >= 0
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : "bg-rose-50 text-rose-700 border-rose-200"
+                          )}
+                        >
+                          সম্ভাব্য লাভ: ৳{currentScanCalc.lineProfit.toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleAddScanItemToCart}
+                      className="w-full sm:w-auto px-5 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.98]"
+                    >
+                      <ShoppingCart className="w-4 h-4" />
+                      <span>বিলে যোগ করুন</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Customer Info & Payment Method Card for Scan Sale */}
+            <div className="bg-white rounded-3xl p-5 sm:p-6 border border-gray-200 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-black uppercase text-gray-600 tracking-wider flex items-center gap-1.5">
+                  <UserCircle className="w-4 h-4 text-gray-700" />
+                  <span>কাস্টমার ও পেমেন্ট মাধ্যম (ঐচ্ছিক)</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomerDropdownInEntry(!showCustomerDropdownInEntry)}
+                  className="text-xs font-bold text-gray-800 bg-white hover:bg-gray-100 border border-gray-300 px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>কাস্টমার খুঁজুন ({customersList.length})</span>
+                </button>
+              </div>
+
+              {showCustomerDropdownInEntry && (
+                <div className="p-3 bg-slate-50 rounded-2xl border border-gray-200 space-y-2">
+                  <input
+                    type="text"
+                    placeholder="নাম বা মোবাইল দিয়ে খুঁজুন..."
+                    value={customerSearchQueryInEntry}
+                    onChange={e => setCustomerSearchQueryInEntry(e.target.value)}
+                    className="w-full px-3 py-2 bg-white rounded-xl border border-gray-300 text-xs"
+                  />
+                  <div className="max-h-36 overflow-y-auto divide-y divide-gray-100 bg-white rounded-xl border border-gray-200">
+                    {customersList
+                      .filter(c => {
+                        if (!customerSearchQueryInEntry.trim()) return true;
+                        const q = customerSearchQueryInEntry.toLowerCase();
+                        return c.name.toLowerCase().includes(q) || (c.phone && c.phone.includes(q));
+                      })
+                      .slice(0, 8)
+                      .map(cust => (
+                        <button
+                          key={cust.id}
+                          type="button"
+                          onClick={() => {
+                            setCustomerName(cust.name);
+                            setCustomerPhone(cust.phone || "");
+                            setCustomerAddress(cust.address || "");
+                            setSelectedCustomerId(cust.id || "");
+                            setShowCustomerDropdownInEntry(false);
+                          }}
+                          className="w-full p-2 text-left hover:bg-gray-50 flex items-center justify-between text-xs cursor-pointer"
+                        >
+                          <span className="font-bold text-gray-900">{cust.name} {cust.phone ? `(${cust.phone})` : ""}</span>
+                          <span className="font-mono text-[11px] font-bold text-amber-800">
+                            {cust.totalDue > 0 ? `বাকি: ৳${cust.totalDue.toLocaleString()}` : "পরিশোধিত"}
+                          </span>
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <input
+                  type="text"
+                  placeholder="কাস্টমার নাম"
+                  value={customerName}
+                  onChange={e => setCustomerName(e.target.value)}
+                  className="px-3 py-2 bg-white rounded-xl border border-gray-300 text-xs"
+                />
+                <input
+                  type="tel"
+                  placeholder="মোবাইল নং"
+                  value={customerPhone}
+                  onChange={e => setCustomerPhone(e.target.value)}
+                  className="px-3 py-2 bg-white rounded-xl border border-gray-300 text-xs font-mono"
+                />
+                <select
+                  value={paymentMethod}
+                  onChange={e => setPaymentMethod(e.target.value)}
+                  className="px-3 py-2 bg-white rounded-xl border border-gray-300 text-xs font-bold cursor-pointer"
+                >
+                  <option value="Cash">ক্যাশ (Cash Drawer)</option>
+                  {banks.map(b => (
+                    <option key={b.id} value={b.name}>{b.name}</option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  placeholder="নোট / ঠিকানা"
+                  value={saleNotes}
+                  onChange={e => setSaleNotes(e.target.value)}
+                  className="px-3 py-2 bg-white rounded-xl border border-gray-300 text-xs"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Right Side: Scanned Cart Items + Discount + Balancing Checkout */}
+          <div className="lg:col-span-5 space-y-5">
+            <div className="bg-white rounded-3xl p-5 sm:p-6 border border-gray-200 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <ShoppingBag className="w-5 h-5 text-indigo-600" />
+                  <h3 className="font-black text-base text-gray-900">
+                    বিক্রয় কার্ট ({scanCartItems.length} টি আইটেম)
+                  </h3>
+                </div>
+                {scanCartItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setScanCartItems([])}
+                    className="text-xs font-bold text-rose-600 hover:underline cursor-pointer"
+                  >
+                    সব মুছুন
+                  </button>
+                )}
+              </div>
+
+              {/* Cart Items List */}
+              {scanCartItems.length === 0 ? (
+                <div className="py-10 text-center bg-slate-50 rounded-2xl border border-dashed border-gray-300 space-y-1.5">
+                  <Package className="w-7 h-7 text-gray-400 mx-auto" />
+                  <p className="text-xs font-bold text-gray-500">
+                    বাম পাশ থেকে বারকোড স্ক্যান বা পণ্য সিলেক্ট করে &ldquo;বিলে যোগ করুন&rdquo; চাপুন
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {scanCartItems.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="p-3 rounded-2xl bg-slate-50 border border-gray-200 flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="text-xs font-black text-gray-900">
+                          {idx + 1}. {item.productName}
+                        </div>
+                        <div className="text-[11px] text-gray-600 font-medium">
+                          {item.formattedMeasure} × <span className="font-mono font-bold">৳{item.sellingRate.toLocaleString()}</span>
+                        </div>
+                        <div className="text-[10px] font-mono text-emerald-700 font-bold">
+                          খরচ: ৳{item.lineCost.toLocaleString()} • লাভ: ৳{item.lineProfit.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0 flex items-center gap-2">
+                        <span className="font-mono font-black text-sm text-gray-900">
+                          ৳{item.lineTotal.toLocaleString()}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setScanCartItems(prev => prev.filter(c => c.id !== item.id))}
+                          className="p-1 text-gray-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 cursor-pointer"
+                          title="আইটেম সরান"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Subtotal, Cost & Net Profit KPI */}
+              <div className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-200 space-y-2">
+                <div className="flex justify-between text-xs text-gray-600 font-bold">
+                  <span>মোট পণ্য মূল্য:</span>
+                  <span className="font-mono text-gray-900">৳ {scanCartSubtotal.toLocaleString()}</span>
+                </div>
+                {computedDiscountAmount > 0 && (
+                  <div className="flex justify-between text-xs text-rose-600 font-bold">
+                    <span>ছাড় ({computedDiscountPercent}%):</span>
+                    <span className="font-mono">- ৳ {computedDiscountAmount.toLocaleString()}</span>
+                  </div>
+                )}
+                <div className="flex justify-between items-center pt-1.5 border-t border-indigo-200">
+                  <span className="text-xs font-black text-gray-900">সর্বমোট প্রদেয় (Net Bill):</span>
+                  <span className="text-xl font-black font-mono text-gray-900">
+                    ৳ {netPayable.toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex justify-between text-[11px] pt-1 border-t border-dashed border-indigo-200">
+                  <span className="text-gray-500 font-bold">মোট আসল খরচ: <strong className="font-mono text-gray-800">৳{scanCartCostTotal.toLocaleString()}</strong></span>
+                  <span className={cn("font-mono font-black", scanNetProfit >= 0 ? "text-emerald-700" : "text-rose-700")}>
+                    নিট লাভ: ৳{scanNetProfit.toLocaleString()}
+                  </span>
+                </div>
+              </div>
+
+              {/* Discount Controls */}
+              <div className="p-3.5 rounded-2xl border border-gray-200 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-gray-700">
+                  <span className="flex items-center gap-1"><Tag className="w-3.5 h-3.5" /> ছাড় / ডিসকাউন্ট</span>
+                  <div className="flex bg-gray-100 p-0.5 rounded-lg text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setDiscountType("amount")}
+                      className={cn("px-2 py-0.5 rounded cursor-pointer", discountType === "amount" ? "bg-white font-black shadow-2xs" : "text-gray-500")}
+                    >
+                      ৳ টাকায়
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDiscountType("percent")}
+                      className={cn("px-2 py-0.5 rounded cursor-pointer", discountType === "percent" ? "bg-white font-black shadow-2xs" : "text-gray-500")}
+                    >
+                      % শতকরা
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={discountInput}
+                  onChange={e => setDiscountInput(e.target.value)}
+                  placeholder={discountType === "amount" ? "ছাড়ের পরিমাণ (৳)" : "ছাড়ের হার (%)"}
+                  className="w-full px-3 py-2 bg-white rounded-xl border border-gray-300 text-xs font-mono font-bold"
+                />
+              </div>
+
+              {/* Cash / Full Due Mode & Received Amount */}
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-gray-100 rounded-xl border border-gray-200 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={handleAutoEqual}
+                    className={cn(
+                      "py-2 rounded-lg cursor-pointer transition-all",
+                      !isFullDue ? "bg-white text-emerald-700 shadow-2xs font-black" : "text-gray-600"
+                    )}
+                  >
+                    নগদ / সমান সমান
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAutoFullDue}
+                    className={cn(
+                      "py-2 rounded-lg cursor-pointer transition-all",
+                      isFullDue ? "bg-amber-600 text-white shadow-2xs font-black" : "text-amber-800"
+                    )}
+                  >
+                    ১০০% সম্পূর্ণ বাকি
+                  </button>
+                </div>
+
+                <div className="relative">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 font-bold text-sm">৳</span>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder={netPayable > 0 ? netPayable.toString() : "0"}
+                    value={receivedAmount}
+                    onChange={e => {
+                      const val = e.target.value;
+                      setReceivedAmount(val);
+                      if (val === "0") setIsFullDueMode(true);
+                      else if (parseFloat(val) > 0) setIsFullDueMode(false);
+                    }}
+                    className="w-full pl-8 pr-24 py-3 rounded-xl border-2 border-gray-300 text-lg font-black font-mono text-gray-900 focus:outline-none focus:border-indigo-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAutoEqual}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-bold cursor-pointer"
+                  >
+                    সমান সমান
+                  </button>
+                </div>
+
+                {netPayable > 0 && (
+                  <div className={cn(
+                    "p-2.5 rounded-xl border text-xs font-bold",
+                    isFullDue ? "bg-amber-50 border-amber-300 text-amber-900"
+                      : isBalanced ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                      : isShort ? "bg-amber-50 border-amber-200 text-amber-800"
+                      : "bg-slate-50 border-gray-200 text-gray-800"
+                  )}>
+                    {isFullDue
+                      ? `⚠️ সম্পূর্ণ বাকি: ৳${netPayable.toLocaleString()}`
+                      : isBalanced
+                      ? "✓ সম্পূর্ণ সমান সমান পরিশোধ"
+                      : isShort
+                      ? `আংশিক বাকি থাকবে: ৳${Math.abs(diff).toLocaleString()}`
+                      : `কাস্টমারকে ফেরত: ৳${diff.toLocaleString()}`}
+                  </div>
+                )}
+              </div>
+
+              {/* Save Scan Sale Action */}
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isSubmitting || scanCartItems.length === 0}
+                  onClick={handleSaveScanSale}
+                  className={cn(
+                    "w-full py-4 disabled:opacity-40 rounded-2xl font-black text-sm transition-all shadow-sm active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer",
+                    isFullDue ? "bg-amber-600 hover:bg-amber-700 text-white" : "bg-indigo-600 hover:bg-indigo-700 text-white"
+                  )}
+                >
+                  {isSubmitting ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>সংরক্ষণ হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-4 h-4" />
+                      <span>বিক্রয় সম্পন্ন ও স্টক আপডেট করুন</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={resetForm}
+                  className="w-full py-2 bg-white hover:bg-gray-50 text-gray-700 rounded-xl text-xs font-bold border border-gray-200 cursor-pointer"
+                >
+                  রিসেট করুন
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Camera Barcode Scanner Modal */}
+          {showCameraScanner && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+              <div className="bg-white rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+                <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+                  <div className="flex items-center gap-2">
+                    <Camera className="w-5 h-5 text-indigo-600" />
+                    <h4 className="font-black text-sm text-gray-900">ক্যামেরা বারকোড স্ক্যানার</h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowCameraScanner(false)}
+                    className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="rounded-2xl overflow-hidden bg-slate-900 aspect-video flex items-center justify-center">
+                  <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
+                </div>
+                <p className="text-xs font-bold text-center text-gray-600">
+                  {cameraStatusText || "ক্যামেরা প্রস্তুত হচ্ছে..."}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ================= TAB 2: COUNTER SALES REGISTER & DAILY TALLY ================= */}
       {activeTab === "register" && (
         <div className="space-y-6">
@@ -3042,17 +4311,39 @@ export default function CounterSaleView({
                         </td>
 
                         <td className="px-5 py-4">
-                          <div className="flex flex-wrap gap-1.5 max-w-md">
-                            {sale.slips.map((s, idx) => (
-                              <span 
-                                key={idx}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white text-gray-800 text-[11px] font-mono border border-gray-200 shadow-2xs"
-                              >
-                                <span className="text-gray-400">#{s.slipNo || idx + 1}:</span>
-                                <strong className="font-bold">৳{s.amount.toLocaleString()}</strong>
-                              </span>
-                            ))}
-                          </div>
+                          {Array.isArray(sale.soldItems) && sale.soldItems.length > 0 ? (
+                            <div className="space-y-1 max-w-md">
+                              <div className="flex flex-wrap gap-1.5">
+                                {sale.soldItems.map((item, idx) => (
+                                  <span
+                                    key={item.id || idx}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-900 text-[11px] border border-indigo-200"
+                                  >
+                                    <span className="font-bold">{item.productName}:</span>
+                                    <span>{item.formattedMeasure}</span>
+                                    <strong className="font-mono">৳{item.lineTotal.toLocaleString()}</strong>
+                                  </span>
+                                ))}
+                              </div>
+                              {typeof sale.totalProfit === "number" && (
+                                <span className="inline-block text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                                  নিট লাভ: ৳{sale.totalProfit.toLocaleString()}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5 max-w-md">
+                              {sale.slips.map((s, idx) => (
+                                <span 
+                                  key={idx}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white text-gray-800 text-[11px] font-mono border border-gray-200 shadow-2xs"
+                                >
+                                  <span className="text-gray-400">#{s.slipNo || idx + 1}:</span>
+                                  <strong className="font-bold">৳{s.amount.toLocaleString()}</strong>
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </td>
 
                         <td className="px-5 py-4 text-right font-mono font-black text-gray-900 text-sm">
@@ -3636,11 +4927,17 @@ export default function CounterSaleView({
                             <td className="p-3 font-mono font-bold text-gray-900">{sale.saleId}</td>
                             <td className="p-3">
                               <div className="flex flex-wrap gap-1 max-w-xs">
-                                {sale.slips.map((sl, i) => (
-                                  <span key={i} className="text-[10px] bg-white border border-gray-200 px-1.5 py-0.5 rounded font-mono">
-                                    #{sl.slipNo || i + 1}: ৳{sl.amount}
-                                  </span>
-                                ))}
+                                {Array.isArray(sale.soldItems) && sale.soldItems.length > 0
+                                  ? sale.soldItems.map((it, i) => (
+                                      <span key={i} className="text-[10px] bg-indigo-50 border border-indigo-200 text-indigo-900 px-1.5 py-0.5 rounded">
+                                        {it.productName} ({it.formattedMeasure}): ৳{it.lineTotal}
+                                      </span>
+                                    ))
+                                  : sale.slips.map((sl, i) => (
+                                      <span key={i} className="text-[10px] bg-white border border-gray-200 px-1.5 py-0.5 rounded font-mono">
+                                        #{sl.slipNo || i + 1}: ৳{sl.amount}
+                                      </span>
+                                    ))}
                               </div>
                             </td>
                             <td className="p-3 text-right font-mono font-bold">৳{sale.totalSlipsAmount.toLocaleString()}</td>
@@ -4187,19 +5484,40 @@ export default function CounterSaleView({
 
               <div className="pt-2">
                 <span className="font-bold text-gray-800 block mb-2">
-                  স্লিপসমূহের তালিকা:
+                  {Array.isArray(selectedSaleForView.soldItems) && selectedSaleForView.soldItems.length > 0
+                    ? "বিক্রিত পণ্যের তালিকা (বারকোড ও গজ/গিরা):"
+                    : "স্লিপসমূহের তালিকা:"}
                 </span>
                 <div className="space-y-1.5 bg-white border border-gray-200 p-3.5 rounded-2xl shadow-2xs">
-                  {selectedSaleForView.slips.map((s, idx) => (
-                    <div key={idx} className="flex justify-between items-center text-xs py-1 border-b border-gray-100 last:border-none">
-                      <span className="text-gray-700">স্লিপ #{s.slipNo || idx + 1} {s.notes ? `(${s.notes})` : ''}</span>
-                      <strong className="font-mono text-gray-900">৳ {s.amount.toLocaleString()}</strong>
-                    </div>
-                  ))}
+                  {Array.isArray(selectedSaleForView.soldItems) && selectedSaleForView.soldItems.length > 0
+                    ? selectedSaleForView.soldItems.map((item, idx) => (
+                        <div key={item.id || idx} className="flex justify-between items-start text-xs py-1.5 border-b border-gray-100 last:border-none gap-2">
+                          <div>
+                            <span className="font-bold text-gray-900">{idx + 1}. {item.productName}</span>
+                            <div className="text-[11px] text-gray-500">
+                              {item.formattedMeasure} × ৳{item.sellingRate.toLocaleString()}
+                              {item.barcode ? ` • [${item.barcode}]` : ""}
+                            </div>
+                          </div>
+                          <strong className="font-mono text-gray-900 shrink-0">৳ {item.lineTotal.toLocaleString()}</strong>
+                        </div>
+                      ))
+                    : selectedSaleForView.slips.map((s, idx) => (
+                        <div key={idx} className="flex justify-between items-center text-xs py-1 border-b border-gray-100 last:border-none">
+                          <span className="text-gray-700">স্লিপ #{s.slipNo || idx + 1} {s.notes ? `(${s.notes})` : ''}</span>
+                          <strong className="font-mono text-gray-900">৳ {s.amount.toLocaleString()}</strong>
+                        </div>
+                      ))}
                   <div className="border-t border-gray-200 pt-2 mt-2 flex justify-between font-black text-sm">
-                    <span className="text-gray-800">সর্বমোট স্লিপ:</span>
+                    <span className="text-gray-800">সর্বমোট বিল:</span>
                     <span className="text-gray-900">৳ {selectedSaleForView.totalSlipsAmount.toLocaleString()}</span>
                   </div>
+                  {typeof selectedSaleForView.totalProfit === "number" && (
+                    <div className="flex justify-between text-xs text-emerald-700 font-black pt-1">
+                      <span>এই বিলে নিট লাভ (লাভ-খরচ সমন্বিত):</span>
+                      <span className="font-mono">৳ {selectedSaleForView.totalProfit.toLocaleString()}</span>
+                    </div>
+                  )}
                   {(selectedSaleForView.discountAmount && selectedSaleForView.discountAmount > 0) && (
                     <div className="flex justify-between text-xs text-rose-600 font-bold pt-1">
                       <span>ছাড় / ডিসকাউন্ট {selectedSaleForView.discountPercent ? `(${selectedSaleForView.discountPercent}%)` : ''}:</span>
@@ -4298,6 +5616,9 @@ export default function CounterSaleView({
             <div className="p-3 bg-rose-50/60 rounded-2xl border border-rose-100 text-[11px] text-rose-800 space-y-1">
               <p className="font-bold">• এই সেল এবং এর সকল স্লিপ রেকর্ড স্থায়ীভাবে মুছে যাবে।</p>
               <p>• সংশ্লিষ্ট ক্যাশ লেনদেন এবং কাস্টমার বাকি খাতা থেকে এই বিলের হিসাব স্বয়ংক্রিয়ভাবে সমন্বয় (রিভার্স) হবে।</p>
+              {Array.isArray(saleToDelete.soldItems) && saleToDelete.soldItems.length > 0 && (
+                <p className="font-bold">• বিক্রিত পণ্যের স্টক স্বয়ংক্রিয়ভাবে ইনভেন্টরিতে ফেরত যোগ হবে।</p>
+              )}
             </div>
 
             <div className="flex gap-2 pt-2">

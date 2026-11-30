@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from "react";
 import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, increment, where, getDocs } from "firebase/firestore";
-import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
-import { Supplier, Bank, UserRole, Transaction, SupplierTransaction, PurchaseItem, Product, StockLedgerEntry, Category, PurchaseModel, PurchasePdfAttachment } from "@/src/types";
+import { db, OperationType, handleFirestoreError, updateDoc, cleanFirestoreData } from "@/src/lib/firebase";
+import { Supplier, Bank, UserRole, Transaction, SupplierTransaction, PurchaseItem, Product, StockLedgerEntry, Category, PurchaseModel, PurchasePdfAttachment, PricingAdjustmentMode } from "@/src/types";
 import { cn, formatCurrency, computeDynamicPurchases, sortSuppliersByCode, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { 
-  Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw, Camera, CheckCircle2, ZoomIn, Loader2, Upload, ChevronLeft, ChevronRight, Sparkles
+  Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw, Camera, CheckCircle2, ZoomIn, Loader2, Upload, ChevronLeft, ChevronRight, Sparkles, QrCode, Truck, TrendingUp, RefreshCw
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
@@ -15,6 +15,9 @@ import PurchaseAttachmentUploader, { dataUrlToBlobUrl, formatBytesCompact } from
 import { exportHtmlToPdf, escapePdfHtml } from "@/src/lib/pdfExport";
 import YearMonthFilter from "@/src/components/YearMonthFilter";
 import { computeTopCategories } from "@/src/lib/categoryRanking";
+import BarcodeDisplay from "@/src/components/BarcodeDisplay";
+import { generateUniqueBarcode, printBarcodeLabels, PrintableBarcodeLabelItem } from "@/src/lib/barcode";
+import { calculatePurchaseItemPricing, round2 } from "@/src/lib/pricingAndMeasure";
 import {
   savePurchaseAttachments,
   deletePurchaseAttachments,
@@ -44,6 +47,7 @@ export default function Purchase({
   const [banks, setBanks] = useState<Bank[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [companyInfo, setCompanyInfo] = useState<{ companyName?: string }>({ companyName: "Modern Cloth Store" });
   const [loading, setLoading] = useState(true);
 
   // Form or list switch
@@ -62,23 +66,67 @@ export default function Purchase({
   const [invoicePdfs, setInvoicePdfs] = useState<PurchasePdfAttachment[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Post-save sticker print banner
+  const [lastSavedPurchaseStickers, setLastSavedPurchaseStickers] = useState<{ refNo: string; items: PrintableBarcodeLabelItem[] } | null>(null);
+
   // Itemized optional purchase items states
   const [isItemsExpanded, setIsItemsExpanded] = useState(false);
   const [purchaseItems, setPurchaseItems] = useState<PurchaseItem[]>([]);
   const [activeItemRowIdx, setActiveItemRowIdx] = useState<number>(0);
 
+  const collectExistingBarcodes = (extraExcludeIndex?: number): Set<string> => {
+    const used = new Set<string>();
+    products.forEach((p) => {
+      if (p.barcode) used.add(p.barcode);
+    });
+    purchaseItems.forEach((item, idx) => {
+      if (idx !== extraExcludeIndex && item.barcode) used.add(item.barcode);
+    });
+    return used;
+  };
+
+  const recomputePurchaseItemRow = (item: PurchaseItem): PurchaseItem => {
+    const pricing = calculatePurchaseItemPricing({
+      quantity: Number(item.quantity) || 0,
+      unitPrice: Number(item.unitPrice) || 0,
+      transportType: item.transportCostType || "amount",
+      transportValue: Number(item.transportCostValue) || 0,
+      profitType: item.profitType || "percent",
+      profitValue: Number(item.profitValue) || 0,
+    });
+    return {
+      ...item,
+      totalAmount: pricing.baseTotal,
+      transportCostType: pricing.transportType,
+      transportCostValue: pricing.transportValue,
+      transportPerUnit: pricing.transportPerUnit,
+      landedUnitCost: pricing.landedUnitCost,
+      profitType: pricing.profitType,
+      profitValue: pricing.profitValue,
+      profitPerUnit: pricing.profitPerUnit,
+      sellingPrice: pricing.sellingPrice,
+      profitTotal: pricing.profitTotal,
+    };
+  };
+
   const handleAddRow = () => {
+    const newBarcode = generateUniqueBarcode(collectExistingBarcodes());
     setPurchaseItems([
       ...purchaseItems,
-      {
+      recomputePurchaseItemRow({
         productName: "",
         category: "",
         subCategory: "",
-        unit: "Piece",
+        unit: "Yard",
         quantity: 1,
         unitPrice: 0,
-        totalAmount: 0
-      }
+        totalAmount: 0,
+        barcode: newBarcode,
+        transportCostType: "amount",
+        transportCostValue: 0,
+        profitType: "percent",
+        profitValue: 0,
+      })
     ]);
   };
 
@@ -88,24 +136,75 @@ export default function Purchase({
 
   const handleRowChange = (index: number, field: keyof PurchaseItem, value: any) => {
     const updated = [...purchaseItems];
-    updated[index] = {
+    let nextItem: PurchaseItem = {
       ...updated[index],
       [field]: value
     };
-    
-    if (field === "quantity" || field === "unitPrice") {
-      const qty = field === "quantity" ? parseFloat(value) || 0 : parseFloat(updated[index].quantity as any) || 0;
-      const price = field === "unitPrice" ? parseFloat(value) || 0 : parseFloat(updated[index].unitPrice as any) || 0;
-      updated[index].totalAmount = Number((qty * price).toFixed(2));
+
+    // Auto-match existing catalog product when typing exact name or selecting from datalist
+    if (field === "productName") {
+      const matchedProd = products.find(
+        (p) => p.name.trim().toLowerCase() === String(value || "").trim().toLowerCase()
+      );
+      if (matchedProd) {
+        if (matchedProd.barcode) nextItem.barcode = matchedProd.barcode;
+        if (!nextItem.category && matchedProd.category) nextItem.category = matchedProd.category;
+        if (!nextItem.subCategory && matchedProd.subCategory) nextItem.subCategory = matchedProd.subCategory;
+        if (matchedProd.unit) nextItem.unit = matchedProd.unit as PurchaseItem["unit"];
+        if ((Number(nextItem.unitPrice) || 0) === 0 && matchedProd.lastPurchasePrice) {
+          nextItem.unitPrice = matchedProd.lastPurchasePrice;
+        }
+        if ((Number(nextItem.transportCostValue) || 0) === 0 && matchedProd.transportCostValue) {
+          nextItem.transportCostType = matchedProd.transportCostType || "amount";
+          nextItem.transportCostValue = matchedProd.transportCostValue;
+        }
+        if ((Number(nextItem.profitValue) || 0) === 0 && matchedProd.profitValue) {
+          nextItem.profitType = matchedProd.profitType || "percent";
+          nextItem.profitValue = matchedProd.profitValue;
+        }
+      }
     }
-    
+
+    updated[index] = recomputePurchaseItemRow(nextItem);
+    setPurchaseItems(updated);
+  };
+
+  // Allow user to directly type Selling Price on a purchase item and back-calculate profit ৳
+  const handleDirectSellingPriceChange = (index: number, newSellingRaw: string) => {
+    const updated = [...purchaseItems];
+    const current = recomputePurchaseItemRow(updated[index]);
+    const landed = current.landedUnitCost || 0;
+    const desiredSell = Math.max(0, parseFloat(newSellingRaw) || 0);
+    const diffProfit = round2(Math.max(0, desiredSell - landed));
+    updated[index] = recomputePurchaseItemRow({
+      ...current,
+      profitType: "amount",
+      profitValue: diffProfit,
+    });
+    setPurchaseItems(updated);
+  };
+
+  const handleRegenerateRowBarcode = (index: number) => {
+    const updated = [...purchaseItems];
+    updated[index] = {
+      ...updated[index],
+      barcode: generateUniqueBarcode(collectExistingBarcodes(index)),
+    };
     setPurchaseItems(updated);
   };
 
   const itemsTotalSum = purchaseItems.reduce((acc, item) => acc + (item.totalAmount || 0), 0);
+  const itemsTransportSum = purchaseItems.reduce((acc, item) => acc + ((item.transportPerUnit || 0) * (Number(item.quantity) || 0)), 0);
+  const itemsLandedSum = round2(itemsTotalSum + itemsTransportSum);
+  const itemsExpectedSellingSum = purchaseItems.reduce((acc, item) => acc + ((item.sellingPrice || 0) * (Number(item.quantity) || 0)), 0);
+  const itemsExpectedProfitSum = purchaseItems.reduce((acc, item) => acc + (item.profitTotal || 0), 0);
 
   const handleApplyItemsTotal = () => {
     setTotalAmount(itemsTotalSum.toFixed(2));
+  };
+
+  const handleApplyLandedTotal = () => {
+    setTotalAmount(itemsLandedSum.toFixed(2));
   };
 
   // Currency exchange rate states for Indian Supplier configuration
@@ -273,11 +372,18 @@ export default function Purchase({
       setProducts(snap.docs.map(d => ({ id: d.id, ...d.data() } as Product)));
     }, (error) => handleFirestoreError(error, OperationType.LIST, "products"));
 
+    const unsubCompany = onSnapshot(doc(db, "settings", "company"), (snap) => {
+      if (snap.exists()) {
+        setCompanyInfo({ companyName: snap.data().companyName || "Modern Cloth Store" });
+      }
+    });
+
     return () => {
       unsubSuppliers();
       unsubBanks();
       unsubCategories();
       unsubProducts();
+      unsubCompany();
     };
   }, []);
 
@@ -515,15 +621,47 @@ export default function Purchase({
         appendNotes = ` [Exchange Rate: ₹100 = ৳${exchangeRate} | INR Total: ₹${parseFloat(inrTotalAmount || "0").toFixed(2)} | INR Paid: ₹${parseFloat(inrPaidAmount || "0").toFixed(2)}]`;
       }
 
-      const validItems = isItemsExpanded 
+      const rawValidItems = isItemsExpanded 
         ? purchaseItems.filter(item => item.productName && item.productName.trim() !== "")
         : [];
 
+      const usedBarcodes = new Set<string>(products.map((p) => p.barcode || "").filter(Boolean));
+      const normalizedValidItems: PurchaseItem[] = rawValidItems.map((raw) => {
+        const trimmedName = raw.productName.trim();
+        const existingProd = products.find(
+          (p) =>
+            (raw.barcode && p.barcode === raw.barcode) ||
+            p.name.trim().toLowerCase() === trimmedName.toLowerCase()
+        );
+        let assignedBarcode = (raw.barcode || existingProd?.barcode || "").trim();
+        if (!assignedBarcode) {
+          assignedBarcode = generateUniqueBarcode(usedBarcodes);
+        }
+        usedBarcodes.add(assignedBarcode);
+        return {
+          ...recomputePurchaseItemRow(raw),
+          productName: trimmedName,
+          barcode: assignedBarcode,
+        };
+      });
+
+      const baseSum = round2(normalizedValidItems.reduce((acc, it) => acc + (it.totalAmount || 0), 0));
+      const transportSum = round2(
+        normalizedValidItems.reduce((acc, it) => acc + (it.transportPerUnit || 0) * (Number(it.quantity) || 0), 0)
+      );
+      const expectedSellingSum = round2(
+        normalizedValidItems.reduce((acc, it) => acc + (it.sellingPrice || 0) * (Number(it.quantity) || 0), 0)
+      );
+      const expectedProfitSum = round2(
+        normalizedValidItems.reduce((acc, it) => acc + (it.profitTotal || 0), 0)
+      );
+
+      const finalRefNo = refNo || `PUR-${Date.now()}`;
       const purchaseData: PurchaseModel = {
         supplierId,
         supplierName: supplierNameStr,
         date,
-        refNo: refNo || `PUR-${Date.now()}`,
+        refNo: finalRefNo,
         totalAmount: totalVal,
         paidAmount: paidVal,
         dueAmount: savedDue,
@@ -533,12 +671,20 @@ export default function Purchase({
         invoicePhoto: "",
         hdPhotoCount: invoicePhotos.length,
         pdfCount: invoicePdfs.length,
-        ...(validItems.length > 0 ? { items: validItems } : {}),
+        ...(normalizedValidItems.length > 0
+          ? {
+              items: normalizedValidItems,
+              baseItemsTotal: baseSum,
+              transportCostTotal: transportSum,
+              expectedSellingTotal: expectedSellingSum,
+              expectedProfitTotal: expectedProfitSum,
+            }
+          : {}),
         createdAt: new Date().toISOString()
       };
 
       // 1. Create Purchase document (lightweight metadata; 10+ HD photos & 5+ PDFs stored chunked)
-      const purchaseDocRef = await addDoc(collection(db, "purchases"), purchaseData);
+      const purchaseDocRef = await addDoc(collection(db, "purchases"), cleanFirestoreData(purchaseData));
 
       if (invoicePhotos.length > 0 || invoicePdfs.length > 0) {
         const savedAttachments = await savePurchaseAttachments(
@@ -553,9 +699,10 @@ export default function Purchase({
         });
       }
 
-      // If product details are entered, update inventory stock and create stock ledger entries
-      if (validItems.length > 0) {
-        for (const item of validItems) {
+      // If product details are entered, update inventory stock, pricing, barcodes, and create stock ledger entries
+      const savedStickerItems: PrintableBarcodeLabelItem[] = [];
+      if (normalizedValidItems.length > 0) {
+        for (const item of normalizedValidItems) {
           const trimmedName = item.productName.trim();
           const productsRef = collection(db, "products");
           const q = query(productsRef, where("name", "==", trimmedName));
@@ -564,7 +711,9 @@ export default function Purchase({
           let productId = "";
           const addedQty = parseFloat(item.quantity as any) || 0;
           const unitPriceVal = parseFloat(item.unitPrice as any) || 0;
-          const totalValItem = parseFloat(item.totalAmount as any) || 0;
+          const landedUnitCostVal = item.landedUnitCost ?? unitPriceVal;
+          const sellingPriceVal = item.sellingPrice ?? landedUnitCostVal;
+          const itemBarcode = item.barcode || generateUniqueBarcode(usedBarcodes);
           
           if (!querySnapshot.empty) {
             const productDoc = querySnapshot.docs[0];
@@ -572,16 +721,36 @@ export default function Purchase({
             const productData = productDoc.data();
             const currentStock = productData.stock || 0;
             const newStock = currentStock + addedQty;
-            const newTotalValue = newStock * unitPriceVal;
+            const finalBarcode = productData.barcode || itemBarcode;
+            const newTotalValue = round2(newStock * landedUnitCostVal);
             
-            await updateDoc(doc(db, "products", productId), {
+            await updateDoc(doc(db, "products", productId), cleanFirestoreData({
               stock: newStock,
+              barcode: finalBarcode,
               lastPurchasePrice: unitPriceVal,
+              transportCostType: item.transportCostType || "amount",
+              transportCostValue: item.transportCostValue || 0,
+              transportCostPerUnit: item.transportPerUnit || 0,
+              landedCostPrice: landedUnitCostVal,
+              profitType: item.profitType || "percent",
+              profitValue: item.profitValue || 0,
+              profitPerUnit: item.profitPerUnit || 0,
+              sellingPrice: sellingPriceVal,
               totalPurchaseValue: newTotalValue,
               category: item.category,
               subCategory: item.subCategory || "",
               unit: item.unit,
               updatedAt: new Date().toISOString()
+            }));
+
+            savedStickerItems.push({
+              barcode: finalBarcode,
+              productName: trimmedName,
+              category: item.category,
+              subCategory: item.subCategory,
+              unit: item.unit,
+              sellingPrice: sellingPriceVal,
+              copies: Math.max(1, Math.min(20, Math.round(addedQty) || 1)),
             });
           } else {
             const newProduct = {
@@ -590,16 +759,35 @@ export default function Purchase({
               subCategory: item.subCategory || "",
               unit: item.unit,
               stock: addedQty,
+              barcode: itemBarcode,
               lastPurchasePrice: unitPriceVal,
-              totalPurchaseValue: addedQty * unitPriceVal,
+              transportCostType: item.transportCostType || "amount",
+              transportCostValue: item.transportCostValue || 0,
+              transportCostPerUnit: item.transportPerUnit || 0,
+              landedCostPrice: landedUnitCostVal,
+              profitType: item.profitType || "percent",
+              profitValue: item.profitValue || 0,
+              profitPerUnit: item.profitPerUnit || 0,
+              sellingPrice: sellingPriceVal,
+              totalPurchaseValue: round2(addedQty * landedUnitCostVal),
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString()
             };
-            const docRef = await addDoc(collection(db, "products"), newProduct);
+            const docRef = await addDoc(collection(db, "products"), cleanFirestoreData(newProduct));
             productId = docRef.id;
+
+            savedStickerItems.push({
+              barcode: itemBarcode,
+              productName: trimmedName,
+              category: item.category,
+              subCategory: item.subCategory,
+              unit: item.unit,
+              sellingPrice: sellingPriceVal,
+              copies: Math.max(1, Math.min(20, Math.round(addedQty) || 1)),
+            });
           }
           
-          // Stock ledger record
+          // Stock ledger record (records effective landed cost per unit)
           const ledgerDoc = {
             productId,
             productName: trimmedName,
@@ -608,14 +796,19 @@ export default function Purchase({
             refNo: purchaseData.refNo,
             quantity: addedQty,
             unit: item.unit,
-            unitPrice: unitPriceVal,
-            totalAmount: totalValItem,
+            unitPrice: landedUnitCostVal,
+            totalAmount: round2(addedQty * landedUnitCostVal),
             supplierId,
             supplierName: supplierNameStr,
+            notes: `Base ৳${unitPriceVal} + Transport ৳${item.transportPerUnit || 0} = ৳${landedUnitCostVal} | Sell ৳${sellingPriceVal} | Barcode: ${itemBarcode}`,
             createdAt: new Date().toISOString()
           };
           await addDoc(collection(db, "stockLedger"), ledgerDoc);
         }
+      }
+
+      if (savedStickerItems.length > 0) {
+        setLastSavedPurchaseStickers({ refNo: finalRefNo, items: savedStickerItems });
       }
 
       // 2. Increment supplier totals (Total purchases gross + Supplier Due minus return)
@@ -730,8 +923,8 @@ export default function Purchase({
             const itemQty = parseFloat(item.quantity as any) || 0;
             
             const newStock = Math.max(0, currentStock - itemQty);
-            const price = productData.lastPurchasePrice || 0;
-            const newTotalValue = newStock * price;
+            const price = productData.landedCostPrice || productData.lastPurchasePrice || 0;
+            const newTotalValue = round2(newStock * price);
             
             await updateDoc(doc(db, "products", productDoc.id), {
               stock: newStock,
@@ -1196,6 +1389,42 @@ export default function Purchase({
         </button>
       </div>
 
+      {/* Post-Purchase Barcode Stickers Ready Banner */}
+      {lastSavedPurchaseStickers && (
+        <div className="bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs print:hidden">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <QrCode className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-sm font-black text-emerald-950">
+                ক্রয় ({lastSavedPurchaseStickers.refNo}) সম্পন্ন — {lastSavedPurchaseStickers.items.length}টি পণ্যের বারকোড তৈরি হয়েছে!
+              </p>
+              <p className="text-xs text-emerald-800">
+                পণ্যের গায়ে লাগানোর জন্য বারকোড স্টিকার এখনই প্রিন্ট করতে পারেন অথবা পরবর্তীতে ইনভেন্টরি থেকে প্রিন্ট করুন।
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => printBarcodeLabels(lastSavedPurchaseStickers.items, companyInfo)}
+              className="px-4 py-2 bg-slate-900 hover:bg-black text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <Printer className="w-4 h-4" />
+              <span>বারকোড স্টিকার প্রিন্ট</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLastSavedPurchaseStickers(null)}
+              className="px-3 py-2 bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-200 rounded-xl text-xs font-bold cursor-pointer"
+            >
+              বন্ধ করুন
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Switch */}
       <AnimatePresence mode="wait">
         {viewState === "form" ? (
@@ -1486,136 +1715,339 @@ export default function Purchase({
                             ))}
                           </div>
                         )}
+                        <datalist id="purchase-existing-products-list">
+                          {products.map((prod) => (
+                            <option key={prod.id || prod.name} value={prod.name} />
+                          ))}
+                        </datalist>
+
                         {purchaseItems.length === 0 ? (
                           <div className="text-center py-6">
                             <span className="text-xs text-slate-500">No items added yet. Click Add Row below to insert products.</span>
                           </div>
                         ) : (
-                          <div className="space-y-4 max-h-[350px] overflow-y-auto pr-1">
-                            {purchaseItems.map((item, index) => (
-                              <div key={index} className="grid grid-cols-1 md:grid-cols-7 gap-2.5 p-3.5 bg-white rounded-2xl border border-slate-200 relative shadow-xs">
-                                <div className="space-y-1 md:col-span-2">
-                                  <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Product Name *</label>
-                                  <input
-                                    type="text"
-                                    required={isItemsExpanded}
-                                    value={item.productName}
-                                    onFocus={() => setActiveItemRowIdx(index)}
-                                    onChange={(e) => handleRowChange(index, "productName", e.target.value)}
-                                    placeholder="Cotton Fabric, Premium Shirt, etc."
-                                    className="w-full p-2.5 text-xs font-bold rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                                  />
+                          <div className="space-y-4 max-h-[540px] overflow-y-auto pr-1">
+                            {purchaseItems.map((item, index) => {
+                              const pricing = calculatePurchaseItemPricing({
+                                quantity: Number(item.quantity) || 0,
+                                unitPrice: Number(item.unitPrice) || 0,
+                                transportType: item.transportCostType || "amount",
+                                transportValue: Number(item.transportCostValue) || 0,
+                                profitType: item.profitType || "percent",
+                                profitValue: Number(item.profitValue) || 0,
+                              });
+                              return (
+                              <div key={index} className="p-4 bg-white rounded-2xl border border-slate-200 relative shadow-xs space-y-3">
+                                {/* Row 1: Core Product Info */}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2.5 items-end">
+                                  <div className="space-y-1 lg:col-span-2">
+                                    <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Product Name *</label>
+                                    <input
+                                      type="text"
+                                      list="purchase-existing-products-list"
+                                      required={isItemsExpanded}
+                                      value={item.productName}
+                                      onFocus={() => setActiveItemRowIdx(index)}
+                                      onChange={(e) => handleRowChange(index, "productName", e.target.value)}
+                                      placeholder="Cotton Fabric, Premium Shirt..."
+                                      className="w-full p-2.5 text-xs font-bold rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                    />
+                                  </div>
+
+                                  <div className="space-y-1">
+                                    <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Category *</label>
+                                    <input
+                                      type="text"
+                                      list="purchase-top-categories-list"
+                                      required={isItemsExpanded}
+                                      value={item.category}
+                                      onFocus={() => setActiveItemRowIdx(index)}
+                                      onChange={(e) => handleRowChange(index, "category", e.target.value)}
+                                      placeholder="Fabric, Garment"
+                                      className="w-full p-2.5 text-xs rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                    />
+                                  </div>
+
+                                  <div className="space-y-1">
+                                    <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Sub Category</label>
+                                    <input
+                                      type="text"
+                                      value={item.subCategory}
+                                      onChange={(e) => handleRowChange(index, "subCategory", e.target.value)}
+                                      placeholder="Color / Size"
+                                      className="w-full p-2.5 text-xs rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                    />
+                                  </div>
+
+                                  <div className="space-y-1">
+                                    <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Unit *</label>
+                                    <select
+                                      value={item.unit}
+                                      onChange={(e) => handleRowChange(index, "unit", e.target.value)}
+                                      className="w-full p-2.5 text-xs rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500 bg-white font-semibold"
+                                    >
+                                      <optgroup label="Fabric Business">
+                                        <option value="Yard">Yard (গজ)</option>
+                                        <option value="Meter">Meter (মিটার)</option>
+                                        <option value="Roll">Roll (রোল)</option>
+                                      </optgroup>
+                                      <optgroup label="Garments & Ready-Made">
+                                        <option value="Piece">Piece (পিস)</option>
+                                        <option value="Pair">Pair (জোড়া)</option>
+                                        <option value="Dozen">Dozen (ডজন)</option>
+                                      </optgroup>
+                                    </select>
+                                  </div>
+
+                                  <div className="space-y-1">
+                                    <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Qty *</label>
+                                    <input
+                                      type="number"
+                                      min="0.01"
+                                      step="0.01"
+                                      required={isItemsExpanded}
+                                      value={item.quantity}
+                                      onChange={(e) => handleRowChange(index, "quantity", e.target.value)}
+                                      placeholder="0"
+                                      className="w-full p-2.5 text-xs font-bold font-mono rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                    />
+                                  </div>
+
+                                  <div className="space-y-1 flex items-end gap-1.5">
+                                    <div className="flex-1">
+                                      <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">ক্রয় দর (Base) *</label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        required={isItemsExpanded}
+                                        value={item.unitPrice}
+                                        onChange={(e) => handleRowChange(index, "unitPrice", e.target.value)}
+                                        placeholder="0.00"
+                                        className="w-full p-2.5 text-xs font-bold font-mono rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                      />
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveRow(index)}
+                                      className="w-8 h-9 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 flex items-center justify-center text-red-500 transition-colors cursor-pointer shrink-0"
+                                      title="Remove item"
+                                    >
+                                      <X className="w-4 h-4" />
+                                    </button>
+                                  </div>
                                 </div>
 
-                                <div className="space-y-1">
-                                  <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Category *</label>
-                                  <input
-                                    type="text"
-                                    list="purchase-top-categories-list"
-                                    required={isItemsExpanded}
-                                    value={item.category}
-                                    onFocus={() => setActiveItemRowIdx(index)}
-                                    onChange={(e) => handleRowChange(index, "category", e.target.value)}
-                                    placeholder="Fabric, Garment"
-                                    className="w-full p-2.5 text-xs rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                                  />
-                                </div>
+                                {/* Row 2: Transport Cost (৳ or %), Profit Margin (৳ or %), Auto Selling Price & Barcode */}
+                                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2.5 border-t border-slate-100 bg-slate-50/70 p-2.5 rounded-xl">
+                                  {/* Transport Cost */}
+                                  <div className="md:col-span-3 space-y-1">
+                                    <div className="flex items-center justify-between">
+                                      <label className="text-[10px] font-black text-sky-800 uppercase flex items-center gap-1">
+                                        <Truck className="w-3 h-3" /> ট্রান্সপোর্ট / ইউনিট
+                                      </label>
+                                      <div className="inline-flex rounded-md border border-slate-200 bg-white overflow-hidden">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRowChange(index, "transportCostType", "amount" as PricingAdjustmentMode)}
+                                          className={cn(
+                                            "px-1.5 py-0.5 text-[10px] font-bold cursor-pointer",
+                                            (item.transportCostType || "amount") === "amount" ? "bg-sky-600 text-white" : "text-slate-600 hover:bg-slate-100"
+                                          )}
+                                        >৳</button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRowChange(index, "transportCostType", "percent" as PricingAdjustmentMode)}
+                                          className={cn(
+                                            "px-1.5 py-0.5 text-[10px] font-bold cursor-pointer",
+                                            item.transportCostType === "percent" ? "bg-sky-600 text-white" : "text-slate-600 hover:bg-slate-100"
+                                          )}
+                                        >%</button>
+                                      </div>
+                                    </div>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="0.01"
+                                      value={item.transportCostValue ?? ""}
+                                      onChange={(e) => handleRowChange(index, "transportCostValue", e.target.value)}
+                                      placeholder={(item.transportCostType || "amount") === "percent" ? "যেমন: 5 %" : "যেমন: 20 ৳"}
+                                      className="w-full p-2 text-xs font-bold font-mono rounded-lg border border-sky-200 bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                                    />
+                                    <span className="text-[10px] font-mono text-slate-500 block">
+                                      +৳{pricing.transportPerUnit.toFixed(2)}/unit (মোট ৳{pricing.transportTotal.toFixed(2)})
+                                    </span>
+                                  </div>
 
-                                <div className="space-y-1">
-                                  <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Sub Category</label>
-                                  <input
-                                    type="text"
-                                    value={item.subCategory}
-                                    onChange={(e) => handleRowChange(index, "subCategory", e.target.value)}
-                                    placeholder="Blue, M, XL, etc."
-                                    className="w-full p-2.5 text-xs rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                                  />
-                                </div>
+                                  {/* Profit Margin */}
+                                  <div className="md:col-span-3 space-y-1">
+                                    <div className="flex items-center justify-between">
+                                      <label className="text-[10px] font-black text-emerald-800 uppercase flex items-center gap-1">
+                                        <TrendingUp className="w-3 h-3" /> প্রফিট / লাভ
+                                      </label>
+                                      <div className="inline-flex rounded-md border border-slate-200 bg-white overflow-hidden">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRowChange(index, "profitType", "amount" as PricingAdjustmentMode)}
+                                          className={cn(
+                                            "px-1.5 py-0.5 text-[10px] font-bold cursor-pointer",
+                                            item.profitType === "amount" ? "bg-emerald-600 text-white" : "text-slate-600 hover:bg-slate-100"
+                                          )}
+                                        >৳</button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRowChange(index, "profitType", "percent" as PricingAdjustmentMode)}
+                                          className={cn(
+                                            "px-1.5 py-0.5 text-[10px] font-bold cursor-pointer",
+                                            (item.profitType || "percent") === "percent" ? "bg-emerald-600 text-white" : "text-slate-600 hover:bg-slate-100"
+                                          )}
+                                        >%</button>
+                                      </div>
+                                    </div>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="0.01"
+                                      value={item.profitValue ?? ""}
+                                      onChange={(e) => handleRowChange(index, "profitValue", e.target.value)}
+                                      placeholder={(item.profitType || "percent") === "percent" ? "যেমন: 20 %" : "যেমন: 50 ৳"}
+                                      className="w-full p-2 text-xs font-bold font-mono rounded-lg border border-emerald-200 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                                    />
+                                    <span className="text-[10px] font-mono text-emerald-700 font-bold block">
+                                      লাভ: +৳{pricing.profitPerUnit.toFixed(2)}/unit (মোট ৳{pricing.profitTotal.toFixed(2)})
+                                    </span>
+                                  </div>
 
-                                <div className="space-y-1">
-                                  <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Unit *</label>
-                                  <select
-                                    value={item.unit}
-                                    onChange={(e) => handleRowChange(index, "unit", e.target.value)}
-                                    className="w-full p-2.5 text-xs rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500 bg-white font-semibold"
-                                  >
-                                    <optgroup label="Fabric Business">
-                                      <option value="Yard">Yard</option>
-                                      <option value="Meter">Meter</option>
-                                      <option value="Roll">Roll</option>
-                                    </optgroup>
-                                    <optgroup label="Garments & Ready-Made">
-                                      <option value="Piece">Piece</option>
-                                      <option value="Pair">Pair</option>
-                                      <option value="Dozen">Dozen</option>
-                                    </optgroup>
-                                  </select>
-                                </div>
+                                  {/* Landed Cost & Auto Selling Price */}
+                                  <div className="md:col-span-3 space-y-1">
+                                    <label className="text-[10px] font-black text-indigo-800 uppercase block">
+                                      বিক্রয় দর ({item.unit}) — অটো/এডিট
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="0.01"
+                                      value={pricing.sellingPrice}
+                                      onChange={(e) => handleDirectSellingPriceChange(index, e.target.value)}
+                                      className="w-full p-2 text-xs font-black font-mono text-indigo-900 rounded-lg border border-indigo-200 bg-indigo-50/40 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                    />
+                                    <span className="text-[10px] font-mono text-slate-600 block">
+                                      আসল খরচ: <strong className="text-slate-900">৳{pricing.landedUnitCost.toFixed(2)}</strong>
+                                    </span>
+                                  </div>
 
-                                <div className="space-y-1">
-                                  <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Qty *</label>
-                                  <input
-                                    type="number"
-                                    min="0.01"
-                                    step="0.01"
-                                    required={isItemsExpanded}
-                                    value={item.quantity}
-                                    onChange={(e) => handleRowChange(index, "quantity", e.target.value)}
-                                    placeholder="0"
-                                    className="w-full p-2.5 text-xs font-bold rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                                  />
+                                  {/* Auto-Generated Barcode */}
+                                  <div className="md:col-span-3 space-y-1">
+                                    <div className="flex items-center justify-between">
+                                      <label className="text-[10px] font-black text-slate-600 uppercase flex items-center gap-1">
+                                        <QrCode className="w-3 h-3" /> অটো বারকোড
+                                      </label>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRegenerateRowBarcode(index)}
+                                        className="text-[10px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-0.5 cursor-pointer"
+                                        title="নতুন বারকোড তৈরি করুন"
+                                      >
+                                        <RefreshCw className="w-3 h-3" /> নতুন
+                                      </button>
+                                    </div>
+                                    <input
+                                      type="text"
+                                      value={item.barcode || ""}
+                                      onChange={(e) => handleRowChange(index, "barcode", e.target.value)}
+                                      placeholder="Auto barcode"
+                                      className="w-full p-2 text-xs font-mono font-bold rounded-lg border border-slate-200 bg-white"
+                                    />
+                                    {item.barcode && (
+                                      <div className="pt-0.5 flex items-center justify-between gap-2">
+                                        <BarcodeDisplay code={item.barcode} height={22} showText={false} className="px-1.5 py-0.5" />
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            printBarcodeLabels(
+                                              [
+                                                {
+                                                  barcode: item.barcode || "",
+                                                  productName: item.productName || "Product",
+                                                  category: item.category,
+                                                  subCategory: item.subCategory,
+                                                  unit: item.unit,
+                                                  sellingPrice: pricing.sellingPrice,
+                                                  copies: Math.max(1, Math.min(20, Math.round(Number(item.quantity) || 1))),
+                                                },
+                                              ],
+                                              companyInfo
+                                            )
+                                          }
+                                          className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-900 text-white hover:bg-black cursor-pointer shrink-0"
+                                        >
+                                          প্রিন্ট
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
-
-                                <div className="space-y-1">
-                                  <label className="text-[10px] uppercase font-black tracking-wider text-slate-400">Unit Price *</label>
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    step="0.01"
-                                    required={isItemsExpanded}
-                                    value={item.unitPrice}
-                                    onChange={(e) => handleRowChange(index, "unitPrice", e.target.value)}
-                                    placeholder="0.00"
-                                    className="w-full p-2.5 text-xs font-bold rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                                  />
-                                </div>
-
-                                {/* Row Delete Icon button */}
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveRow(index)}
-                                  className="absolute -top-2 -right-2 md:static md:col-start-7 md:col-end-8 md:self-end md:mb-1.5 w-7 h-7 rounded-full bg-red-50 hover:bg-red-100 border border-red-200 flex items-center justify-center text-red-500 self-center transition-colors cursor-pointer"
-                                  title="Remove item"
-                                >
-                                  <X className="w-4 h-4" />
-                                </button>
                               </div>
-                            ))}
+                            );
+                            })}
                           </div>
                         )}
 
-                        <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-200/60">
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pt-3 border-t border-slate-200/60">
                           <button
                             type="button"
                             onClick={handleAddRow}
-                            className="bg-white hover:bg-slate-50 text-slate-700 font-bold py-2.5 px-4 rounded-xl border border-slate-200 transition-colors shadow-xs flex items-center gap-1.5 text-xs cursor-pointer"
+                            className="bg-white hover:bg-slate-50 text-slate-700 font-bold py-2.5 px-4 rounded-xl border border-slate-200 transition-colors shadow-xs flex items-center gap-1.5 text-xs cursor-pointer self-start"
                           >
                             <Plus className="w-4 h-4 text-slate-500" />
                             Add Item Row
                           </button>
 
                           {purchaseItems.length > 0 && (
-                            <div className="flex items-center gap-3 bg-white p-2.5 rounded-2xl border border-slate-200 shadow-xs">
-                              <span className="text-[11px] font-black uppercase text-slate-400">Items Total:</span>
-                              <span className="text-sm font-extrabold text-slate-800">৳ {itemsTotalSum.toFixed(2)}</span>
-                              <button
-                                type="button"
-                                onClick={handleApplyItemsTotal}
-                                className="bg-[#00c0ef] hover:bg-[#00acd6] text-white text-[10px] font-black uppercase tracking-wider py-1.5 px-3 rounded-lg transition-colors cursor-pointer"
-                                title="Copy the itemized total amount to the main total field above."
-                              >
-                                Use as Bill Total
-                              </button>
+                            <div className="flex flex-wrap items-center gap-2.5 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs text-xs">
+                              <div>
+                                <span className="text-[10px] font-black uppercase text-slate-400 block">ক্রয় (Base)</span>
+                                <span className="font-mono font-extrabold text-slate-800">৳{itemsTotalSum.toFixed(2)}</span>
+                              </div>
+                              <span className="text-slate-300">+</span>
+                              <div>
+                                <span className="text-[10px] font-black uppercase text-sky-600 block">ট্রান্সপোর্ট</span>
+                                <span className="font-mono font-extrabold text-sky-700">৳{itemsTransportSum.toFixed(2)}</span>
+                              </div>
+                              <span className="text-slate-300">=</span>
+                              <div>
+                                <span className="text-[10px] font-black uppercase text-slate-500 block">আসল খরচ (Landed)</span>
+                                <span className="font-mono font-black text-slate-900">৳{itemsLandedSum.toFixed(2)}</span>
+                              </div>
+                              <div className="h-6 w-px bg-slate-200 mx-1 hidden sm:block" />
+                              <div>
+                                <span className="text-[10px] font-black uppercase text-indigo-600 block">সম্ভাব্য বিক্রয়</span>
+                                <span className="font-mono font-black text-indigo-700">৳{itemsExpectedSellingSum.toFixed(2)}</span>
+                              </div>
+                              <div>
+                                <span className="text-[10px] font-black uppercase text-emerald-600 block">সম্ভাব্য লাভ</span>
+                                <span className="font-mono font-black text-emerald-700">৳{itemsExpectedProfitSum.toFixed(2)}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 ml-auto">
+                                <button
+                                  type="button"
+                                  onClick={handleApplyItemsTotal}
+                                  className="bg-[#00c0ef] hover:bg-[#00acd6] text-white text-[10px] font-black uppercase tracking-wider py-1.5 px-2.5 rounded-lg transition-colors cursor-pointer"
+                                  title="Use base supplier total as Bill Total"
+                                >
+                                  Use Base
+                                </button>
+                                {itemsTransportSum > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={handleApplyLandedTotal}
+                                    className="bg-slate-900 hover:bg-black text-white text-[10px] font-black uppercase tracking-wider py-1.5 px-2.5 rounded-lg transition-colors cursor-pointer"
+                                    title="Use Base + Transport as Bill Total"
+                                  >
+                                    Use +Transport
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -2691,28 +3123,66 @@ export default function Purchase({
                 </div>
 
                 {selectedPurchase.items && selectedPurchase.items.length > 0 && (
-                  <div className="border border-slate-100 rounded-2xl bg-slate-50/50 p-3.5 space-y-2">
-                    <span className="text-[10px] text-gray-400 font-extrabold uppercase tracking-wider block">Purchased Products List</span>
-                    <div className="max-h-[160px] overflow-y-auto space-y-1.5 pr-1">
+                  <div className="border border-slate-100 rounded-2xl bg-slate-50/50 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-gray-500 font-extrabold uppercase tracking-wider block">
+                        Purchased Products, Pricing &amp; Barcodes
+                      </span>
+                      {selectedPurchase.items.some((it) => it.barcode) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            printBarcodeLabels(
+                              selectedPurchase.items!
+                                .filter((it) => it.barcode)
+                                .map((it) => ({
+                                  barcode: it.barcode || "",
+                                  productName: it.productName,
+                                  category: it.category,
+                                  subCategory: it.subCategory,
+                                  unit: it.unit,
+                                  sellingPrice: it.sellingPrice ?? it.landedUnitCost ?? it.unitPrice,
+                                  copies: Math.max(1, Math.min(20, Math.round(Number(it.quantity) || 1))),
+                                })),
+                              companyInfo
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-black text-white px-2.5 py-1 text-[10px] font-bold cursor-pointer"
+                        >
+                          <Printer className="w-3 h-3" /> Print Barcodes
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-[260px] overflow-y-auto space-y-2 pr-1">
                       {selectedPurchase.items.map((item, idx) => (
-                        <div key={idx} className="flex justify-between items-center text-xs p-2 bg-white rounded-xl border border-slate-100 shadow-2xs">
-                          <div className="space-y-0.5">
-                            <span className="font-bold text-gray-800">{item.productName}</span>
-                            <div className="flex gap-1.5 text-[9px] text-gray-400 font-bold uppercase">
+                        <div key={idx} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs p-2.5 bg-white rounded-xl border border-slate-100 shadow-2xs">
+                          <div className="space-y-1">
+                            <span className="font-bold text-gray-900 block">{item.productName}</span>
+                            <div className="flex flex-wrap gap-1.5 text-[10px] text-gray-500 font-semibold">
                               <span>{item.category}</span>
-                              {item.subCategory && (
-                                <>
-                                  <span>•</span>
-                                  <span>{item.subCategory}</span>
-                                </>
+                              {item.subCategory && <span>• {item.subCategory}</span>}
+                              {(item.transportPerUnit || 0) > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 font-mono">
+                                  ট্রান্সপোর্ট +৳{(item.transportPerUnit || 0).toFixed(2)}
+                                </span>
+                              )}
+                              {item.sellingPrice && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-mono font-bold">
+                                  বিক্রয়: ৳{item.sellingPrice.toFixed(2)}/{item.unit}
+                                </span>
                               )}
                             </div>
                           </div>
-                          <div className="text-right space-y-0.5">
-                            <span className="font-bold text-gray-900 block">৳ {item.totalAmount.toFixed(2)}</span>
-                            <span className="text-[10px] text-gray-500 font-semibold block">
-                              {item.quantity} {item.unit} @ ৳ {item.unitPrice}
-                            </span>
+                          <div className="flex items-center gap-3 self-end sm:self-center">
+                            {item.barcode && (
+                              <BarcodeDisplay code={item.barcode} height={24} className="px-1.5 py-0.5" />
+                            )}
+                            <div className="text-right space-y-0.5">
+                              <span className="font-bold text-gray-900 block font-mono">৳ {item.totalAmount.toFixed(2)}</span>
+                              <span className="text-[10px] text-gray-500 font-semibold block font-mono">
+                                {item.quantity} {item.unit} @ ৳ {item.unitPrice}
+                              </span>
+                            </div>
                           </div>
                         </div>
                       ))}

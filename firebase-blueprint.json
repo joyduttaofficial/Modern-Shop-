@@ -129,6 +129,10 @@
         "hdPhotoCount": { "type": "number" },
         "pdfCount": { "type": "number" },
         "items": { "type": "array" },
+        "baseItemsTotal": { "type": "number" },
+        "transportCostTotal": { "type": "number" },
+        "expectedSellingTotal": { "type": "number" },
+        "expectedProfitTotal": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["supplierId", "supplierName", "date", "refNo", "totalAmount", "paidAmount", "dueAmount", "paymentMethod", "createdAt"]
@@ -164,6 +168,15 @@
         "stock": { "type": "number" },
         "lastPurchasePrice": { "type": "number" },
         "totalPurchaseValue": { "type": "number" },
+        "barcode": { "type": "string" },
+        "transportCostType": { "type": "string", "enum": ["amount", "percent"] },
+        "transportCostValue": { "type": "number" },
+        "transportCostPerUnit": { "type": "number" },
+        "landedCostPrice": { "type": "number" },
+        "profitType": { "type": "string", "enum": ["amount", "percent"] },
+        "profitValue": { "type": "number" },
+        "profitPerUnit": { "type": "number" },
+        "sellingPrice": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -200,13 +213,14 @@
     },
     "CounterSale": {
       "title": "Counter Sale",
-      "description": "Fast counter sales slip entries and daily balancing",
+      "description": "Fast counter sales slip entries and barcode cloth-measure sales",
       "type": "object",
       "properties": {
         "saleId": { "type": "string" },
         "dateTime": { "type": "string", "format": "date-time" },
         "date": { "type": "string" },
         "time": { "type": "string" },
+        "saleMode": { "type": "string", "enum": ["slip", "barcode_cloth"] },
         "slips": {
           "type": "array",
           "items": {
@@ -219,7 +233,10 @@
             "required": ["slipNo", "amount"]
           }
         },
+        "soldItems": { "type": "array" },
         "totalSlipsAmount": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "totalProfit": { "type": "number" },
         "discountType": { "type": "string", "enum": ["amount", "percent"] },
         "discountPercent": { "type": "number" },
         "discountAmount": { "type": "number" },

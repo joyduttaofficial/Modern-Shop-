@@ -3709,7 +3709,12 @@ function InventoryReportSection({ products = [], stockLedger = [], customCategor
     return products.filter(p => {
       if (selectedCategory !== "all" && p.category !== selectedCategory) return false;
       if (lowStockOnly && p.stock > 10) return false; // Threshold of 10 units for low stock alerts
-      if (searchTerm && !p.name.toLowerCase().includes(searchTerm.toLowerCase())) return false;
+      if (searchTerm) {
+        const q = searchTerm.toLowerCase();
+        const matchName = (p.name || "").toLowerCase().includes(q);
+        const matchBarcode = (p.barcode || "").toLowerCase().includes(q);
+        if (!matchName && !matchBarcode) return false;
+      }
       return true;
     });
   }, [products, selectedCategory, lowStockOnly, searchTerm]);
@@ -3728,18 +3733,23 @@ function InventoryReportSection({ products = [], stockLedger = [], customCategor
     }).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }, [stockLedger, startDate, endDate, selectedCategory, products]);
 
-  // Financial Stock KPI aggregates
+  // Financial Stock KPI aggregates (uses Landed Cost = Purchase + Transport)
   const totalStockQty = products.reduce((sum, p) => sum + (p.stock || 0), 0);
-  const totalInventoryAssetValue = products.reduce((sum, p) => sum + ((p.stock || 0) * (p.lastPurchasePrice || 0)), 0);
+  const totalInventoryAssetValue = products.reduce((sum, p) => {
+    const unitCost = p.landedCostPrice ?? p.lastPurchasePrice ?? 0;
+    return sum + ((p.stock || 0) * unitCost);
+  }, 0);
   const lowStockCount = products.filter(p => (p.stock || 0) <= 10).length;
 
   const exportInventoryCSV = React.useCallback(() => {
     let csvContent = "\uFEFF"; // UTF-8 BOM
     csvContent += "=== CURRENT STOCKS INVENTORY CATALOG ===\n";
-    csvContent += "Product Name,Category,Sub Category,Stock Balance,Unit Type,Last Sourcing Price (BDT),Total Valuation (BDT)\n";
+    csvContent += "Product Name,Barcode,Category,Sub Category,Stock Balance,Unit Type,Base Purchase (BDT),Landed Cost w/ Transport (BDT),Selling Price (BDT),Total Cost Valuation (BDT)\n";
     
     filteredProducts.forEach(p => {
-      csvContent += `"${p.name}","${p.category}","${p.subCategory || ""}",${p.stock},"${p.unit}",${p.lastPurchasePrice || 0},${(p.stock * (p.lastPurchasePrice || 0)).toFixed(2)}\n`;
+      const unitCost = p.landedCostPrice ?? p.lastPurchasePrice ?? 0;
+      const sellRate = p.sellingPrice ?? unitCost;
+      csvContent += `"${p.name}","${p.barcode || ""}","${p.category}","${p.subCategory || ""}",${p.stock},"${p.unit}",${p.lastPurchasePrice || 0},${unitCost},${sellRate},${(p.stock * unitCost).toFixed(2)}\n`;
     });
 
     csvContent += `\n=== HISTORIC STOCK MOVEMENTS LEDGER (${startDate} to ${endDate}) ===\n`;
@@ -3788,21 +3798,25 @@ function InventoryReportSection({ products = [], stockLedger = [], customCategor
         {
           title: "Current Stocks Level & Book Valuations",
           columns: [
-            { header: "Product Name" },
+            { header: "Product & Barcode" },
             { header: "Category" },
-            { header: "Sub-Category" },
             { header: "Stock Balance", align: "right", mono: true },
-            { header: "Last Cost/Unit", align: "right", mono: true },
+            { header: "Landed Cost/Unit", align: "right", mono: true },
+            { header: "Selling Rate", align: "right", mono: true },
             { header: "Total Book Value", align: "right", mono: true },
           ],
-          rows: filteredProducts.map((p) => [
-            { text: p.name, bold: true },
-            p.category,
-            p.subCategory || "-",
-            `${p.stock} ${p.unit}`,
-            `৳${(p.lastPurchasePrice || 0).toFixed(2)}`,
-            { text: `৳${(p.stock * (p.lastPurchasePrice || 0)).toFixed(2)}`, bold: true },
-          ]),
+          rows: filteredProducts.map((p) => {
+            const unitCost = p.landedCostPrice ?? p.lastPurchasePrice ?? 0;
+            const sellRate = p.sellingPrice ?? unitCost;
+            return [
+              { text: p.barcode ? `${p.name} [${p.barcode}]` : p.name, bold: true },
+              p.subCategory ? `${p.category} / ${p.subCategory}` : p.category,
+              `${p.stock} ${p.unit}`,
+              `৳${unitCost.toFixed(2)}`,
+              `৳${sellRate.toFixed(2)}`,
+              { text: `৳${(p.stock * unitCost).toFixed(2)}`, bold: true },
+            ];
+          }),
         },
         {
           title: `Stock Ledger Movements History (${startDate} to ${endDate})`,
@@ -3971,7 +3985,7 @@ function InventoryReportSection({ products = [], stockLedger = [], customCategor
                   <th className="py-3 px-4">Commodity Name</th>
                   <th className="py-3 px-4">Categories</th>
                   <th className="py-3 px-4 text-center">Remaining Quantity</th>
-                  <th className="py-3 px-4 text-right">Avg Unit Cost</th>
+                  <th className="py-3 px-4 text-right">Landed Cost / Sell</th>
                   <th className="py-3 px-4 text-right">Aggregate value</th>
                 </tr>
               </thead>
@@ -3982,12 +3996,19 @@ function InventoryReportSection({ products = [], stockLedger = [], customCategor
                   </tr>
                 ) : (
                   filteredProducts.map(p => {
-                    const value = p.stock * (p.lastPurchasePrice || 0);
+                    const unitCost = p.landedCostPrice ?? p.lastPurchasePrice ?? 0;
+                    const sellRate = p.sellingPrice ?? unitCost;
+                    const value = p.stock * unitCost;
                     const isLow = p.stock <= 10;
                     return (
                       <tr key={p.id} className="hover:bg-slate-50/50 transition-colors">
                         <td className="py-3.5 px-4 font-extrabold text-slate-800">
-                          {p.name}
+                          <div>{p.name}</div>
+                          {p.barcode && (
+                            <span className="text-[10px] font-mono text-slate-400 font-normal">
+                              [{p.barcode}]
+                            </span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 font-semibold text-slate-500">
                           <span className="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 font-extrabold text-[9px] uppercase tracking-wider">{p.category}</span>
@@ -3999,7 +4020,12 @@ function InventoryReportSection({ products = [], stockLedger = [], customCategor
                           </span>
                         </td>
                         <td className="py-3.5 px-4 text-right font-semibold font-mono text-slate-600">
-                          {p.lastPurchasePrice ? `৳${p.lastPurchasePrice.toFixed(2)}` : "৳0.00"}
+                          <div>৳{unitCost.toFixed(2)}</div>
+                          {p.sellingPrice ? (
+                            <div className="text-[10px] text-emerald-700 font-bold">
+                              বিক্রয়: ৳{sellRate.toFixed(2)}
+                            </div>
+                          ) : null}
                         </td>
                         <td className="py-3.5 px-4 text-right font-black font-mono text-slate-950 font-sans">
                           ৳ {value.toFixed(2)}

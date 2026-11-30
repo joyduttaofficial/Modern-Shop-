@@ -2,10 +2,10 @@ import React, { useState, useEffect } from "react";
 import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, increment, where, getDocs } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, updateDoc, cleanFirestoreData } from "@/src/lib/firebase";
-import { Supplier, Bank, UserRole, Transaction, SupplierTransaction, PurchaseItem, Product, StockLedgerEntry, Category, PurchaseModel, PurchasePdfAttachment, PricingAdjustmentMode } from "@/src/types";
+import { Supplier, Bank, UserRole, Transaction, SupplierTransaction, PurchaseItem, Product, StockLedgerEntry, PurchaseModel, PurchasePdfAttachment, PricingAdjustmentMode } from "@/src/types";
 import { cn, formatCurrency, computeDynamicPurchases, sortSuppliersByCode, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { 
-  Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw, Camera, CheckCircle2, ZoomIn, Loader2, Upload, ChevronLeft, ChevronRight, Sparkles, QrCode, Truck, TrendingUp, RefreshCw
+  Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw, Camera, CheckCircle2, ZoomIn, Loader2, Upload, ChevronLeft, ChevronRight, QrCode, Truck, TrendingUp, RefreshCw
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
@@ -45,7 +45,6 @@ export default function Purchase({
   const [purchases, setPurchases] = useState<PurchaseModel[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [banks, setBanks] = useState<Bank[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [companyInfo, setCompanyInfo] = useState<{ companyName?: string }>({ companyName: "Modern Cloth Store" });
   const [loading, setLoading] = useState(true);
@@ -72,7 +71,6 @@ export default function Purchase({
   // Itemized optional purchase items states
   const [isItemsExpanded, setIsItemsExpanded] = useState(false);
   const [purchaseItems, setPurchaseItems] = useState<PurchaseItem[]>([]);
-  const [activeItemRowIdx, setActiveItemRowIdx] = useState<number>(0);
 
   const collectExistingBarcodes = (extraExcludeIndex?: number): Set<string> => {
     const used = new Set<string>();
@@ -364,10 +362,6 @@ export default function Purchase({
       setBanks(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank)));
     }, (error) => handleFirestoreError(error, OperationType.LIST, "banks"));
 
-    const unsubCategories = onSnapshot(collection(db, "categories"), (snap) => {
-      setCategories(snap.docs.map(d => ({ id: d.id, ...d.data() } as Category)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "categories"));
-
     const unsubProducts = onSnapshot(collection(db, "products"), (snap) => {
       setProducts(snap.docs.map(d => ({ id: d.id, ...d.data() } as Product)));
     }, (error) => handleFirestoreError(error, OperationType.LIST, "products"));
@@ -381,7 +375,6 @@ export default function Purchase({
     return () => {
       unsubSuppliers();
       unsubBanks();
-      unsubCategories();
       unsubProducts();
       unsubCompany();
     };
@@ -389,13 +382,13 @@ export default function Purchase({
 
   const topPurchaseCategories = React.useMemo(() => {
     return computeTopCategories({
-      customCategories: categories,
+      customCategories: [],
       purchases,
       products,
       type: "product",
       limit: 10,
     }).topCategories;
-  }, [categories, purchases, products]);
+  }, [purchases, products]);
 
   const getPurchasePhotos = (p: PurchaseModel | null): string[] => {
     return getLegacyInlinePhotos(p);
@@ -1689,32 +1682,6 @@ export default function Purchase({
                             <option key={cat.name} value={cat.name} />
                           ))}
                         </datalist>
-                        {topPurchaseCategories.length > 0 && purchaseItems.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1.5 bg-white p-2.5 rounded-2xl border border-slate-200">
-                            <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-indigo-700 mr-1">
-                              <Sparkles className="w-3 h-3" /> Top 10 Categories (Row #{Math.min(activeItemRowIdx + 1, purchaseItems.length)}):
-                            </span>
-                            {topPurchaseCategories.map((cat) => (
-                              <button
-                                key={cat.name}
-                                type="button"
-                                onClick={() => {
-                                  const targetIdx = Math.min(activeItemRowIdx, purchaseItems.length - 1);
-                                  handleRowChange(targetIdx, "category", cat.name);
-                                }}
-                                className={cn(
-                                  "px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer",
-                                  purchaseItems[Math.min(activeItemRowIdx, purchaseItems.length - 1)]?.category === cat.name
-                                    ? "bg-indigo-600 text-white border-indigo-600"
-                                    : "bg-slate-50 hover:bg-indigo-50 text-slate-700 border-slate-200"
-                                )}
-                              >
-                                {cat.name}
-                                {cat.usageCount > 0 ? ` (${cat.usageCount})` : ""}
-                              </button>
-                            ))}
-                          </div>
-                        )}
                         <datalist id="purchase-existing-products-list">
                           {products.map((prod) => (
                             <option key={prod.id || prod.name} value={prod.name} />
@@ -1747,7 +1714,6 @@ export default function Purchase({
                                       list="purchase-existing-products-list"
                                       required={isItemsExpanded}
                                       value={item.productName}
-                                      onFocus={() => setActiveItemRowIdx(index)}
                                       onChange={(e) => handleRowChange(index, "productName", e.target.value)}
                                       placeholder="Cotton Fabric, Premium Shirt..."
                                       className="w-full p-2.5 text-xs font-bold rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -1761,7 +1727,6 @@ export default function Purchase({
                                       list="purchase-top-categories-list"
                                       required={isItemsExpanded}
                                       value={item.category}
-                                      onFocus={() => setActiveItemRowIdx(index)}
                                       onChange={(e) => handleRowChange(index, "category", e.target.value)}
                                       placeholder="Fabric, Garment"
                                       className="w-full p-2.5 text-xs rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"

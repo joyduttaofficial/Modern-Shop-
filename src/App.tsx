@@ -684,11 +684,11 @@ export default function App() {
       label: "Sales Hub", 
       icon: ShoppingCart, 
       children: [
-        { id: "counterSale", label: "Counter Sale (স্লিপ সেল)" },
-        { id: "counterSalesLedger", label: "Counter Sales Ledger (কাউন্টার লেজার)" },
-        { id: "customerLedger", label: "Customer Ledger (কাস্টমার খতিয়ান)" },
-        { id: "newSale", label: "Staff Daily Sales (কর্মী বিক্রয়)" },
-        { id: "salesList", label: "Staff Sales Ledger (কর্মী লেজার)" }
+        { id: "counterSale", label: "Counter Sale" },
+        { id: "counterSalesLedger", label: "Counter Sales Ledger" },
+        { id: "customerLedger", label: "Customer Ledger" },
+        { id: "newSale", label: "Staff Daily Sales" },
+        { id: "salesList", label: "Staff Sales Ledger" }
       ]
     },
     { 
@@ -727,7 +727,7 @@ export default function App() {
       icon: ShieldCheck, 
       children: [
         { id: "addAttendance", label: "Daily Input" },
-        { id: "breakfastBoard", label: "নাস্তা ও লেট চার্ট বোর্ড" },
+        { id: "breakfastBoard", label: "Breakfast & Late Chart Board" },
         { id: "attendanceList", label: "Attendance Book" }
       ]
     },
@@ -741,7 +741,7 @@ export default function App() {
         { id: "newUser", label: "New User" },
         { id: "usersList", label: "Users List" },
         { id: "rolesList", label: "Roles List" },
-        { id: "auditTrail", label: "Audit Notifications (অডিট লগ)" }
+        { id: "auditTrail", label: "Audit Notifications" }
       ]
     },
     { id: "settings", label: "Settings Pane", icon: SettingsIcon },
@@ -830,7 +830,7 @@ export default function App() {
           <button
             onClick={() => setDarkMode(!darkMode)}
             className="p-2 text-slate-700 hover:bg-slate-50 dark:hover:bg-zinc-800/40 rounded-xl transition-all flex items-center justify-center cursor-pointer"
-            title="Toggle theme (Golden & Black)"
+            title={t("Toggle theme (Golden & Black)")}
           >
             {darkMode ? (
               <Sun className="w-5 h-5 text-[#d4af37]" />
@@ -870,7 +870,7 @@ export default function App() {
         <div 
           onClick={() => setIsSidebarOpen(false)}
           className="fixed inset-0 bg-black/60 z-35 lg:hidden backdrop-blur-xs transition-opacity duration-300 animate-in fade-in"
-          aria-label="Close sidebar menu"
+          aria-label={t("Close sidebar menu")}
         />
       )}
 
@@ -1000,7 +1000,7 @@ export default function App() {
                 if (window.innerWidth < 1024) setIsSidebarOpen(false);
               }}
               className="w-full flex items-center gap-3 px-2.5 py-2 rounded-2xl hover:bg-slate-50 border border-transparent hover:border-slate-200/70 transition-all text-left group cursor-pointer"
-              title="View my polished profile card"
+              title={t("View my polished profile card")}
             >
               <div className="w-10 h-10 rounded-xl bg-slate-100 overflow-hidden border border-slate-200 shrink-0 relative">
                 <img 
@@ -1042,6 +1042,7 @@ export default function App() {
                    activeView === "customerLedger" ? "Customer Ledger" :
                    activeView === "transactions" ? "Transactions" :
                    activeView === "counterSale" ? "Counter Sale" :
+                   activeView === "counterSalesLedger" ? "Counter Sales Ledger" :
                    activeView === "newSale" ? "New Sale" :
                    activeView === "salesList" ? "Sales Ledger" :
                    activeView === "newEmployee" ? "New Employee" :
@@ -1050,6 +1051,7 @@ export default function App() {
                    activeView === "salaryEntry" ? "Salary Entry" :
                    activeView === "salarySheet" ? "Salary Sheet" :
                    activeView === "addAttendance" ? "Add Attendance" :
+                   activeView === "breakfastBoard" ? "Breakfast & Late Chart Board" :
                    activeView === "attendanceList" ? "Attendance List" :
                    activeView === "attendance" ? "Add Attendance" :
                    activeView === "newSupplier" ? "New Supplier" :
@@ -1057,10 +1059,13 @@ export default function App() {
                    activeView === "suppliers" ? "Suppliers List" :
                    activeView === "newPurchase" ? "New Purchase" :
                    activeView === "purchaseList" ? "Purchase List" :
+                   activeView === "paySupplierDue" ? "Supplier Due Payment" :
+                   activeView === "inventory" ? "Inventory Hub" :
                    activeView === "reports" ? "Reports" :
                    activeView === "settings" ? "Settings" : 
                    activeView === "usersList" ? "Users List" :
                    activeView === "rolesList" ? "Roles List" :
+                   activeView === "auditTrail" ? "Audit Notifications" :
                    activeView === "newUser" ? "Pre-Register User" :
                    activeView === "profileView" ? "Profile View" : companyName)}
               </h1>
@@ -1094,10 +1099,10 @@ export default function App() {
                       ? "bg-white text-slate-900 shadow-xs border border-slate-200/50" 
                       : "text-slate-400 hover:text-slate-200"
                   )}
-                  title="Switch to Light Theme"
+                  title={t("Switch to Light Theme")}
                 >
                   <Sun className="w-3.5 h-3.5 text-yellow-500" />
-                  <span className="hidden sm:inline">Light</span>
+                  <span className="hidden sm:inline">{t("Light")}</span>
                 </button>
                 <button
                   type="button"
@@ -1108,10 +1113,10 @@ export default function App() {
                       ? "bg-[#d4af37] text-black shadow-xs font-black" 
                       : "text-slate-500 hover:text-slate-900"
                   )}
-                  title="Switch to Golden Black Theme"
+                  title={t("Switch to Golden Black Theme")}
                 >
                   <Moon className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Golden Black</span>
+                  <span className="hidden sm:inline">{t("Golden Black")}</span>
                 </button>
               </div>
 
@@ -1206,7 +1211,7 @@ export default function App() {
                   ) : (
                     <RefreshCw className="w-4 h-4 text-sky-600 animate-spin shrink-0" />
                   )}
-                  <span>{syncFeedback.message}</span>
+                  <span>{t(syncFeedback.message)}</span>
                 </div>
                 <button
                   type="button"
@@ -1230,9 +1235,9 @@ export default function App() {
                {rolesLoaded && !hasAccessToView(activeView) && (
                  <div className="bg-white border border-rose-200 rounded-3xl p-10 text-center space-y-3 shadow-sm">
                    <ShieldCheck className="w-10 h-10 text-rose-500 mx-auto" />
-                   <h3 className="text-lg font-black text-slate-900">Access Restricted</h3>
+                   <h3 className="text-lg font-black text-slate-900">{t("Access Restricted")}</h3>
                    <p className="text-xs text-slate-500 max-w-md mx-auto">
-                     You do not have permission to view this section. Please contact your Super Administrator.
+                     {t("You do not have permission to view this section. Please contact your Super Administrator.")}
                    </p>
                  </div>
                )}
@@ -1506,10 +1511,10 @@ export default function App() {
                   </div>
                   <div>
                     <h3 className="text-base font-bold text-slate-900 dark:text-neutral-100">
-                      IndexedDB Local Storage Fallback
+                      {t("IndexedDB Local Storage Fallback")}
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-neutral-400">
-                      Database: <span className="font-mono font-semibold">modern_pos_offline_db</span> (v1)
+                      Database: <span className="font-mono font-semibold" data-no-translate="true">modern_pos_offline_db</span> (v1)
                     </p>
                   </div>
                 </div>
@@ -1526,29 +1531,29 @@ export default function App() {
               <div className="grid grid-cols-2 gap-3">
                 <div className="p-3.5 bg-slate-50 dark:bg-zinc-800 rounded-xl border border-slate-100 dark:border-zinc-800">
                   <div className="flex items-center justify-between">
-                    <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Cached Transactions</p>
+                    <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">{t("Cached Transactions")}</p>
                     <ReceiptIndianRupee className="w-4 h-4 text-slate-400" />
                   </div>
                   <p className="text-xl font-black text-slate-900 dark:text-neutral-100 mt-1 font-mono">
                     {offlineStats.transactionsCount}
                   </p>
-                  <p className="text-[10px] text-slate-500 mt-0.5">In indexeddb: transactions</p>
+                  <p className="text-[10px] text-slate-500 mt-0.5">{t("In indexeddb: transactions")}</p>
                 </div>
 
                 <div className="p-3.5 bg-slate-50 dark:bg-zinc-800 rounded-xl border border-slate-100 dark:border-zinc-800">
                   <div className="flex items-center justify-between">
-                    <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Cached Daily Sales</p>
+                    <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">{t("Cached Daily Sales")}</p>
                     <ShoppingCart className="w-4 h-4 text-slate-400" />
                   </div>
                   <p className="text-xl font-black text-slate-900 dark:text-neutral-100 mt-1 font-mono">
                     {offlineStats.salesCount}
                   </p>
-                  <p className="text-[10px] text-slate-500 mt-0.5">In indexeddb: sales_records</p>
+                  <p className="text-[10px] text-slate-500 mt-0.5">{t("In indexeddb: sales_records")}</p>
                 </div>
 
                 <div className="p-3.5 bg-slate-50 dark:bg-zinc-800 rounded-xl border border-slate-100 dark:border-zinc-800">
                   <div className="flex items-center justify-between">
-                    <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Pending Sync Queue</p>
+                    <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">{t("Pending Sync Queue")}</p>
                     <RefreshCw className={cn("w-4 h-4", offlineStats.pendingSyncCount > 0 ? "text-amber-500" : "text-slate-400")} />
                   </div>
                   <p className={cn(
@@ -1557,19 +1562,19 @@ export default function App() {
                   )}>
                     {offlineStats.pendingSyncCount}
                   </p>
-                  <p className="text-[10px] text-slate-500 mt-0.5">Offline mutations queued</p>
+                  <p className="text-[10px] text-slate-500 mt-0.5">{t("Offline mutations queued")}</p>
                 </div>
 
                 <div className="p-3.5 bg-slate-50 dark:bg-zinc-800 rounded-xl border border-slate-100 dark:border-zinc-800">
                   <div className="flex items-center justify-between">
-                    <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Storage Engine</p>
+                    <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">{t("Storage Engine")}</p>
                     <HardDrive className="w-4 h-4 text-emerald-500" />
                   </div>
                   <p className="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-                    {offlineStats.isStorageReady ? "Active & Healthy" : "Initializing..."}
+                    {offlineStats.isStorageReady ? t("Active & Healthy") : t("Initializing...")}
                   </p>
                   <p className="text-[10px] text-slate-500 mt-0.5">
-                    {offlineStats.lastSyncTime ? `Synced: ${formatDate(new Date(offlineStats.lastSyncTime))}` : "Sync pending"}
+                    {offlineStats.lastSyncTime ? t(`Synced: ${formatDate(new Date(offlineStats.lastSyncTime))}`) : t("Sync pending")}
                   </p>
                 </div>
               </div>
@@ -1577,10 +1582,10 @@ export default function App() {
               {/* Status explanation */}
               <div className="p-3.5 bg-slate-50 dark:bg-zinc-950 rounded-xl border border-slate-200 dark:border-zinc-800 space-y-1.5 text-xs text-slate-600 dark:text-neutral-400">
                 <p className="font-bold text-slate-800 dark:text-neutral-200">
-                  Offline Fallback Guarantee:
+                  {t("Offline Fallback Guarantee:")}
                 </p>
                 <p className="leading-relaxed">
-                  When internet connectivity or Firestore cloud services are unreachable or restricted, all transaction entries, sales records, and ledger mutations remain 100% durable in IndexedDB and are queued for automatic background replication once connectivity is restored.
+                  {t("When internet connectivity or Firestore cloud services are unreachable or restricted, all transaction entries, sales records, and ledger mutations remain 100% durable in IndexedDB and are queued for automatic background replication once connectivity is restored.")}
                 </p>
               </div>
 
@@ -1593,7 +1598,7 @@ export default function App() {
                   className="w-full py-2.5 bg-slate-950 dark:bg-[#d4af37] dark:text-black text-white hover:bg-slate-800 font-bold text-xs uppercase tracking-wider rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md disabled:opacity-50"
                 >
                   <RefreshCw className={cn("w-4 h-4", isSyncing && "animate-spin")} />
-                  <span>{isSyncing ? "Synchronizing with Firestore..." : "Synchronize with Cloud Firestore"}</span>
+                  <span>{isSyncing ? t("Synchronizing with Firestore...") : t("Synchronize with Cloud Firestore")}</span>
                 </button>
 
                 <div className="grid grid-cols-2 gap-2">
@@ -1603,21 +1608,21 @@ export default function App() {
                     className="py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-neutral-200 font-semibold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Test Offline Write</span>
+                    <span>{t("Test Offline Write")}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={async () => {
-                      if (window.confirm("Are you sure you want to clear the pending sync queue?")) {
+                      if (window.confirm(t("Are you sure you want to clear the pending sync queue?"))) {
                         await clearAllPendingSyncQueue();
                         await refreshStorageStats();
-                        setSyncFeedback({ type: "info", message: "Pending sync queue reset." });
+                        setSyncFeedback({ type: "info", message: t("Pending sync queue reset.") });
                       }
                     }}
                     className="py-2.5 bg-slate-100 hover:bg-red-50 hover:text-red-600 dark:bg-zinc-800 dark:hover:bg-red-950/40 text-slate-600 dark:text-neutral-300 font-semibold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
                   >
-                    <span>Clear Sync Queue</span>
+                    <span>{t("Clear Sync Queue")}</span>
                   </button>
                 </div>
               </div>

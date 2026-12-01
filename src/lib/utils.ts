@@ -297,7 +297,10 @@ export async function compressReceiptImages(
       break;
     }
 
-    if (!file.type.startsWith("image/")) {
+    const isImageFile =
+      file.type.startsWith("image/") ||
+      /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(file.name || "");
+    if (!isImageFile) {
       skippedReason = "শুধুমাত্র ছবি ফাইল (JPG/PNG/WebP) আপলোড করুন।";
       continue;
     }
@@ -320,9 +323,18 @@ export async function compressReceiptImages(
   return { photos: result, addedCount, skippedReason };
 }
 
+function readBlobAsDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("ছবিটি পড়তে সমস্যা হয়েছে।"));
+    reader.onload = () => resolve((reader.result as string) || "");
+    reader.readAsDataURL(file);
+  });
+}
+
 /**
- * Compresses an invoice image in crisp HD quality (up to 1920px) while ensuring each
- * individual photo payload stays safely below 680 KB for individual Firestore attachment storage.
+ * Compresses an invoice image in crisp HD quality (up to 1920px) using zero-copy object URLs
+ * so high-megapixel mobile photos don't exhaust browser memory or reload the tab.
  */
 export function compressHdImage(
   file: File,
@@ -330,18 +342,41 @@ export function compressHdImage(
   maxBytes = 680 * 1024
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    if (!file.type.startsWith("image/")) {
+    const isImageFile =
+      file.type.startsWith("image/") ||
+      /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(file.name || "");
+    if (!isImageFile) {
       reject(new Error("শুধুমাত্র ছবি ফাইল (JPG/PNG/WebP) আপলোড করুন।"));
       return;
     }
 
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("ছবিটি পড়তে সমস্যা হয়েছে।"));
-    reader.onload = (e) => {
-      const rawDataUrl = (e.target?.result as string) || "";
-      const img = new Image();
-      img.onerror = () => resolve(rawDataUrl);
-      img.onload = () => {
+    const canUseObjectUrl = typeof URL !== "undefined" && typeof URL.createObjectURL === "function";
+    if (!canUseObjectUrl) {
+      readBlobAsDataUrl(file).then(resolve).catch(reject);
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+
+    const cleanup = () => {
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {}
+    };
+
+    img.onerror = async () => {
+      cleanup();
+      try {
+        const fallback = await readBlobAsDataUrl(file);
+        resolve(fallback);
+      } catch (err) {
+        reject(err);
+      }
+    };
+
+    img.onload = () => {
+      try {
         const origW = img.naturalWidth || img.width || maxDimension;
         const origH = img.naturalHeight || img.height || maxDimension;
 
@@ -361,16 +396,18 @@ export function compressHdImage(
           canvas.width = w;
           canvas.height = h;
           const ctx = canvas.getContext("2d");
-          if (!ctx) return rawDataUrl;
+          if (!ctx) return "";
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = "high";
           ctx.fillStyle = "#ffffff";
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
-          return canvas.toDataURL("image/jpeg", quality);
+          const dataUrl = canvas.toDataURL("image/jpeg", quality);
+          canvas.width = 0;
+          canvas.height = 0;
+          return dataUrl;
         };
 
-        // Try crisp HD 1920px @ 0.90 first, then step down gracefully only if oversized
         const attempts: Array<[number, number]> = [
           [maxDimension, 0.9],
           [maxDimension, 0.84],
@@ -378,19 +415,28 @@ export function compressHdImage(
           [1440, 0.76],
           [1200, 0.72],
         ];
-        let best = rawDataUrl;
+        let best = "";
         for (const [dim, q] of attempts) {
           best = encodeAt(dim, q);
-          if (best.length <= maxBytes) {
+          if (best && best.length <= maxBytes) {
+            cleanup();
             resolve(best);
             return;
           }
         }
-        resolve(best);
-      };
-      img.src = rawDataUrl;
+        cleanup();
+        if (best) {
+          resolve(best);
+        } else {
+          readBlobAsDataUrl(file).then(resolve).catch(reject);
+        }
+      } catch {
+        cleanup();
+        readBlobAsDataUrl(file).then(resolve).catch(reject);
+      }
     };
-    reader.readAsDataURL(file);
+
+    img.src = objectUrl;
   });
 }
 
@@ -413,7 +459,10 @@ export async function compressHdPurchaseImages(
       break;
     }
 
-    if (!file.type.startsWith("image/")) {
+    const isImageFile =
+      file.type.startsWith("image/") ||
+      /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(file.name || "");
+    if (!isImageFile) {
       skippedReason = "শুধুমাত্র ছবি ফাইল (JPG/PNG/WebP) আপলোড করুন।";
       continue;
     }
@@ -421,6 +470,11 @@ export async function compressHdPurchaseImages(
     const hdBase64 = await compressHdImage(file, 1920, 680 * 1024);
     result.push(hdBase64);
     addedCount += 1;
+
+    // Yield briefly between files to keep mobile UI & memory healthy
+    if (files.length > 1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
   }
 
   return { photos: result, addedCount, skippedReason };

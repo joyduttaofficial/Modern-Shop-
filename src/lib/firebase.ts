@@ -84,16 +84,34 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 }
 
 /**
- * Strips out undefined values from Firestore payloads to prevent runtime errors
+ * Recursively strips out undefined values from Firestore payloads (including nested objects and arrays)
+ * to prevent runtime errors when saving itemized purchases or attachments.
  */
-export function cleanFirestoreData<T extends Record<string, any>>(data: T): Record<string, any> {
-  const cleaned: Record<string, any> = {};
-  for (const [key, val] of Object.entries(data)) {
-    if (val !== undefined) {
-      cleaned[key] = val;
+function cleanValueRecursive(val: any): any {
+  if (val === undefined) return undefined;
+  if (val === null || typeof val !== "object") return val;
+  if (val instanceof Date) return val;
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => cleanValueRecursive(item))
+      .filter((item) => item !== undefined);
+  }
+  const proto = Object.getPrototypeOf(val);
+  if (proto !== Object.prototype && proto !== null) {
+    return val;
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(val)) {
+    const cleaned = cleanValueRecursive(v);
+    if (cleaned !== undefined) {
+      out[k] = cleaned;
     }
   }
-  return cleaned;
+  return out;
+}
+
+export function cleanFirestoreData<T extends Record<string, any>>(data: T): Record<string, any> {
+  return cleanValueRecursive(data) || {};
 }
 
 /**

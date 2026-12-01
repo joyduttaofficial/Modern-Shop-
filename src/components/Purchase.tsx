@@ -1,11 +1,11 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, increment, where, getDocs } from "firebase/firestore";
 import { db, OperationType, handleFirestoreError, updateDoc, cleanFirestoreData } from "@/src/lib/firebase";
 import { Supplier, Bank, UserRole, Transaction, SupplierTransaction, PurchaseItem, Product, StockLedgerEntry, PurchaseModel, PurchasePdfAttachment, PricingAdjustmentMode } from "@/src/types";
 import { cn, formatCurrency, computeDynamicPurchases, sortSuppliersByCode, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { 
-  Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw, Camera, CheckCircle2, ZoomIn, Loader2, Upload, ChevronLeft, ChevronRight, QrCode, Truck, TrendingUp, RefreshCw
+  Plus, Search, Eye, Trash2, Calendar, FileText, Image, ClipboardList, Wallet, Landmark, X, ChevronDown, Check, Download, Printer, RotateCcw, Camera, CheckCircle2, ZoomIn, Loader2, Upload, ChevronLeft, ChevronRight, QrCode, Truck, TrendingUp, RefreshCw, AlertCircle
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { isSuperAdminUser } from "@/src/lib/activityLogger";
@@ -27,6 +27,14 @@ import {
   getLegacyInlinePdfs,
   estimateDataUrlBytes,
 } from "@/src/lib/purchaseAttachments";
+import {
+  savePurchaseDraft,
+  loadPurchaseDraft,
+  clearPurchaseDraft,
+  hasMeaningfulPurchaseDraft,
+  readPurchaseDraftMeta,
+  PurchaseFormDraft,
+} from "@/src/lib/purchaseDraft";
 
 export type { PurchaseModel };
 
@@ -49,8 +57,14 @@ export default function Purchase({
   const [companyInfo, setCompanyInfo] = useState<{ companyName?: string }>({ companyName: "Modern Cloth Store" });
   const [loading, setLoading] = useState(true);
 
-  // Form or list switch
-  const [viewState, setViewState] = useState<"list" | "form">(mode === "new" || mode === "payDue" ? "form" : "list");
+  // Form or list switch (restore immediately if an unsaved draft exists from mobile reload)
+  const initialDraftMeta = user?.uid ? readPurchaseDraftMeta(user.uid) : null;
+  const shouldAutoReopenDraft =
+    Boolean(initialDraftMeta?.hasDraft && initialDraftMeta.viewState === "form") &&
+    (mode === "new" || initialDraftMeta?.ownerMode === mode);
+  const [viewState, setViewState] = useState<"list" | "form">(
+    mode === "new" || mode === "payDue" || shouldAutoReopenDraft ? "form" : "list"
+  );
 
   // Form state
   const [supplierId, setSupplierId] = useState("");
@@ -64,6 +78,14 @@ export default function Purchase({
   const [invoicePhotos, setInvoicePhotos] = useState<string[]>([]);
   const [invoicePdfs, setInvoicePdfs] = useState<PurchasePdfAttachment[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [draftRestoredNotice, setDraftRestoredNotice] = useState(false);
+
+  // Explicit Save-button intent guards (prevents Enter key or photo picker events from submitting early)
+  const purchaseSaveIntentRef = useRef(false);
+  const returnSaveIntentRef = useRef(false);
+  const dueSaveIntentRef = useRef(false);
+  const draftLoadedRef = useRef(false);
 
   // Post-save sticker print banner
   const [lastSavedPurchaseStickers, setLastSavedPurchaseStickers] = useState<{ refNo: string; items: PrintableBarcodeLabelItem[] } | null>(null);
@@ -315,13 +337,132 @@ export default function Purchase({
   const dueAmount = Math.max(0, (parseFloat(totalAmount) || 0) - (parseFloat(paidAmount) || 0) - (parseFloat(writtenReturn) || 0));
 
   // Sub menu split
-  const [subMenu, setSubMenu] = useState<"purchases" | "returns" | "payDue">(mode === "payDue" ? "payDue" : "purchases");
+  const [subMenu, setSubMenu] = useState<"purchases" | "returns" | "payDue">(
+    shouldAutoReopenDraft && initialDraftMeta?.subMenu
+      ? initialDraftMeta.subMenu
+      : mode === "payDue"
+      ? "payDue"
+      : "purchases"
+  );
   const [supplierTransactions, setSupplierTransactions] = useState<SupplierTransaction[]>([]);
   const [adjustType, setAdjustType] = useState<"due" | "refund">("due");
   const [payDueAmount, setPayDueAmount] = useState("");
   const [payLessAmount, setPayLessAmount] = useState("");
   const [payReceiptPhotos, setPayReceiptPhotos] = useState<string[]>([]);
   const [selectedPaymentForSlip, setSelectedPaymentForSlip] = useState<SupplierTransaction | null>(null);
+
+  // Restore any unsaved draft (including HD photos & PDFs) on mount so mobile camera/gallery reloads never kick the user out
+  useEffect(() => {
+    let cancelled = false;
+    if (!user?.uid) {
+      draftLoadedRef.current = true;
+      return;
+    }
+
+    loadPurchaseDraft(user.uid)
+      .then((draft) => {
+        if (cancelled) return;
+        const canRestoreForMode =
+          draft &&
+          hasMeaningfulPurchaseDraft(draft) &&
+          (mode === "new" || draft.ownerMode === mode);
+        if (canRestoreForMode && draft) {
+          setViewState("form");
+          setSubMenu(draft.subMenu || (mode === "payDue" ? "payDue" : "purchases"));
+          setSupplierId(draft.supplierId || "");
+          if (draft.date) setDate(draft.date);
+          if (draft.refNo) setRefNo(draft.refNo);
+          setTotalAmount(draft.totalAmount || "");
+          setPaidAmount(draft.paidAmount || "");
+          setWrittenReturn(draft.writtenReturn || "");
+          if (draft.paymentMethod) setPaymentMethod(draft.paymentMethod);
+          setNotes(draft.notes || "");
+          if (draft.exchangeRate) setExchangeRate(draft.exchangeRate);
+          setInrTotalAmount(draft.inrTotalAmount || "");
+          setInrPaidAmount(draft.inrPaidAmount || "");
+          setIsItemsExpanded(Boolean(draft.isItemsExpanded));
+          setPurchaseItems(Array.isArray(draft.purchaseItems) ? draft.purchaseItems : []);
+          setInvoicePhotos(Array.isArray(draft.invoicePhotos) ? draft.invoicePhotos : []);
+          setInvoicePdfs(Array.isArray(draft.invoicePdfs) ? draft.invoicePdfs : []);
+          setAdjustType(draft.adjustType || "due");
+          setPayDueAmount(draft.payDueAmount || "");
+          setPayLessAmount(draft.payLessAmount || "");
+          setPayReceiptPhotos(Array.isArray(draft.payReceiptPhotos) ? draft.payReceiptPhotos : []);
+          setDraftRestoredNotice(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) draftLoadedRef.current = true;
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, mode]);
+
+  // Auto-save form draft & uploaded photos/PDFs to IndexedDB until Save or Cancel is clicked
+  useEffect(() => {
+    if (!draftLoadedRef.current || !user?.uid) return;
+    if (viewState !== "form") return;
+
+    const draftPayload: PurchaseFormDraft = {
+      userId: user.uid,
+      ownerMode: mode,
+      viewState,
+      subMenu,
+      supplierId,
+      date,
+      refNo,
+      totalAmount,
+      paidAmount,
+      writtenReturn,
+      paymentMethod,
+      notes,
+      exchangeRate,
+      inrTotalAmount,
+      inrPaidAmount,
+      isItemsExpanded,
+      purchaseItems,
+      invoicePhotos,
+      invoicePdfs,
+      adjustType,
+      payDueAmount,
+      payLessAmount,
+      payReceiptPhotos,
+      updatedAt: Date.now(),
+    };
+
+    const hasAttachments = invoicePhotos.length > 0 || invoicePdfs.length > 0 || payReceiptPhotos.length > 0;
+    const timer = window.setTimeout(() => {
+      void savePurchaseDraft(user.uid, draftPayload);
+    }, hasAttachments ? 40 : 160);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    user?.uid,
+    mode,
+    viewState,
+    subMenu,
+    supplierId,
+    date,
+    refNo,
+    totalAmount,
+    paidAmount,
+    writtenReturn,
+    paymentMethod,
+    notes,
+    exchangeRate,
+    inrTotalAmount,
+    inrPaidAmount,
+    isItemsExpanded,
+    purchaseItems,
+    invoicePhotos,
+    invoicePdfs,
+    adjustType,
+    payDueAmount,
+    payLessAmount,
+    payReceiptPhotos,
+  ]);
 
   useEffect(() => {
     // Generate pre-filled transaction ref
@@ -354,7 +495,10 @@ export default function Purchase({
         .sort((a, b) => (b.createdAt || b.date || "").localeCompare(a.createdAt || a.date || ""));
       setPurchases(list);
       setLoading(false);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "purchases"));
+    }, (error) => {
+      console.warn("Purchases listener warning:", error);
+      setLoading(false);
+    });
 
     const qSTx = query(
       collection(db, "supplierTransactions"),
@@ -368,7 +512,7 @@ export default function Purchase({
         .filter(t => matchesYearMonth(t.date, selectedYear, selectedMonth))
         .sort((a, b) => (b.createdAt || b.date || "").localeCompare(a.createdAt || a.date || ""));
       setSupplierTransactions(list);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "supplierTransactions"));
+    }, (error) => console.warn("SupplierTransactions listener warning:", error));
 
     return () => {
       unsubPurchases();
@@ -381,15 +525,15 @@ export default function Purchase({
     const unsubSuppliers = onSnapshot(collection(db, "suppliers"), (snap) => {
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as Supplier));
       setSuppliers(sortSuppliersByCode(list));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "suppliers"));
+    }, (error) => console.warn("Suppliers listener warning:", error));
 
     const unsubBanks = onSnapshot(collection(db, "banks"), (snap) => {
       setBanks(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "banks"));
+    }, (error) => console.warn("Banks listener warning:", error));
 
     const unsubProducts = onSnapshot(collection(db, "products"), (snap) => {
       setProducts(snap.docs.map(d => ({ id: d.id, ...d.data() } as Product)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "products"));
+    }, (error) => console.warn("Products listener warning:", error));
 
     const unsubCompany = onSnapshot(doc(db, "settings", "company"), (snap) => {
       if (snap.exists()) {
@@ -610,11 +754,17 @@ export default function Purchase({
     }
   };
 
-  // Submit Purchase Form
+  // Submit Purchase Form (ONLY proceeds when Save Purchase button is explicitly clicked)
   const handleSubmitPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!purchaseSaveIntentRef.current) {
+      return;
+    }
+    purchaseSaveIntentRef.current = false;
+    setFormError(null);
+
     if (!supplierId) {
-      alert("Please select a supplier");
+      setFormError("দয়া করে প্রথমে Supplier সিলেক্ট করুন।");
       return;
     }
 
@@ -622,7 +772,7 @@ export default function Purchase({
     const paidVal = parseFloat(paidAmount) || 0;
     const returnVal = parseFloat(writtenReturn) || 0;
     if (totalVal <= 0) {
-      alert("Total purchase amount must be greater than 0");
+      setFormError("Total Purchase Amount (৳) ০-এর বেশি হতে হবে।");
       return;
     }
 
@@ -894,7 +1044,12 @@ export default function Purchase({
         }
       }
 
-      // Reset fields
+      // Reset fields & clear draft ONLY after save succeeds
+      if (user?.uid) {
+        await clearPurchaseDraft(user.uid);
+      }
+      setDraftRestoredNotice(false);
+      setFormError(null);
       setSupplierId("");
       setTotalAmount("");
       setPaidAmount("");
@@ -910,9 +1065,12 @@ export default function Purchase({
       setViewState("list");
 
       if (onSuccess) onSuccess();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, "purchases");
+    } catch (err: any) {
+      console.error("Failed to save purchase (keeping form data & photos intact):", err);
+      const errMsg = err?.message || "ইন্টারনেট বা সার্ভার সমস্যার কারণে সেভ হয়নি। আপনার ছবি ও তথ্য নিরাপদ আছে—আবার Save Purchase ক্লিক করুন।";
+      setFormError(errMsg);
     } finally {
+      purchaseSaveIntentRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -1014,17 +1172,23 @@ export default function Purchase({
     }
   };
 
-  // Submit Purchase Return Form
+  // Submit Purchase Return Form (ONLY proceeds when Save Product Return button is explicitly clicked)
   const handleSubmitReturn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!returnSaveIntentRef.current) {
+      return;
+    }
+    returnSaveIntentRef.current = false;
+    setFormError(null);
+
     if (!supplierId) {
-      alert("Please select a supplier");
+      setFormError("দয়া করে প্রথমে Supplier সিলেক্ট করুন।");
       return;
     }
 
     const amountVal = parseFloat(totalAmount) || 0;
     if (amountVal <= 0) {
-      alert("Return amount must be greater than 0");
+      setFormError("Return amount must be greater than 0");
       return;
     }
 
@@ -1079,6 +1243,11 @@ export default function Purchase({
       }
 
       // Reset fields
+      if (user?.uid) {
+        await clearPurchaseDraft(user.uid);
+      }
+      setDraftRestoredNotice(false);
+      setFormError(null);
       setSupplierId("");
       setTotalAmount("");
       setNotes("");
@@ -1088,9 +1257,11 @@ export default function Purchase({
       setViewState("list");
 
       if (onSuccess) onSuccess();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, "supplierTransactions");
+    } catch (err: any) {
+      console.error("Failed to save purchase return:", err);
+      setFormError(err?.message || "সেভ করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।");
     } finally {
+      returnSaveIntentRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -1138,11 +1309,17 @@ export default function Purchase({
     }
   };
 
-  // Submit Supplier Due Settlement Payment
+  // Submit Supplier Due Settlement Payment (ONLY proceeds when Record Due Payment button is explicitly clicked)
   const handleSubmitDuePayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!dueSaveIntentRef.current) {
+      return;
+    }
+    dueSaveIntentRef.current = false;
+    setFormError(null);
+
     if (!supplierId) {
-      alert("Please select a supplier.");
+      setFormError("দয়া করে প্রথমে Supplier সিলেক্ট করুন।");
       return;
     }
     const paidVal = parseFloat(payDueAmount) || 0;
@@ -1150,7 +1327,7 @@ export default function Purchase({
     const totalDueReduced = paidVal + lessVal;
 
     if (totalDueReduced <= 0) {
-      alert("Please enter a payment amount or a less/discount amount.");
+      setFormError("Please enter a payment amount or a less/discount amount.");
       return;
     }
 
@@ -1213,7 +1390,11 @@ export default function Purchase({
         }
       }
 
-      alert(`Successfully recorded due settlement of ৳${totalDueReduced.toLocaleString()}${lessVal > 0 ? ` (Includes ৳${lessVal.toLocaleString()} less/discount)` : ""} for ${supName}.`);
+      if (user?.uid) {
+        await clearPurchaseDraft(user.uid);
+      }
+      setDraftRestoredNotice(false);
+      setFormError(null);
       setSupplierId("");
       setPayDueAmount("");
       setPayLessAmount("");
@@ -1222,9 +1403,11 @@ export default function Purchase({
       setPayReceiptPhotos([]);
       setViewState("list");
       if (onSuccess) onSuccess();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, "supplierTransactions");
+    } catch (err: any) {
+      console.error("Failed to save supplier due payment:", err);
+      setFormError(err?.message || "পেমেন্ট সেভ করতে সমস্যা হয়েছে। আপনার ছবি ও তথ্য নিরাপদ আছে—আবার চেষ্টা করুন।");
     } finally {
+      dueSaveIntentRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -1359,6 +1542,7 @@ export default function Purchase({
       {/* Tab Switcher */}
       <div className="flex border-b border-slate-200 print:hidden overflow-x-auto gap-4">
         <button
+          type="button"
           onClick={() => {
             setSubMenu("purchases");
             setViewState("list");
@@ -1375,6 +1559,7 @@ export default function Purchase({
           </span>
         </button>
         <button
+          type="button"
           onClick={() => {
             setSubMenu("returns");
             setViewState("list");
@@ -1391,6 +1576,7 @@ export default function Purchase({
           </span>
         </button>
         <button
+          type="button"
           onClick={() => {
             setSubMenu("payDue");
             setPayReceiptPhotos([]);
@@ -1456,7 +1642,27 @@ export default function Purchase({
               exit={{ opacity: 0, y: -15 }}
               className="bg-white rounded-3xl border border-gray-100 shadow-sm p-6 max-w-3xl mx-auto"
             >
-              <form onSubmit={handleSubmitPurchase} className="space-y-6">
+              <form
+                onSubmit={handleSubmitPurchase}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.target as HTMLElement)?.tagName === "INPUT") {
+                    e.preventDefault();
+                  }
+                }}
+                className="space-y-6"
+              >
+                {draftRestoredNotice && (
+                  <div className="flex items-center justify-between gap-2 rounded-2xl bg-indigo-50 border border-indigo-200 px-3.5 py-2.5 text-xs font-bold text-indigo-800">
+                    <span>অসম্পূর্ণ পারচেজ ড্রাফট ও ছবি স্বয়ংক্রিয়ভাবে পুনরুদ্ধার করা হয়েছে — সব তথ্য দিয়ে Save Purchase চাপুন।</span>
+                    <button
+                      type="button"
+                      onClick={() => setDraftRestoredNotice(false)}
+                      className="text-indigo-500 hover:text-indigo-800 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   
                   {/* Left Fields */}
@@ -2064,11 +2270,21 @@ export default function Purchase({
                   />
                 </div>
 
+                {formError && (
+                  <div className="flex items-start gap-2 rounded-2xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-red-700">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                    <span>{formError}</span>
+                  </div>
+                )}
+
                 {/* Action buttons */}
                 <div className="flex items-center justify-center gap-4 pt-4 border-t border-gray-100">
                   <button
                     type="submit"
                     disabled={isSubmitting}
+                    onClick={() => {
+                      purchaseSaveIntentRef.current = true;
+                    }}
                     className="bg-[#00a65a] hover:bg-[#008d4c] text-white font-semibold py-3 px-10 rounded-xl transition-all shadow-md cursor-pointer disabled:opacity-50 text-sm font-bold"
                   >
                     {isSubmitting ? "Saving..." : "Save Purchase"}
@@ -2076,8 +2292,15 @@ export default function Purchase({
                   <button
                     type="button"
                     onClick={() => {
+                      if (user?.uid) {
+                        void clearPurchaseDraft(user.uid);
+                      }
+                      setDraftRestoredNotice(false);
+                      setFormError(null);
                       setInvoicePhotos([]);
                       setInvoicePdfs([]);
+                      setPurchaseItems([]);
+                      setIsItemsExpanded(false);
                       setViewState("list");
                     }}
                     className="bg-slate-200 hover:bg-slate-300 text-gray-700 font-semibold py-3 px-10 rounded-xl transition-all cursor-pointer text-sm font-bold"
@@ -2095,7 +2318,15 @@ export default function Purchase({
               exit={{ opacity: 0, y: -15 }}
               className="bg-white rounded-3xl border border-gray-100 shadow-sm p-6 max-w-3xl mx-auto"
             >
-              <form onSubmit={handleSubmitReturn} className="space-y-6">
+              <form
+                onSubmit={handleSubmitReturn}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.target as HTMLElement)?.tagName === "INPUT") {
+                    e.preventDefault();
+                  }
+                }}
+                className="space-y-6"
+              >
                 <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
                   <RotateCcw className="w-5 h-5 text-amber-500" />
                   <h3 className="font-bold text-lg text-slate-950">Record Supplier Purchase Return</h3>
@@ -2259,18 +2490,35 @@ export default function Purchase({
                   />
                 </div>
 
+                {formError && (
+                  <div className="flex items-start gap-2 rounded-2xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-red-700">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                    <span>{formError}</span>
+                  </div>
+                )}
+
                 {/* Return Form Action buttons */}
                 <div className="flex items-center justify-center gap-4 pt-4 border-t border-gray-100">
                   <button
                     type="submit"
                     disabled={isSubmitting}
+                    onClick={() => {
+                      returnSaveIntentRef.current = true;
+                    }}
                     className="bg-amber-600 hover:bg-amber-600 text-white font-bold py-3 px-10 rounded-xl transition-all shadow-md cursor-pointer disabled:opacity-50 text-sm"
                   >
                     {isSubmitting ? "Saving Return..." : "Save Product Return"}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setViewState("list")}
+                    onClick={() => {
+                      if (user?.uid) {
+                        void clearPurchaseDraft(user.uid);
+                      }
+                      setDraftRestoredNotice(false);
+                      setFormError(null);
+                      setViewState("list");
+                    }}
                     className="bg-slate-200 hover:bg-slate-300 text-gray-700 font-semibold py-3 px-10 rounded-xl transition-all cursor-pointer text-sm font-bold"
                   >
                     Cancel
@@ -2286,7 +2534,15 @@ export default function Purchase({
               exit={{ opacity: 0, y: -15 }}
               className="bg-white rounded-3xl border border-gray-100 shadow-sm p-6 max-w-3xl mx-auto"
             >
-              <form onSubmit={handleSubmitDuePayment} className="space-y-6">
+              <form
+                onSubmit={handleSubmitDuePayment}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.target as HTMLElement)?.tagName === "INPUT") {
+                    e.preventDefault();
+                  }
+                }}
+                className="space-y-6"
+              >
                 <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                   <div className="flex items-center gap-2">
                     <Wallet className="w-5 h-5 text-emerald-600" />
@@ -2484,10 +2740,20 @@ export default function Purchase({
                   onChange={setPayReceiptPhotos}
                 />
 
+                {formError && (
+                  <div className="flex items-start gap-2 rounded-2xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-red-700">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                    <span>{formError}</span>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-center gap-4 pt-4 border-t border-gray-100">
                   <button
                     type="submit"
                     disabled={isSubmitting}
+                    onClick={() => {
+                      dueSaveIntentRef.current = true;
+                    }}
                     className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 px-10 rounded-xl transition-all shadow-md cursor-pointer disabled:opacity-50 text-sm flex items-center gap-2"
                   >
                     <Wallet className="w-4 h-4" />
@@ -2496,6 +2762,11 @@ export default function Purchase({
                   <button
                     type="button"
                     onClick={() => {
+                      if (user?.uid) {
+                        void clearPurchaseDraft(user.uid);
+                      }
+                      setDraftRestoredNotice(false);
+                      setFormError(null);
                       setPayReceiptPhotos([]);
                       setViewState("list");
                     }}
@@ -2520,7 +2791,10 @@ export default function Purchase({
                 <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
                   <h2 className="text-xl font-bold text-gray-900">Historical Purchases Ledger</h2>
                   <button
+                    type="button"
                     onClick={() => {
+                      setFormError(null);
+                      setDraftRestoredNotice(false);
                       setSupplierId("");
                       setTotalAmount("");
                       setPaidAmount("");
@@ -2708,7 +2982,9 @@ export default function Purchase({
                     <p className="text-xs text-slate-500 mt-1">Logs of supplier items returned, adjusted from dues, or direct account refunds.</p>
                   </div>
                   <button
+                    type="button"
                     onClick={() => {
+                      setFormError(null);
                       setSupplierId("");
                       setTotalAmount("");
                       setNotes("");
@@ -2901,7 +3177,9 @@ export default function Purchase({
                 <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
                   <h2 className="text-xl font-bold text-gray-900">Supplier Due Settlement Payment Ledger</h2>
                   <button
+                    type="button"
                     onClick={() => {
+                      setFormError(null);
                       setSupplierId("");
                       setPayDueAmount("");
                       setPayLessAmount("");

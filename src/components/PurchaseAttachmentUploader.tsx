@@ -264,6 +264,7 @@ export default function PurchaseAttachmentUploader({
         accept="image/*"
         capture="environment"
         disabled={disabled || processing || remainingPhotoSlots === 0}
+        onClick={(e) => e.stopPropagation()}
         onChange={handlePhotoFilesSelected}
         className="hidden"
       />
@@ -273,6 +274,7 @@ export default function PurchaseAttachmentUploader({
         accept="image/*"
         multiple
         disabled={disabled || processing || remainingPhotoSlots === 0}
+        onClick={(e) => e.stopPropagation()}
         onChange={handlePhotoFilesSelected}
         className="hidden"
       />
@@ -282,6 +284,7 @@ export default function PurchaseAttachmentUploader({
         accept="application/pdf,.pdf"
         multiple
         disabled={disabled || processing || remainingPdfSlots === 0}
+        onClick={(e) => e.stopPropagation()}
         onChange={handlePdfsSelected}
         className="hidden"
       />
@@ -291,7 +294,11 @@ export default function PurchaseAttachmentUploader({
         <button
           type="button"
           disabled={disabled || processing || remainingPhotoSlots === 0}
-          onClick={() => cameraInputRef.current?.click()}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            cameraInputRef.current?.click();
+          }}
           className="flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-sky-300 bg-white hover:bg-sky-50 text-sky-800 font-bold text-xs py-2 px-2.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {processing ? (
@@ -305,7 +312,11 @@ export default function PurchaseAttachmentUploader({
         <button
           type="button"
           disabled={disabled || processing || remainingPhotoSlots === 0}
-          onClick={() => photoInputRef.current?.click()}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            photoInputRef.current?.click();
+          }}
           className="flex items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-800 font-bold text-xs py-2 px-2.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-2xs"
         >
           {processing ? (
@@ -321,7 +332,11 @@ export default function PurchaseAttachmentUploader({
         <button
           type="button"
           disabled={disabled || processing || remainingPdfSlots === 0}
-          onClick={() => pdfInputRef.current?.click()}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            pdfInputRef.current?.click();
+          }}
           className={cn(
             "flex items-center justify-center gap-1.5 rounded-xl border font-bold text-xs py-2 px-2.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
             pdfs.length > 0

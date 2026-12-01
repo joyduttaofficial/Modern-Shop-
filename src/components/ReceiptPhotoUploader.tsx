@@ -89,6 +89,7 @@ export default function ReceiptPhotoUploader({
         capture="environment"
         multiple
         disabled={disabled || compressing || remainingSlots === 0}
+        onClick={(e) => e.stopPropagation()}
         onChange={handleFilesSelected}
         className="hidden"
       />
@@ -98,6 +99,7 @@ export default function ReceiptPhotoUploader({
         accept="image/*"
         multiple
         disabled={disabled || compressing || remainingSlots === 0}
+        onClick={(e) => e.stopPropagation()}
         onChange={handleFilesSelected}
         className="hidden"
       />
@@ -107,7 +109,11 @@ export default function ReceiptPhotoUploader({
         <button
           type="button"
           disabled={disabled || compressing || remainingSlots === 0}
-          onClick={() => cameraInputRef.current?.click()}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            cameraInputRef.current?.click();
+          }}
           className={cn(
             "flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-emerald-400 bg-white hover:bg-emerald-50 text-emerald-800 font-bold transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
             compact ? "py-2 px-3 text-xs" : "py-2.5 px-4 text-xs"
@@ -124,7 +130,11 @@ export default function ReceiptPhotoUploader({
         <button
           type="button"
           disabled={disabled || compressing || remainingSlots === 0}
-          onClick={() => galleryInputRef.current?.click()}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            galleryInputRef.current?.click();
+          }}
           className={cn(
             "flex items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-50 text-slate-800 font-bold transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
             compact ? "py-2 px-3 text-xs" : "py-2.5 px-4 text-xs"

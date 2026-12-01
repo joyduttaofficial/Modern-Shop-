@@ -196,7 +196,19 @@ export default function App() {
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({});
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [customRoles, setCustomRoles] = useState<RolePermission[]>([]);
+  const [customRoles, setCustomRoles] = useState<RolePermission[]>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const cached = localStorage.getItem("mcs_custom_roles_cache");
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed)) return parsed as RolePermission[];
+        }
+      } catch {}
+    }
+    return [];
+  });
+  const [rolesLoaded, setRolesLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
 
   // -------------------------------------------------------------
@@ -481,6 +493,7 @@ export default function App() {
   useEffect(() => {
     if (!user) {
       setCustomRoles([]);
+      setRolesLoaded(false);
       return;
     }
     const unsubRoles = onSnapshot(
@@ -491,6 +504,10 @@ export default function App() {
           parsedRoles.push({ id: docSnap.id, ...docSnap.data() } as RolePermission);
         });
         setCustomRoles(parsedRoles);
+        try {
+          localStorage.setItem("mcs_custom_roles_cache", JSON.stringify(parsedRoles));
+        } catch {}
+        setRolesLoaded(true);
       },
       async (err) => {
         console.warn("Firestore roles listener fallback:", err);
@@ -498,8 +515,12 @@ export default function App() {
           const sbRoles = await fetchRolesFromSupabase();
           if (sbRoles && sbRoles.length > 0) {
             setCustomRoles(sbRoles as RolePermission[]);
+            try {
+              localStorage.setItem("mcs_custom_roles_cache", JSON.stringify(sbRoles));
+            } catch {}
           }
         } catch {}
+        setRolesLoaded(true);
       }
     );
     return () => unsubRoles();
@@ -730,9 +751,9 @@ export default function App() {
     return hasMenuAccess(viewId, profile, customRoles, user?.email || undefined);
   };
 
-  // Enforce menu access guard: redirect away from unauthorized views (e.g. initial "dashboard" or restricted routes)
+  // Enforce menu access guard: redirect away from unauthorized views (only once roles & profile have loaded)
   useEffect(() => {
-    if (loading || !user || !profile) return;
+    if (loading || !user || !profile || !rolesLoaded) return;
     if (!hasAccessToView(activeView)) {
       let fallbackView: View = "profileView";
       for (const item of navItems) {
@@ -751,7 +772,7 @@ export default function App() {
         setActiveView(fallbackView);
       }
     }
-  }, [loading, user, profile, customRoles, activeView]);
+  }, [loading, user, profile, customRoles, rolesLoaded, activeView]);
 
   useEffect(() => {
     // Automatically close other menus and expand only the active view's parent folder
@@ -1206,7 +1227,7 @@ export default function App() {
               exit={{ opacity: 0, y: -12 }}
               transition={{ duration: 0.15, ease: "easeOut" }}
             >
-               {!hasAccessToView(activeView) && (
+               {rolesLoaded && !hasAccessToView(activeView) && (
                  <div className="bg-white border border-rose-200 rounded-3xl p-10 text-center space-y-3 shadow-sm">
                    <ShieldCheck className="w-10 h-10 text-rose-500 mx-auto" />
                    <h3 className="text-lg font-black text-slate-900">Access Restricted</h3>

@@ -119,6 +119,13 @@ export default function Transactions({
   const [paymentMethod, setPaymentMethod] = useState("Cash");
   const [notes, setNotes] = useState("");
 
+  // Quick Inline Category Creation State (Input Desk)
+  const [showQuickCategoryForm, setShowQuickCategoryForm] = useState(false);
+  const [quickCategoryName, setQuickCategoryName] = useState("");
+  const [quickCategoryType, setQuickCategoryType] = useState<TransactionType>("expense");
+  const [quickCategorySaving, setQuickCategorySaving] = useState(false);
+  const [quickCategoryError, setQuickCategoryError] = useState<string | null>(null);
+
   // Multiple Supplier Payments State
   const [supplierPayments, setSupplierPayments] = useState<{[supplierId: string]: string}>({});
   const [supplierSearch, setSupplierSearch] = useState("");
@@ -238,6 +245,78 @@ export default function Transactions({
       setPaymentMethod("Cash");
     }
   }, [workspaceTab, activeTab]);
+
+  const handleQuickAddCategory = async () => {
+    const trimmed = quickCategoryName.trim();
+    if (!trimmed) {
+      setQuickCategoryError("Please enter a category name.");
+      return;
+    }
+
+    const builtInExpenseNames = [
+      "Supplier Due Payment",
+    ];
+
+    const existingCustom = categories.find(
+      (c) => c.type === quickCategoryType && (c.name || "").trim().toLowerCase() === trimmed.toLowerCase()
+    );
+    const existingBuiltIn =
+      quickCategoryType === "expense"
+        ? builtInExpenseNames.find((n) => n.toLowerCase() === trimmed.toLowerCase())
+        : undefined;
+
+    if (existingCustom || existingBuiltIn) {
+      const existingName = existingCustom ? existingCustom.name : existingBuiltIn!;
+      if (quickCategoryType === "expense") {
+        setCategory(existingName);
+        setSubCategory("");
+      }
+      setQuickCategoryName("");
+      setQuickCategoryError(null);
+      setShowQuickCategoryForm(false);
+      showFeedback(`✓ Category "${existingName}" is already available and selected.`);
+      return;
+    }
+
+    setQuickCategorySaving(true);
+    setQuickCategoryError(null);
+    try {
+      await addDoc(collection(db, "categories"), {
+        name: trimmed,
+        type: quickCategoryType,
+      });
+
+      if (quickCategoryType === "expense") {
+        setCategory(trimmed);
+        setSubCategory("");
+      }
+
+      logUserActivity({
+        userId: user.uid,
+        userName: user.displayName || user.email?.split("@")[0] || "User",
+        userEmail: user.email || "",
+        userRole: role,
+        menuId: "transactions",
+        menuLabel: "ট্রানজেকশন (ক্যাশ খাতা)",
+        action: "create",
+        title: `নতুন ${quickCategoryType === "income" ? "আয়" : "ব্যয়"} ক্যাটাগরি তৈরি (${trimmed})`,
+        note: `ক্যাশ খাতা থেকে সরাসরি নতুন ক্যাটাগরি "${trimmed}" (${quickCategoryType === "income" ? "আয়" : "ব্যয়"}) যুক্ত করা হয়েছে।`,
+      });
+
+      setQuickCategoryName("");
+      setShowQuickCategoryForm(false);
+      showFeedback(
+        quickCategoryType === "expense"
+          ? `✓ Category "${trimmed}" created and selected.`
+          : `✓ Income category "${trimmed}" created successfully.`
+      );
+    } catch (error) {
+      setQuickCategoryError("Failed to save category. Please try again.");
+      handleFirestoreError(error, OperationType.CREATE, "categories");
+    } finally {
+      setQuickCategorySaving(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -880,7 +959,9 @@ export default function Transactions({
         customCategories: categories,
         transactions,
         type: "expense",
-        limit: 10,
+        limit: 20,
+        customOnly: true,
+        alwaysIncludeNames: ["Supplier Due Payment"],
       }),
     [categories, transactions]
   );
@@ -907,25 +988,10 @@ export default function Transactions({
 
   const quickExpenseCats = React.useMemo(() => {
     const topNames = topExpenseRanked.map((c) => c.name);
-    const essentials = [
-      "Supplier Due Payment",
-      "Staff Salary",
-      "Shop Rent",
-      "Electricity & Utilities",
-      "Food & Tea",
-      "Transport & Delivery",
-      "Office Supplies",
-      "Other Advance",
-      "Repairs & Maintenance",
-    ];
-    if (topNames.length >= 10) return topNames.slice(0, 10);
-    const merged = [...topNames];
-    essentials.forEach((d) => {
-      if (merged.length < 10 && !merged.some((x) => x.toLowerCase() === d.toLowerCase())) {
-        merged.push(d);
-      }
-    });
-    return merged;
+    if (!topNames.some((n) => n.toLowerCase() === "supplier due payment")) {
+      return ["Supplier Due Payment", ...topNames].slice(0, 20);
+    }
+    return topNames.slice(0, 20);
   }, [topExpenseRanked]);
 
   const myRecentTransactions = transactions
@@ -1015,7 +1081,7 @@ export default function Transactions({
           onClick={() => {
             setInputAction("expense");
             setActiveTab("expense");
-            setCategory("Shop Expense");
+            setCategory("");
             setCurrentAction("expense");
           }}
           className={cn(
@@ -1366,11 +1432,11 @@ export default function Transactions({
                 </div>
               </div>
 
-              {/* Top 10 Quick Category Chips */}
+              {/* Top 20 Quick Category Chips */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between px-1">
                   <label className="text-[10px] font-black text-rose-700 uppercase tracking-widest">
-                    ★ Top 10 Most-Used Spend Categories
+                    ★ Top 20 Most-Used Spend Categories
                   </label>
                   <span className="text-[10px] font-bold text-slate-400">Auto-ranked</span>
                 </div>
@@ -1383,7 +1449,7 @@ export default function Transactions({
                         type="button"
                         onClick={() => {
                           setCategory(cat);
-                          if (cat !== "Supplier Due Payment" && cat !== "Staff Salary") {
+                          if (cat !== "Supplier Due Payment") {
                             setSubCategory(cat);
                           }
                         }}
@@ -1407,44 +1473,123 @@ export default function Transactions({
               </div>
 
               {/* Category dropdown */}
-              <div className="space-y-1">
-                <select
-                  required
-                  value={category}
-                  onChange={(e) => {
-                    setCategory(e.target.value);
-                    setSubCategory("");
-                  }}
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-xs outline-none focus:bg-white focus:border-rose-600"
-                >
-                  <option value="">Select Spend Category...</option>
-                  {topExpenseRanked.length > 0 && (
-                    <optgroup label="★ Top 10 Most Used Categories">
-                      {topExpenseRanked.map(c => (
-                        <option key={`top-exp-${c.name}`} value={c.name}>
-                          ★ {c.name}{c.usageCount > 0 ? ` (${c.usageCount}x)` : ""}
-                        </option>
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <select
+                    required
+                    value={category}
+                    onChange={(e) => {
+                      setCategory(e.target.value);
+                      setSubCategory("");
+                    }}
+                    className="flex-1 min-w-0 px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-xs outline-none focus:bg-white focus:border-rose-600"
+                  >
+                    <option value="">Select Spend Category...</option>
+                    {topExpenseRanked.length > 0 && (
+                      <optgroup label="★ Top 20 Most Used Categories">
+                        {topExpenseRanked.map(c => (
+                          <option key={`top-exp-${c.name}`} value={c.name}>
+                            ★ {c.name}{c.usageCount > 0 ? ` (${c.usageCount}x)` : ""}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {!topExpenseRanked.some(r => r.name.toLowerCase() === "supplier due payment") && (
+                      <optgroup label="Supplier Payment">
+                        <option value="Supplier Due Payment">Supplier Due Settlement</option>
+                      </optgroup>
+                    )}
+                    {categories
+                      .filter(c => c.type === "expense" && (c.name || "").trim().toLowerCase() !== "supplier due payment" && !topExpenseRanked.some(r => r.name.toLowerCase() === (c.name || "").trim().toLowerCase()))
+                      .map(c => (
+                        <option key={c.id} value={c.name}>{c.name}</option>
                       ))}
-                    </optgroup>
-                  )}
-                  <optgroup label="Standard & System Categories">
-                    <option value="Shop Rent">Shop Rent</option>
-                    <option value="Electricity & Utilities">Electricity & Utilities</option>
-                    <option value="Food & Tea">Food & Tea</option>
-                    <option value="Transport & Delivery">Transport & Delivery</option>
-                    <option value="Office Supplies">Office Supplies</option>
-                    <option value="Supplier Due Payment">Supplier Due Settlement</option>
-                    <option value="Staff Salary">Staff Monthly Salary</option>
-                    <option value="Employee Advance">Employee Advance Disbursement</option>
-                    <option value="Other Advance">Other Advance (অন্যান্য অগ্রিম)</option>
-                    <option value="Repairs & Maintenance">Repairs & Maintenance</option>
-                  </optgroup>
-                  {categories
-                    .filter(c => c.type === "expense" && !["Supplier Due Payment", "Staff Salary", "Employee Advance", "Other Advance", "Shop Rent", "Electricity & Utilities", "Food & Tea", "Transport & Delivery", "Office Supplies", "Repairs & Maintenance"].includes(c.name) && !topExpenseRanked.some(r => r.name.toLowerCase() === c.name.toLowerCase()))
-                    .map(c => (
-                      <option key={c.id} value={c.name}>{c.name}</option>
-                    ))}
-                </select>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowQuickCategoryForm(prev => !prev);
+                      setQuickCategoryError(null);
+                      setQuickCategoryType("expense");
+                    }}
+                    title="Create New Category"
+                    aria-label="Create New Category"
+                    className={cn(
+                      "shrink-0 w-10 h-10 rounded-xl border flex items-center justify-center transition-all cursor-pointer",
+                      showQuickCategoryForm
+                        ? "bg-rose-600 text-white border-rose-600 shadow-xs"
+                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200"
+                    )}
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {showQuickCategoryForm && (
+                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5 animate-in fade-in slide-in-from-top-1 duration-150">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                        <PlusCircle className="w-3.5 h-3.5 text-rose-600" />
+                        Create New Category
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowQuickCategoryForm(false);
+                          setQuickCategoryError(null);
+                        }}
+                        className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                        title="Close"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        autoFocus
+                        placeholder="Enter category name..."
+                        value={quickCategoryName}
+                        onChange={(e) => {
+                          setQuickCategoryName(e.target.value);
+                          if (quickCategoryError) setQuickCategoryError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleQuickAddCategory();
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            setShowQuickCategoryForm(false);
+                            setQuickCategoryError(null);
+                          }
+                        }}
+                        className="flex-1 min-w-0 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold outline-none focus:border-rose-600"
+                      />
+                      <select
+                        value={quickCategoryType}
+                        onChange={(e) => setQuickCategoryType(e.target.value as TransactionType)}
+                        className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none cursor-pointer"
+                      >
+                        <option value="expense">Expense</option>
+                        <option value="income">Income</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={quickCategorySaving}
+                        onClick={handleQuickAddCategory}
+                        className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {quickCategorySaving ? "Saving..." : "Save Category"}
+                      </button>
+                    </div>
+
+                    {quickCategoryError && (
+                      <p className="text-[11px] font-bold text-rose-600">{quickCategoryError}</p>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Multi Supplier Payments view */}
@@ -2363,7 +2508,7 @@ export default function Transactions({
 
                   {activeTab === "expense" && (
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1">Operational Spend Category (Top 10 First)</label>
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1">Operational Spend Category (Top 20 First)</label>
                       <select
                         required
                         value={category}
@@ -2375,7 +2520,7 @@ export default function Transactions({
                       >
                         <option value="">Select Spend Category...</option>
                         {topExpenseRanked.length > 0 && (
-                          <optgroup label="★ Top 10 Most Used Categories">
+                          <optgroup label="★ Top 20 Most Used Categories">
                             {topExpenseRanked.map(c => (
                               <option key={`inout-top-${c.name}`} value={c.name}>
                                 ★ {c.name}{c.usageCount > 0 ? ` (${c.usageCount}x)` : ""}
@@ -2383,16 +2528,16 @@ export default function Transactions({
                             ))}
                           </optgroup>
                         )}
-                        <optgroup label="System & Standard Categories">
-                          <option value="Supplier Due Payment">Supplier Due Settlement</option>
-                          <option value="Staff Salary">Staff Monthly Salary</option>
-                          <option value="Employee Advance">Employee Advance Disbursement</option>
-                        </optgroup>
+                        {!topExpenseRanked.some(r => r.name.toLowerCase() === "supplier due payment") && (
+                          <optgroup label="Supplier Payment">
+                            <option value="Supplier Due Payment">Supplier Due Settlement</option>
+                          </optgroup>
+                        )}
                         {categories
                           .filter(c => {
                             if (c.type !== "expense") return false;
-                            if (["Supplier Due Payment", "Staff Salary", "Employee Advance", "Previous Cash", "Bank Deposit", "Bank Credit", "Loan Deposit", "Loan Credit"].includes(c.name)) return false;
-                            if (topExpenseRanked.some(r => r.name.toLowerCase() === c.name.toLowerCase())) return false;
+                            if ((c.name || "").trim().toLowerCase() === "supplier due payment") return false;
+                            if (topExpenseRanked.some(r => r.name.toLowerCase() === (c.name || "").trim().toLowerCase())) return false;
                             return true;
                           })
                           .map(c => (

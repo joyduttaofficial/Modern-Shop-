@@ -697,6 +697,10 @@ export const EXACT_PAIRS: Array<[string, string]> = [
   ["Inflow Amount", "জমার পরিমাণ"],
   ["Outflow Amount", "ব্যয়ের পরিমাণ"],
   ["Operational Spend Category (Top 10 First)", "খরচের খাত (শীর্ষ ১০ আগে)"],
+  ["Operational Spend Category (Top 20 First)", "খরচের খাত (শীর্ষ ২০ আগে)"],
+  ["★ Top 20 Most-Used Spend Categories", "★ সর্বাধিক ব্যবহৃত শীর্ষ ২০ খরচের খাত"],
+  ["Top 20 Most-Used Spend Categories", "সর্বাধিক ব্যবহৃত শীর্ষ ২০ খরচের খাত"],
+  ["Supplier Payment", "সরবরাহকারী পরিশোধ"],
   ["No transactions registered today", "আজ কোনো লেনদেন নথিভুক্ত করা হয়নি"],
   ["Transactions you record will appear here for verification.", "আপনার রেকর্ড করা লেনদেনসমূহ যাচাইয়ের জন্য এখানে দেখাবে।"],
 
@@ -1399,6 +1403,8 @@ export const EXTRA_EN_TO_BN: Array<[string, string]> = [
   ["Compiled", "প্রস্তুতকৃত"],
   ["★ Top 10 Most Used Categories", "★ সর্বাধিক ব্যবহৃত শীর্ষ ১০ ক্যাটাগরি"],
   ["Top 10 Most Used Categories", "সর্বাধিক ব্যবহৃত শীর্ষ ১০ ক্যাটাগরি"],
+  ["★ Top 20 Most Used Categories", "★ সর্বাধিক ব্যবহৃত শীর্ষ ২০ ক্যাটাগরি"],
+  ["Top 20 Most Used Categories", "সর্বাধিক ব্যবহৃত শীর্ষ ২০ ক্যাটাগরি"],
   ["All-In-One Daily Ledger", "সমন্বিত দৈনিক খতিয়ান"],
   ["Daily Ledger", "দৈনিক খতিয়ান"],
   ["Purchases Ledger (Invoices)", "ক্রয় খতিয়ান (চালানসমূহ)"],
@@ -2283,6 +2289,10 @@ export const EXTRA_EN_TO_BN: Array<[string, string]> = [
   ["⚠️ Full Due", "⚠️ সম্পূর্ণ বাকি"],
   ["⚠️ Full Due Sale Active: Ensure Customer Name & Mobile", "⚠️ সম্পূর্ণ বাকি সেল সক্রিয়: কাস্টমারের নাম ও মোবাইল নিশ্চিত করুন"],
   ["✓ Fully Paid", "✓ সম্পূর্ণ পরিশোধিত"],
+  ["Create New Category", "নতুন ক্যাটাগরি তৈরি করুন"],
+  ["Enter category name...", "ক্যাটাগরির নাম লিখুন..."],
+  ["Please enter a category name.", "অনুগ্রহ করে ক্যাটাগরির নাম লিখুন।"],
+  ["Failed to save category. Please try again.", "ক্যাটাগরি সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।"],
 ];
 
 /**
@@ -3074,6 +3084,24 @@ const TEMPLATE_RULES: TemplateRule[] = [
     bnRegex: /^অনুমোদিত মেনু \(([০-৯\d]+)\)$/,
     toBn: (m) => `অনুমোদিত মেনু (${toBanglaDigits(m[1])})`,
     toEn: (m) => `Allowed Menus (${toEnglishDigits(m[1])})`,
+  },
+  {
+    enRegex: /^✓ Category "(.+)" created and selected\.$/i,
+    bnRegex: /^✓ "(.+)" ক্যাটাগরি তৈরি এবং নির্বাচিত হয়েছে।$/,
+    toBn: (m) => `✓ "${m[1]}" ক্যাটাগরি তৈরি এবং নির্বাচিত হয়েছে।`,
+    toEn: (m) => `✓ Category "${m[1]}" created and selected.`,
+  },
+  {
+    enRegex: /^✓ Income category "(.+)" created successfully\.$/i,
+    bnRegex: /^✓ "(.+)" আয়ের ক্যাটাগরি সফলভাবে তৈরি হয়েছে।$/,
+    toBn: (m) => `✓ "${m[1]}" আয়ের ক্যাটাগরি সফলভাবে তৈরি হয়েছে।`,
+    toEn: (m) => `✓ Income category "${m[1]}" created successfully.`,
+  },
+  {
+    enRegex: /^✓ Category "(.+)" is already available and selected\.$/i,
+    bnRegex: /^✓ "(.+)" ক্যাটাগরি ইতোমধ্যেই রয়েছে এবং নির্বাচিত হয়েছে।$/,
+    toBn: (m) => `✓ "${m[1]}" ক্যাটাগরি ইতোমধ্যেই রয়েছে এবং নির্বাচিত হয়েছে।`,
+    toEn: (m) => `✓ Category "${m[1]}" is already available and selected.`,
   },
 ];
 

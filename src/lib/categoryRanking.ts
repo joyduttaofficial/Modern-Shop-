@@ -30,6 +30,8 @@ export function computeTopCategories({
   products = [],
   type = "all",
   limit = 10,
+  customOnly = false,
+  alwaysIncludeNames = [],
 }: {
   customCategories?: Category[];
   transactions?: Transaction[];
@@ -37,6 +39,8 @@ export function computeTopCategories({
   products?: Product[];
   type?: TransactionType | "product" | "all";
   limit?: number;
+  customOnly?: boolean;
+  alwaysIncludeNames?: string[];
 }): {
   topCategories: RankedCategoryItem[];
   allRanked: RankedCategoryItem[];
@@ -63,6 +67,18 @@ export function computeTopCategories({
     if (!counts.has(key)) counts.set(key, 0);
   });
 
+  // Seed explicitly allowed system categories (e.g. "Supplier Due Payment")
+  alwaysIncludeNames.forEach((rawName) => {
+    const trimmed = (rawName || "").trim();
+    if (!trimmed) return;
+    const key = norm(trimmed);
+    if (!displayNameByKey.has(key)) {
+      displayNameByKey.set(key, trimmed);
+      typeByKey.set(key, type === "product" ? "product" : type === "income" ? "income" : "expense");
+      counts.set(key, 0);
+    }
+  });
+
   // Count usage from transactions (both primary category & subCategory)
   if (type === "all" || type === "income" || type === "expense") {
     transactions.forEach((tx) => {
@@ -72,12 +88,14 @@ export function computeTopCategories({
 
       if (primary && !EXCLUDED_SYSTEM_CATEGORIES.has(primary)) {
         const key = norm(primary);
-        counts.set(key, (counts.get(key) || 0) + 1);
-        if (!displayNameByKey.has(key)) displayNameByKey.set(key, primary);
-        if (!typeByKey.has(key)) typeByKey.set(key, tx.type);
+        if (!customOnly || displayNameByKey.has(key)) {
+          counts.set(key, (counts.get(key) || 0) + 1);
+          if (!displayNameByKey.has(key)) displayNameByKey.set(key, primary);
+          if (!typeByKey.has(key)) typeByKey.set(key, tx.type);
+        }
       }
 
-      if (sub && customByKey.has(norm(sub))) {
+      if (sub && (customByKey.has(norm(sub)) || (customOnly && displayNameByKey.has(norm(sub))))) {
         const subKey = norm(sub);
         counts.set(subKey, (counts.get(subKey) || 0) + 1);
       }
@@ -90,9 +108,11 @@ export function computeTopCategories({
       const cat = (prod.category || "").trim();
       if (!cat) return;
       const key = norm(cat);
-      counts.set(key, (counts.get(key) || 0) + 1);
-      if (!displayNameByKey.has(key)) displayNameByKey.set(key, cat);
-      if (!typeByKey.has(key)) typeByKey.set(key, "product");
+      if (!customOnly || displayNameByKey.has(key)) {
+        counts.set(key, (counts.get(key) || 0) + 1);
+        if (!displayNameByKey.has(key)) displayNameByKey.set(key, cat);
+        if (!typeByKey.has(key)) typeByKey.set(key, "product");
+      }
     });
 
     purchases.forEach((p) => {
@@ -100,9 +120,11 @@ export function computeTopCategories({
         const cat = (item.category || "").trim();
         if (!cat) return;
         const key = norm(cat);
-        counts.set(key, (counts.get(key) || 0) + 1);
-        if (!displayNameByKey.has(key)) displayNameByKey.set(key, cat);
-        if (!typeByKey.has(key)) typeByKey.set(key, "product");
+        if (!customOnly || displayNameByKey.has(key)) {
+          counts.set(key, (counts.get(key) || 0) + 1);
+          if (!displayNameByKey.has(key)) displayNameByKey.set(key, cat);
+          if (!typeByKey.has(key)) typeByKey.set(key, "product");
+        }
       });
     });
   }
@@ -129,13 +151,14 @@ export function computeTopCategories({
     return a.name.localeCompare(b.name);
   });
 
-  // If custom categories exist for this type, prioritize custom ones first in Top-10;
-  // fill any remaining slots up to `limit` with most-used categories so Top 10 is always rich.
+  // If custom categories exist for this type, prioritize custom ones first in Top-N;
+  // when customOnly is enabled, allEntries already exclusively holds custom + alwaysIncludeNames.
   const customSorted = allEntries.filter((item) => item.isCustom);
   const nonCustomSorted = allEntries.filter((item) => !item.isCustom);
 
-  const prioritized =
-    customSorted.length >= limit
+  const prioritized = customOnly
+    ? allEntries
+    : customSorted.length >= limit
       ? customSorted
       : [...customSorted, ...nonCustomSorted];
 

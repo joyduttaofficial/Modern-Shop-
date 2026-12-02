@@ -31,6 +31,8 @@ const getPort = () => {
     const val = parseInt(process.argv[portArgIdx + 1], 10);
     if (!isNaN(val)) return val;
   }
+  const envPort = parseInt(process.env.PORT || "", 10);
+  if (!isNaN(envPort)) return envPort;
   return 3000;
 };
 const PORT = getPort();

@@ -1,0 +1,13 @@
+# Modern Cloth Store - POS & Accounting
+
+> Modern Cloth Store (since 1983) runs this web app for its point of sale, accounting and inventory management for retail and wholesale trade.
+
+This site is the store's internal business system. After signing in, staff use it for:
+
+- Point of sale: counter sales, new sales and sales lists
+- Inventory and purchases from suppliers
+- Customer ledgers, transactions and reports
+- Employees, attendance and salary sheets
+
+All business data sits behind the staff sign-in; the only public page is the sign-in screen at https://mpro.modernclothstore.com/.
+The interface is available in Bengali and English.

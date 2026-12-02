@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 import { cn } from "@/src/lib/utils";
 import { 
   LayoutDashboard, 
@@ -56,25 +56,25 @@ import {
 } from "@/src/lib/indexedDbFallback";
 
 // Components
-import Dashboard from "./components/Dashboard";
-import Transactions from "./components/Transactions";
-import Employees from "./components/Employees";
-import SalarySheet from "./components/SalarySheet";
-import SalaryEntry from "./components/SalaryEntry";
-import Attendance from "./components/Attendance";
-import Reports from "./components/Reports";
-import Settings from "./components/Settings";
-import NewSale from "./components/NewSale";
-import CounterSaleView from "./components/CounterSale";
-import SalesList from "./components/SalesList";
-import Suppliers from "./components/Suppliers";
-import Purchase from "./components/Purchase";
-import UsersManager from "./components/UsersManager";
+const Dashboard = lazy(() => import("./components/Dashboard"));
+const Transactions = lazy(() => import("./components/Transactions"));
+const Employees = lazy(() => import("./components/Employees"));
+const SalarySheet = lazy(() => import("./components/SalarySheet"));
+const SalaryEntry = lazy(() => import("./components/SalaryEntry"));
+const Attendance = lazy(() => import("./components/Attendance"));
+const Reports = lazy(() => import("./components/Reports"));
+const Settings = lazy(() => import("./components/Settings"));
+const NewSale = lazy(() => import("./components/NewSale"));
+const CounterSaleView = lazy(() => import("./components/CounterSale"));
+const SalesList = lazy(() => import("./components/SalesList"));
+const Suppliers = lazy(() => import("./components/Suppliers"));
+const Purchase = lazy(() => import("./components/Purchase"));
+const UsersManager = lazy(() => import("./components/UsersManager"));
 import Login from "./components/Login";
-import Inventory from "./components/Inventory";
-import CustomerLedger from "./components/CustomerLedger";
+const Inventory = lazy(() => import("./components/Inventory"));
+const CustomerLedger = lazy(() => import("./components/CustomerLedger"));
 import AdminNotificationCenter from "./components/AdminNotificationCenter";
-import AuditTrail from "./components/AuditTrail";
+const AuditTrail = lazy(() => import("./components/AuditTrail"));
 import { logUserActivity, isSuperAdminUser } from "@/src/lib/activityLogger";
 import { hasMenuAccess, resolveUserAllowedReports, canProfileViewAllAmounts } from "@/src/lib/permissions";
 import { isSupabaseConfigured } from "@/src/lib/supabase";
@@ -1232,6 +1232,13 @@ export default function App() {
               exit={{ opacity: 0, y: -12 }}
               transition={{ duration: 0.15, ease: "easeOut" }}
             >
+              <Suspense
+                fallback={
+                  <div className="flex items-center justify-center py-24">
+                    <div className="w-8 h-8 border-4 border-slate-200 border-t-rose-500 rounded-full animate-spin" />
+                  </div>
+                }
+              >
                {rolesLoaded && !hasAccessToView(activeView) && (
                  <div className="bg-white border border-rose-200 rounded-3xl p-10 text-center space-y-3 shadow-sm">
                    <ShieldCheck className="w-10 h-10 text-rose-500 mx-auto" />
@@ -1489,6 +1496,7 @@ export default function App() {
                   }}
                 />
               )}
+              </Suspense>
             </motion.div>
           </AnimatePresence>
         </div>

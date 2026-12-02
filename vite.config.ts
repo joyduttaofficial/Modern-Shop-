@@ -8,6 +8,17 @@ export default defineConfig(() => {
     plugins: [react(), tailwindcss()],
     build: {
       chunkSizeWarningLimit: 2000,
+      rollupOptions: {
+        output: {
+          // Split the big libraries every page needs into long-cacheable chunks.
+          // PDF and chart libraries are left alone: only on-demand pages import them.
+          manualChunks(id) {
+            if (/node_modules\/(@firebase|firebase)\//.test(id)) return 'vendor-firebase';
+            if (/node_modules\/@supabase\//.test(id)) return 'vendor-supabase';
+            if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'vendor-react';
+          },
+        },
+      },
     },
     resolve: {
       alias: {

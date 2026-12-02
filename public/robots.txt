@@ -1,0 +1,6 @@
+# Search engines and AI assistants may read the public pages of this site.
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://mpro.modernclothstore.com/sitemap.xml

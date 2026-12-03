@@ -14,6 +14,7 @@ import { isSuperAdminUser } from "@/src/lib/activityLogger";
 import { isSupabaseConfigured } from "@/src/lib/supabase";
 import { saveCompanySettingsToSupabase } from "@/src/lib/supabaseDb";
 import { computeTopCategories } from "@/src/lib/categoryRanking";
+import { computeAllBanksSummary, computeBankAccountSummary } from "@/src/lib/bankCalculations";
 
 export default function Settings({ user, role }: { user: User; role: UserRole }) {
   const isSuperAdmin = isSuperAdminUser(role, user?.email || undefined);
@@ -102,6 +103,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
       await addDoc(collection(db, "banks"), { 
         name: "Cash", 
         balance: 0,
+        initialBalance: 0,
         lastUpdated: new Date().toISOString()
       });
 
@@ -718,11 +720,17 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
 
   const handleAddBank = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bankName || !bankBalance) return;
+    if (!bankName.trim()) return;
+    const initVal = parseFloat(bankBalance || "0");
+    if (isNaN(initVal)) {
+      alert("Please enter a valid initial balance.");
+      return;
+    }
     try {
       await addDoc(collection(db, "banks"), { 
-        name: bankName, 
-        balance: parseFloat(bankBalance),
+        name: bankName.trim(), 
+        initialBalance: initVal,
+        balance: initVal,
         lastUpdated: new Date().toISOString()
       });
       setBankName(""); setBankBalance("");
@@ -730,9 +738,10 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
   };
 
   const handleStartEditBank = (bank: Bank) => {
+    const summary = computeBankAccountSummary(bank, transactions);
     setEditingBankId(bank.id || null);
     setEditingBankName(bank.name);
-    setEditingBankBalance(bank.balance.toString());
+    setEditingBankBalance(summary.initialBalance.toString());
   };
 
   const handleCancelEditBank = () => {
@@ -746,16 +755,23 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
       alert("Bank name cannot be empty.");
       return;
     }
-    const newBal = parseFloat(editingBankBalance);
-    if (isNaN(newBal)) {
+    const newInitial = parseFloat(editingBankBalance);
+    if (isNaN(newInitial)) {
       alert("Please enter a valid amount.");
       return;
     }
+    const targetBank = banks.find(b => b.id === bankId);
+    const summary = targetBank ? computeBankAccountSummary(targetBank, transactions) : null;
+    const recomputedCurrentBalance = summary
+      ? newInitial + summary.allTimeDepositBalance - summary.allTimeCreditBalance
+      : newInitial;
+
     setIsSavingBank(true);
     try {
       await updateDoc(doc(db, "banks", bankId), {
         name: editingBankName.trim(),
-        balance: newBal,
+        initialBalance: newInitial,
+        balance: recomputedCurrentBalance,
         lastUpdated: new Date().toISOString()
       });
       setEditingBankId(null);
@@ -1182,14 +1198,51 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
               </div>
             </form>
 
+            {(() => {
+              const allBanksCalc = computeAllBanksSummary(banks, transactions);
+              if (allBanksCalc.bankSummaries.length === 0) return null;
+              return (
+                <div className="p-4 rounded-2xl bg-slate-900 text-white space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-300">All Bank Calculation Formula</span>
+                    <span className="text-xs font-mono font-black text-emerald-400">৳{allBanksCalc.totalClosingBalance.toLocaleString()}</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
+                    <div className="bg-slate-800/80 px-3 py-2 rounded-xl">
+                      <span className="block text-[9px] uppercase text-slate-400 font-sans font-bold">Initial Balance</span>
+                      <span className="font-bold text-slate-100">৳{allBanksCalc.totalInitialBalance.toLocaleString()}</span>
+                    </div>
+                    <div className="bg-emerald-950/60 px-3 py-2 rounded-xl border border-emerald-800/40">
+                      <span className="block text-[9px] uppercase text-emerald-300 font-sans font-bold">+ Deposit Balance</span>
+                      <span className="font-bold text-emerald-300">+৳{allBanksCalc.totalDepositBalance.toLocaleString()}</span>
+                    </div>
+                    <div className="bg-rose-950/60 px-3 py-2 rounded-xl border border-rose-800/40">
+                      <span className="block text-[9px] uppercase text-rose-300 font-sans font-bold">- Credit Balance</span>
+                      <span className="font-bold text-rose-300">-৳{allBanksCalc.totalCreditBalance.toLocaleString()}</span>
+                    </div>
+                    <div className="bg-indigo-950/60 px-3 py-2 rounded-xl border border-indigo-700/50">
+                      <span className="block text-[9px] uppercase text-indigo-200 font-sans font-bold">= Total All Bank</span>
+                      <span className="font-black text-white">৳{allBanksCalc.totalClosingBalance.toLocaleString()}</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="space-y-3">
-              {banks.map((bank, idx) => (
-                editingBankId === bank.id ? (
+              {banks.map((bank, idx) => {
+                const summary = computeBankAccountSummary(bank, transactions);
+                const parsedEditInitial = parseFloat(editingBankBalance);
+                const previewTotal = !isNaN(parsedEditInitial)
+                  ? parsedEditInitial + summary.allTimeDepositBalance - summary.allTimeCreditBalance
+                  : summary.allTimeClosingBalance;
+
+                return editingBankId === bank.id ? (
                   <div key={bank.id || `bank-${idx}`} className="p-4 bg-amber-50/70 dark:bg-amber-950/20 rounded-2xl border-2 border-amber-300 dark:border-amber-700/50 shadow-sm space-y-3 transition-all animate-in fade-in duration-150">
                     <div className="flex items-center justify-between pb-1 border-b border-amber-200/60 dark:border-amber-800/40">
                       <div className="flex items-center gap-2">
                         <Landmark className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                        <span className="text-xs font-bold text-amber-900 dark:text-amber-300">Edit Bank & Amount</span>
+                        <span className="text-xs font-bold text-amber-900 dark:text-amber-300">Edit Bank & Initial Balance</span>
                       </div>
                       <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wider">Account ID: {bank.id?.slice(0, 6)}</span>
                     </div>
@@ -1212,7 +1265,7 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                           />
                         </div>
                         <div>
-                          <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1">Current Balance / Amount (৳)</label>
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1">Initial Balance (৳)</label>
                           <div className="relative">
                             <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 font-bold text-sm">৳</span>
                             <input
@@ -1226,6 +1279,14 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                             />
                           </div>
                         </div>
+                      </div>
+                      <div className="px-3 py-2 rounded-xl bg-white/80 dark:bg-zinc-900/70 border border-amber-200/70 dark:border-amber-800/40 text-[11px] font-mono flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-gray-600 dark:text-gray-300">
+                          Initial: ৳{(isNaN(parsedEditInitial) ? 0 : parsedEditInitial).toLocaleString()} + Deposit: ৳{summary.allTimeDepositBalance.toLocaleString()} - Credit: ৳{summary.allTimeCreditBalance.toLocaleString()}
+                        </span>
+                        <span className="font-black text-amber-900 dark:text-amber-300">
+                          = Total: ৳{previewTotal.toLocaleString()}
+                        </span>
                       </div>
                       <div className="flex items-center justify-end gap-2 pt-1">
                         <button
@@ -1243,30 +1304,37 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                           className="px-4 py-1.5 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-600 rounded-xl shadow-sm transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
                           <Check className="w-3.5 h-3.5" />
-                          {isSavingBank ? "Saving..." : "Save Amount"}
+                          {isSavingBank ? "Saving..." : "Save Initial & Total"}
                         </button>
                       </div>
                     </form>
                   </div>
                 ) : (
-                  <div key={bank.id || `bank-${idx}`} className="p-4 bg-gray-50 dark:bg-zinc-800/60 rounded-2xl border border-gray-100 dark:border-zinc-700/50 flex items-center justify-between group hover:border-gray-200 dark:hover:border-zinc-600 transition-all">
-                    <div className="flex items-center gap-4">
-                      <div className="w-10 h-10 bg-white dark:bg-zinc-900 rounded-xl flex items-center justify-center border border-gray-100 dark:border-zinc-800 shadow-xs">
+                  <div key={bank.id || `bank-${idx}`} className="p-4 bg-gray-50 dark:bg-zinc-800/60 rounded-2xl border border-gray-100 dark:border-zinc-700/50 flex items-center justify-between gap-3 group hover:border-gray-200 dark:hover:border-zinc-600 transition-all">
+                    <div className="flex items-center gap-4 min-w-0">
+                      <div className="w-10 h-10 bg-white dark:bg-zinc-900 rounded-xl flex items-center justify-center border border-gray-100 dark:border-zinc-800 shadow-xs shrink-0">
                         <Landmark className="w-5 h-5 text-gray-400 dark:text-zinc-400" />
                       </div>
-                      <div>
-                        <p className="font-bold text-gray-900 dark:text-white">{bank.name}</p>
-                        <p className="text-[10px] uppercase font-bold text-gray-400 dark:text-zinc-500">Current Balance</p>
+                      <div className="min-w-0">
+                        <p className="font-bold text-gray-900 dark:text-white truncate">{bank.name}</p>
+                        <p className="text-[11px] font-mono font-semibold text-gray-500 dark:text-zinc-400 mt-0.5">
+                          Init: ৳{summary.initialBalance.toLocaleString()}
+                          <span className="text-emerald-600 dark:text-emerald-400"> + Dep: ৳{summary.allTimeDepositBalance.toLocaleString()}</span>
+                          <span className="text-rose-600 dark:text-rose-400"> - Cred: ৳{summary.allTimeCreditBalance.toLocaleString()}</span>
+                        </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-3">
-                      <p className="font-mono font-bold text-lg text-gray-700 dark:text-gray-200">৳{bank.balance.toLocaleString()}</p>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="text-right">
+                        <p className="text-[9px] uppercase font-bold text-gray-400 dark:text-zinc-500">Total Balance</p>
+                        <p className="font-mono font-bold text-lg text-gray-900 dark:text-white">৳{summary.allTimeClosingBalance.toLocaleString()}</p>
+                      </div>
                       <div className="flex items-center gap-1.5">
                         <button 
                           type="button"
                           onClick={() => handleStartEditBank(bank)}
                           className="opacity-100 md:opacity-0 group-hover:opacity-100 p-2 text-gray-400 hover:text-amber-600 dark:text-zinc-500 dark:hover:text-amber-400 transition-all bg-white dark:bg-zinc-900 rounded-lg border border-gray-100 dark:border-zinc-800 hover:border-amber-200 dark:hover:border-amber-800 shadow-xs cursor-pointer"
-                          title="Edit Bank & Amount"
+                          title="Edit Bank & Initial Balance"
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
@@ -1299,8 +1367,8 @@ export default function Settings({ user, role }: { user: User; role: UserRole })
                       </div>
                     </div>
                   </div>
-                )
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

@@ -12,6 +12,7 @@ import {
   db, 
   OperationType, 
   handleFirestoreError,
+  notifyFirestoreQuotaIfNeeded,
   initializeApp,
   deleteApp,
   getAuth,
@@ -120,6 +121,7 @@ export default function UsersManager({
       setRoles(parsedRoles);
     }, (err) => {
       console.error(err);
+      notifyFirestoreQuotaIfNeeded(err);
     });
 
     // Listen for user profiles
@@ -132,6 +134,7 @@ export default function UsersManager({
       setLoading(false);
     }, (err) => {
       console.error(err);
+      notifyFirestoreQuotaIfNeeded(err);
       setLoading(false);
     });
 

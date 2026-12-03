@@ -12,7 +12,7 @@ import {
   where,
   getDocs
 } from "firebase/firestore";
-import { db, OperationType, handleFirestoreError, cleanFirestoreData, updateDoc } from "@/src/lib/firebase";
+import { db, OperationType, handleFirestoreError, handleSnapshotError, notifyFirestoreQuotaIfNeeded, cleanFirestoreData, updateDoc } from "@/src/lib/firebase";
 import { CustomerProfile, CustomerPayment, CounterSale, SlipItem, Bank, Transaction } from "@/src/types";
 import { cn, formatCurrency, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { exportHtmlToPdf, escapePdfHtml, PdfCompanyInfo } from "@/src/lib/pdfExport";
@@ -93,6 +93,8 @@ export default function CustomerLedger({
         setCompanyPoweredBy(data.companyPoweredBy || "Powered by ModernManager");
         setShowPoweredBy(data.showPoweredBy ?? true);
       }
+    }, (err) => {
+      handleSnapshotError(err, OperationType.GET, "settings/company");
     });
     return () => unsub();
   }, []);
@@ -177,6 +179,7 @@ export default function CustomerLedger({
         setSelectedCustomerId(firstWithDue?.id || list[0].id || "");
       }
     }, (err) => {
+      notifyFirestoreQuotaIfNeeded(err);
       console.warn("Could not fetch customers in CustomerLedger:", err);
       setLoading(false);
     });
@@ -199,6 +202,7 @@ export default function CustomerLedger({
         .sort((a, b) => (b.createdAt || b.date || "").localeCompare(a.createdAt || a.date || ""));
       setCounterSales(list);
     }, (err) => {
+      notifyFirestoreQuotaIfNeeded(err);
       console.warn("Could not fetch counterSales in CustomerLedger:", err);
     });
     return () => unsub();
@@ -220,6 +224,7 @@ export default function CustomerLedger({
         .sort((a, b) => (b.createdAt || b.date || "").localeCompare(a.createdAt || a.date || ""));
       setCustomerPayments(list);
     }, (err) => {
+      notifyFirestoreQuotaIfNeeded(err);
       console.warn("Could not fetch customerPayments in CustomerLedger:", err);
     });
     return () => unsub();
@@ -230,7 +235,10 @@ export default function CustomerLedger({
     const unsub = onSnapshot(collection(db, "banks"), (snap) => {
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank));
       setBanks(list);
-    }, (err) => console.warn("Could not load banks:", err));
+    }, (err) => {
+      notifyFirestoreQuotaIfNeeded(err);
+      console.warn("Could not load banks:", err);
+    });
     return () => unsub();
   }, []);
 

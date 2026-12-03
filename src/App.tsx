@@ -39,7 +39,7 @@ import {
   ArrowUpDown
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { auth, db, OperationType, handleFirestoreError, onAuthStateChanged, signOut, User as FirebaseUser, doc, getDoc, setDoc, onSnapshot, collection, query, where, getDocs, deleteDoc } from "@/src/lib/firebase";
+import { auth, db, OperationType, handleFirestoreError, handleSnapshotError, notifyFirestoreQuotaIfNeeded, FIRESTORE_QUOTA_EXCEEDED_EVENT, FIRESTORE_UPGRADE_URL, FIRESTORE_PRICING_URL, onAuthStateChanged, signOut, User as FirebaseUser, doc, getDoc, setDoc, onSnapshot, collection, query, where, orderBy, limit, getDocs, deleteDoc } from "@/src/lib/firebase";
 import { UserProfile, UserRole, RolePermission, Transaction } from "@/src/types";
 import { useLanguage } from "./contexts/LanguageContext";
 import defaultLogo from "./assets/images/modern_cloth_store_logo.png";
@@ -232,6 +232,19 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<{ type: "success" | "error" | "info"; message: string } | null>(null);
   const [showStorageModal, setShowStorageModal] = useState(false);
+  const [quotaBanner, setQuotaBanner] = useState<{ upgradeUrl: string; pricingUrl: string } | null>(null);
+
+  useEffect(() => {
+    const handleQuotaExceeded = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      setQuotaBanner({
+        upgradeUrl: detail?.upgradeUrl || FIRESTORE_UPGRADE_URL,
+        pricingUrl: detail?.pricingUrl || FIRESTORE_PRICING_URL,
+      });
+    };
+    window.addEventListener(FIRESTORE_QUOTA_EXCEEDED_EVENT, handleQuotaExceeded);
+    return () => window.removeEventListener(FIRESTORE_QUOTA_EXCEEDED_EVENT, handleQuotaExceeded);
+  }, []);
 
   // Initialize and refresh IndexedDB storage stats
   const refreshStorageStats = async () => {
@@ -286,7 +299,7 @@ export default function App() {
 
     let unsub: (() => void) | null = null;
     try {
-      const q = query(collection(db, "transactions"));
+      const q = query(collection(db, "transactions"), orderBy("date", "desc"), limit(150));
       unsub = onSnapshot(q, (snapshot) => {
         const liveTxs = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Transaction));
         if (liveTxs.length > 0) {
@@ -297,6 +310,7 @@ export default function App() {
         setIsOffline(false);
       }, (err) => {
         console.warn("Firestore snapshot unreachable or restricted, activating IndexedDB fallback layer:", err);
+        notifyFirestoreQuotaIfNeeded(err);
         setIsOffline(true);
         refreshStorageStats();
       });
@@ -439,6 +453,7 @@ export default function App() {
         }
       },
       (err) => {
+        notifyFirestoreQuotaIfNeeded(err);
         console.warn("Firestore branding listener fallback:", err);
       }
     );
@@ -510,6 +525,7 @@ export default function App() {
         setRolesLoaded(true);
       },
       async (err) => {
+        notifyFirestoreQuotaIfNeeded(err);
         console.warn("Firestore roles listener fallback:", err);
         try {
           const sbRoles = await fetchRolesFromSupabase();
@@ -616,9 +632,9 @@ export default function App() {
             unsubProfile = onSnapshot(profileRef, (snap) => {
               if (snap.exists()) setProfile(snap.data() as UserProfile);
             }, (error) => {
-              // Only log if the user is still actively signed in
+              handleSnapshotError(error, OperationType.GET, `users/${profileId}`);
               if (auth.currentUser) {
-                console.error("Profile sync error", error);
+                console.warn("Profile sync fallback:", error);
               }
             });
           }
@@ -1149,6 +1165,53 @@ export default function App() {
               </div>
             </div>
           </div>
+
+          {/* Firestore Daily Quota Limit Banner */}
+          {quotaBanner && (
+            <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-rose-900 dark:text-rose-200 shadow-xs">
+              <div className="flex items-start gap-3">
+                <div className="p-2 bg-rose-100 dark:bg-rose-900/40 rounded-xl text-rose-600 dark:text-rose-400 shrink-0">
+                  <AlertCircle className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs font-bold tracking-tight">
+                    {t("Firestore Free Daily Read Quota Reached")}
+                  </p>
+                  <p className="text-[11px] text-rose-700 dark:text-rose-300/80">
+                    {t("Daily free tier database read units are exhausted and will reset automatically tomorrow. Cached records remain available locally.")}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[11px] font-bold">
+                    <a
+                      href={quotaBanner.upgradeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline text-rose-800 dark:text-rose-200 hover:text-rose-950 inline-flex items-center gap-1"
+                    >
+                      {t("Open Firestore Database Console")}
+                      <ArrowUpRight className="w-3 h-3" />
+                    </a>
+                    <a
+                      href={quotaBanner.pricingUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline text-rose-700 dark:text-rose-300 hover:text-rose-900 inline-flex items-center gap-1"
+                    >
+                      {t("View Spark / Enterprise Quota Details")}
+                      <ArrowUpRight className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuotaBanner(null)}
+                className="p-1.5 hover:bg-rose-100 dark:hover:bg-rose-900/40 rounded-lg text-rose-600 dark:text-rose-300 self-end sm:self-center cursor-pointer"
+                aria-label="Dismiss"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
           {/* Offline Fallback Alert Banner */}
           {isOffline && (

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { User } from "firebase/auth";
 import { collection, onSnapshot, query, orderBy, deleteDoc, doc, increment, writeBatch, where, getDocs, getDoc } from "firebase/firestore";
-import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
+import { db, OperationType, handleFirestoreError, handleSnapshotError, updateDoc } from "@/src/lib/firebase";
 import { Transaction, Bank, UserRole, Employee } from "@/src/types";
 import { cn, formatCurrency, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { getTransactionsFromIndexedDB } from "@/src/lib/indexedDbFallback";
@@ -83,7 +83,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
         setShowPoweredBy(data.showPoweredBy ?? true);
       }
     }, (error) => {
-      handleFirestoreError(error, OperationType.GET, "settings/company");
+      handleSnapshotError(error, OperationType.GET, "settings/company");
     });
     return () => unsub();
   }, []);
@@ -150,7 +150,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
         console.warn("Error reading cached sales in SalesList:", e);
       }
       setLoading(false);
-      handleFirestoreError(error, OperationType.LIST, "transactions");
+      handleSnapshotError(error, OperationType.LIST, "transactions");
     });
 
     return () => {
@@ -163,7 +163,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
     // Sync Banks to safely revert balance if a transaction is deleted
     const unsubBanks = onSnapshot(collection(db, "banks"), (snapshot) => {
       setBanks(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Bank)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "banks"));
+    }, (error) => handleSnapshotError(error, OperationType.LIST, "banks"));
 
     // Sync Employees to display profiles/roles beautifully
     const unsubEmps = onSnapshot(collection(db, "employees"), (snapshot) => {
@@ -208,7 +208,7 @@ export default function SalesList({ user, role, onEditSales, onNavigateToNewSale
         return (a.name || "").localeCompare(b.name || "");
       });
       setEmployees(emps);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "employees"));
+    }, (error) => handleSnapshotError(error, OperationType.LIST, "employees"));
 
     return () => {
       unsubBanks();

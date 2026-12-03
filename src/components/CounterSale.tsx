@@ -20,6 +20,7 @@ import { cn, formatCurrency, getDefaultFilterYear, MonthFilterValue, matchesYear
 import { exportHtmlToPdf, escapePdfHtml, PdfCompanyInfo } from "@/src/lib/pdfExport";
 import { printHtmlWithCompanyPad, buildPrintableCompanyBannerHtml } from "@/src/lib/customerPrintHelpers";
 import { calculateClothLine, isClothUnit, getUnitLabelBn, round2 } from "@/src/lib/pricingAndMeasure";
+import { isBankPaymentMethod, matchesBankName } from "@/src/lib/bankCalculations";
 import BarcodeDisplay from "@/src/components/BarcodeDisplay";
 import { useLanguage } from "../contexts/LanguageContext";
 import YearMonthFilter from "@/src/components/YearMonthFilter";
@@ -888,6 +889,15 @@ export default function CounterSaleView({
           };
           const txDoc = await addDoc(collection(db, "transactions"), cleanFirestoreData(newTx));
           newCounterSale.transactionId = txDoc.id;
+          if (isBankPaymentMethod(paymentMethod)) {
+            const matchedBank = banks.find(b => matchesBankName(paymentMethod, b.name));
+            if (matchedBank?.id) {
+              await updateDoc(doc(db, "banks", matchedBank.id), {
+                balance: increment(finalReceived),
+                lastUpdated: isoDateTime
+              });
+            }
+          }
           try {
             await updateDoc(doc(db, "counterSales", docRef.id), { transactionId: txDoc.id });
           } catch {
@@ -1143,6 +1153,15 @@ export default function CounterSaleView({
           };
           const txDoc = await addDoc(collection(db, "transactions"), cleanFirestoreData(newTx));
           newCounterSale.transactionId = txDoc.id;
+          if (isBankPaymentMethod(paymentMethod)) {
+            const matchedBank = banks.find(b => matchesBankName(paymentMethod, b.name));
+            if (matchedBank?.id) {
+              await updateDoc(doc(db, "banks", matchedBank.id), {
+                balance: increment(finalReceived),
+                lastUpdated: isoDateTime
+              });
+            }
+          }
           try {
             await updateDoc(doc(db, "counterSales", docRef.id), { transactionId: txDoc.id });
           } catch {
@@ -1406,6 +1425,15 @@ export default function CounterSaleView({
           createdBy: user.uid
         }));
         await updateDoc(doc(db, "customerPayments", payDocRef.id), { transactionId: txDoc.id });
+        if (isBankPaymentMethod(collectionMethod)) {
+          const matchedBank = banks.find(b => matchesBankName(collectionMethod, b.name));
+          if (matchedBank?.id) {
+            await updateDoc(doc(db, "banks", matchedBank.id), {
+              balance: increment(amountNum),
+              lastUpdated: isoDate
+            });
+          }
+        }
       } catch (txErr) {
         console.warn("Failed to create transaction for payment collection:", txErr);
       }

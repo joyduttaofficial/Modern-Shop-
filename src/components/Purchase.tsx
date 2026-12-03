@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, increment, where, getDocs } from "firebase/firestore";
-import { db, OperationType, handleFirestoreError, updateDoc, cleanFirestoreData } from "@/src/lib/firebase";
+import { db, OperationType, handleFirestoreError, handleSnapshotError, notifyFirestoreQuotaIfNeeded, updateDoc, cleanFirestoreData } from "@/src/lib/firebase";
 import { Supplier, Bank, UserRole, Transaction, SupplierTransaction, PurchaseItem, Product, StockLedgerEntry, PurchaseModel, PurchasePdfAttachment, PricingAdjustmentMode } from "@/src/types";
 import { cn, formatCurrency, computeDynamicPurchases, sortSuppliersByCode, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { 
@@ -331,7 +331,7 @@ export default function Purchase({
   const [selectedYear, setSelectedYear] = useState<number>(() => getDefaultFilterYear());
   const [selectedMonth, setSelectedMonth] = useState<MonthFilterValue>("all");
   const [searchTerm, setSearchTerm] = useState("");
-  const [entriesLimit, setEntriesLimit] = useState(10);
+  const [entriesLimit, setEntriesLimit] = useState(50);
 
   // Auto-calculated due
   const dueAmount = Math.max(0, (parseFloat(totalAmount) || 0) - (parseFloat(paidAmount) || 0) - (parseFloat(writtenReturn) || 0));
@@ -496,6 +496,7 @@ export default function Purchase({
       setPurchases(list);
       setLoading(false);
     }, (error) => {
+      notifyFirestoreQuotaIfNeeded(error);
       console.warn("Purchases listener warning:", error);
       setLoading(false);
     });
@@ -512,7 +513,7 @@ export default function Purchase({
         .filter(t => matchesYearMonth(t.date, selectedYear, selectedMonth))
         .sort((a, b) => (b.createdAt || b.date || "").localeCompare(a.createdAt || a.date || ""));
       setSupplierTransactions(list);
-    }, (error) => console.warn("SupplierTransactions listener warning:", error));
+    }, (error) => { notifyFirestoreQuotaIfNeeded(error); console.warn("SupplierTransactions listener warning:", error); });
 
     return () => {
       unsubPurchases();
@@ -525,21 +526,21 @@ export default function Purchase({
     const unsubSuppliers = onSnapshot(collection(db, "suppliers"), (snap) => {
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as Supplier));
       setSuppliers(sortSuppliersByCode(list));
-    }, (error) => console.warn("Suppliers listener warning:", error));
+    }, (error) => { notifyFirestoreQuotaIfNeeded(error); console.warn("Suppliers listener warning:", error); });
 
     const unsubBanks = onSnapshot(collection(db, "banks"), (snap) => {
       setBanks(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank)));
-    }, (error) => console.warn("Banks listener warning:", error));
+    }, (error) => { notifyFirestoreQuotaIfNeeded(error); console.warn("Banks listener warning:", error); });
 
     const unsubProducts = onSnapshot(collection(db, "products"), (snap) => {
       setProducts(snap.docs.map(d => ({ id: d.id, ...d.data() } as Product)));
-    }, (error) => console.warn("Products listener warning:", error));
+    }, (error) => { notifyFirestoreQuotaIfNeeded(error); console.warn("Products listener warning:", error); });
 
     const unsubCompany = onSnapshot(doc(db, "settings", "company"), (snap) => {
       if (snap.exists()) {
         setCompanyInfo({ companyName: snap.data().companyName || "Modern Cloth Store" });
       }
-    });
+    }, (error) => handleSnapshotError(error, OperationType.GET, "settings/company"));
 
     return () => {
       unsubSuppliers();
@@ -2820,9 +2821,11 @@ export default function Purchase({
                       onChange={(e) => setEntriesLimit(parseInt(e.target.value))}
                       className="border border-gray-200 rounded-lg p-1.5 bg-gray-50 text-xs font-bold"
                     >
-                      <option value={10}>10</option>
-                      <option value={20}>20</option>
                       <option value={50}>50</option>
+                      <option value={100}>100</option>
+                      <option value={150}>150</option>
+                      <option value={200}>200</option>
+                      <option value={250}>250</option>
                     </select>
                     <span>entries</span>
                   </div>
@@ -3006,9 +3009,11 @@ export default function Purchase({
                       onChange={(e) => setEntriesLimit(parseInt(e.target.value))}
                       className="border border-gray-200 rounded-lg p-1.5 bg-gray-50 text-xs font-bold"
                     >
-                      <option value={10}>10</option>
-                      <option value={20}>20</option>
                       <option value={50}>50</option>
+                      <option value={100}>100</option>
+                      <option value={150}>150</option>
+                      <option value={200}>200</option>
+                      <option value={250}>250</option>
                     </select>
                     <span>entries</span>
                   </div>
@@ -3203,9 +3208,11 @@ export default function Purchase({
                       onChange={(e) => setEntriesLimit(parseInt(e.target.value))}
                       className="border border-gray-200 rounded-lg p-1.5 bg-gray-50 text-xs font-bold"
                     >
-                      <option value={10}>10</option>
-                      <option value={20}>20</option>
                       <option value={50}>50</option>
+                      <option value={100}>100</option>
+                      <option value={150}>150</option>
+                      <option value={200}>200</option>
+                      <option value={250}>250</option>
                     </select>
                     <span>entries</span>
                   </div>

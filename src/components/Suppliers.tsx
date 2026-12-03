@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, where, getDocs, increment } from "firebase/firestore";
-import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
+import { db, OperationType, handleFirestoreError, handleSnapshotError, updateDoc } from "@/src/lib/firebase";
 import { Supplier, SupplierTransaction, UserRole, Bank, Transaction } from "@/src/types";
 import { cn, formatCurrency, sortSuppliersByCode, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { 
@@ -52,7 +52,7 @@ export default function Suppliers({
         setCompanyAddress(data.companyAddress || "Dhaka, Bangladesh");
       }
     }, (error) => {
-      handleFirestoreError(error, OperationType.GET, "settings/company");
+      handleSnapshotError(error, OperationType.GET, "settings/company");
     });
     return () => unsubBranding();
   }, []);
@@ -77,7 +77,7 @@ export default function Suppliers({
   const [selectedYear, setSelectedYear] = useState<number>(() => getDefaultFilterYear());
   const [selectedMonth, setSelectedMonth] = useState<MonthFilterValue>("all");
   const [searchTerm, setSearchTerm] = useState("");
-  const [entriesLimit, setEntriesLimit] = useState(10);
+  const [entriesLimit, setEntriesLimit] = useState(50);
 
   // Selected Profile state
   const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null);
@@ -405,11 +405,14 @@ export default function Suppliers({
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as Supplier));
       setSuppliers(sortSuppliersByCode(list));
       setLoading(false);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "suppliers"));
+    }, (error) => {
+      handleSnapshotError(error, OperationType.LIST, "suppliers");
+      setLoading(false);
+    });
 
     const unsubBanks = onSnapshot(collection(db, "banks"), (snap) => {
       setBanks(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "banks"));
+    }, (error) => handleSnapshotError(error, OperationType.LIST, "banks"));
 
     return () => {
       unsubSuppliers();
@@ -431,7 +434,7 @@ export default function Suppliers({
         .map(d => ({ id: d.id, ...d.data() } as SupplierTransaction))
         .filter(t => matchesYearMonth(t.date, selectedYear, selectedMonth));
       setTransactions(list);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "supplierTransactions"));
+    }, (error) => handleSnapshotError(error, OperationType.LIST, "supplierTransactions"));
 
     return () => {
       unsubTransactions();
@@ -1537,10 +1540,11 @@ export default function Suppliers({
                       onChange={(e) => setEntriesLimit(parseInt(e.target.value))}
                       className="border border-gray-200 rounded-lg p-1.5 bg-gray-50 text-xs font-bold outline-none"
                     >
-                      <option value={5}>5</option>
-                      <option value={10}>10</option>
-                      <option value={20}>20</option>
                       <option value={50}>50</option>
+                      <option value={100}>100</option>
+                      <option value={150}>150</option>
+                      <option value={200}>200</option>
+                      <option value={250}>250</option>
                     </select>
                     <span>entries</span>
                   </div>

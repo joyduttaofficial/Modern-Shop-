@@ -14,7 +14,7 @@ import {
   setDoc,
   updateDoc
 } from "firebase/firestore";
-import { db, OperationType, handleFirestoreError, cleanFirestoreData } from "@/src/lib/firebase";
+import { db, OperationType, handleFirestoreError, handleSnapshotError, notifyFirestoreQuotaIfNeeded, cleanFirestoreData } from "@/src/lib/firebase";
 import { Category, Product, StockLedgerEntry, UserRole, PricingAdjustmentMode } from "@/src/types";
 import { cn, getDefaultFilterYear, MonthFilterValue, matchesYearMonth, getYearMonthFirestoreRange } from "@/src/lib/utils";
 import { useLanguage } from "../contexts/LanguageContext";
@@ -69,7 +69,7 @@ export default function Inventory({
       },
       (err) => {
         console.error("Error listening to products", err);
-        handleFirestoreError(err, OperationType.GET, "products");
+        handleSnapshotError(err, OperationType.GET, "products");
         setLoading(false);
       }
     );
@@ -79,14 +79,17 @@ export default function Inventory({
       (snap) => {
         setCustomCategories(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Category)));
       },
-      (err) => console.warn("Could not load categories in Inventory:", err)
+      (err) => {
+        console.warn("Could not load categories in Inventory:", err);
+        notifyFirestoreQuotaIfNeeded(err);
+      }
     );
 
     const unsubComp = onSnapshot(doc(db, "settings", "company"), (snap) => {
       if (snap.exists()) {
         setCompanyInfo({ companyName: snap.data().companyName || "Modern Cloth Store" });
       }
-    });
+    }, (err) => handleSnapshotError(err, OperationType.GET, "settings/company"));
 
     return () => {
       unsubProducts();
@@ -116,7 +119,10 @@ export default function Inventory({
         ledgerList.sort((a, b) => (b.createdAt || b.date || "").localeCompare(a.createdAt || a.date || ""));
         setStockLedger(ledgerList);
       },
-      (err) => console.error("Error listening to stock ledger", err)
+      (err) => {
+        console.error("Error listening to stock ledger", err);
+        notifyFirestoreQuotaIfNeeded(err);
+      }
     );
 
     return () => {

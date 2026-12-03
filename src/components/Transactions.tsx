@@ -23,6 +23,11 @@ import { saveTransactionToSupabase, deleteTransactionFromSupabase } from "@/src/
 import ReceiptPhotoUploader from "@/src/components/ReceiptPhotoUploader";
 import YearMonthFilter from "@/src/components/YearMonthFilter";
 import { computeTopCategories } from "@/src/lib/categoryRanking";
+import {
+  computeAllBanksSummary,
+  computeBankAccountSummary,
+  filterRealBanks,
+} from "@/src/lib/bankCalculations";
 
 export default function Transactions({ 
   user, 
@@ -146,6 +151,7 @@ export default function Transactions({
   const [bankActionBankName, setBankActionBankName] = useState("");
   const [bankActionAmount, setBankActionAmount] = useState("");
   const [bankActionNotes, setBankActionNotes] = useState("");
+  const [allBankTransactions, setAllBankTransactions] = useState<Transaction[]>([]);
 
   // Loan Desk States
   const [loanLenderName, setLoanLenderName] = useState("");
@@ -204,6 +210,22 @@ export default function Transactions({
       unsubSuppliers();
     };
   }, []);
+
+  // Load all-time transactions once when Bank Operations tab is active so Initial + Deposit - Credit = Total matches Reports & Dashboard identically
+  useEffect(() => {
+    if (workspaceTab !== "banks") return;
+    let cancelled = false;
+    getDocs(collection(db, "transactions"))
+      .then((snap) => {
+        if (!cancelled) {
+          setAllBankTransactions(snap.docs.map(d => ({ id: d.id, ...d.data() } as Transaction)));
+        }
+      })
+      .catch((err) => console.warn("Could not load all bank transactions:", err));
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceTab, transactions.length, banks.length]);
 
   // Sync subcategory with employee name
   useEffect(() => {
@@ -685,11 +707,13 @@ export default function Transactions({
       return;
     }
 
+    const initVal = parseFloat(newBankBalance) || 0;
     setLoading(true);
     try {
       await addDoc(collection(db, "banks"), {
         name: newBankName.trim(),
-        balance: parseFloat(newBankBalance) || 0,
+        initialBalance: initVal,
+        balance: initVal,
         lastUpdated: new Date().toISOString()
       });
       setNewBankName("");
@@ -704,15 +728,23 @@ export default function Transactions({
   };
 
   const handleSaveEditBankBalance = async (bankId: string) => {
-    const newBal = parseFloat(editingBankBalance);
-    if (isNaN(newBal)) {
+    const newInitial = parseFloat(editingBankBalance);
+    if (isNaN(newInitial)) {
       alert("Please enter a valid amount.");
       return;
     }
+    const targetBank = banks.find(b => b.id === bankId);
+    const txPool = allBankTransactions.length > 0 ? allBankTransactions : transactions;
+    const summary = targetBank ? computeBankAccountSummary(targetBank, txPool) : null;
+    const recomputedCurrentBalance = summary
+      ? newInitial + summary.allTimeDepositBalance - summary.allTimeCreditBalance
+      : newInitial;
+
     setIsSavingBank(true);
     try {
       await updateDoc(doc(db, "banks", bankId), {
-        balance: newBal,
+        initialBalance: newInitial,
+        balance: recomputedCurrentBalance,
         lastUpdated: new Date().toISOString()
       });
       setEditingBankId(null);
@@ -921,7 +953,20 @@ export default function Transactions({
       return sum;
     }, 0);
 
-  const calculatedBankBalance = banks.reduce((sum, b) => sum + b.balance, 0);
+  const realBanks = React.useMemo(() => filterRealBanks(banks), [banks]);
+  const bankTxSource = allBankTransactions.length > 0 ? allBankTransactions : transactions;
+  const banksSummary = React.useMemo(
+    () =>
+      computeAllBanksSummary(banks, bankTxSource, {
+        includeUnmatchedBankMethods: true,
+      }),
+    [banks, bankTxSource]
+  );
+
+  const calculatedBankBalance =
+    allBankTransactions.length > 0
+      ? banksSummary.totalClosingBalance
+      : realBanks.reduce((sum, b) => sum + (b.balance || 0), 0);
 
   const totalLoansDeposited = transactions
     .filter(tx => tx.category === "Loan Deposit")
@@ -2211,12 +2256,16 @@ export default function Transactions({
             </div>
             <p className="text-[10px] font-bold uppercase tracking-widest text-indigo-100 flex items-center gap-1.5 leading-snug mb-2 relative z-10">
               <span className="w-1.5 h-1.5 rounded-full bg-indigo-200 shrink-0"></span>
-              Combined Bank Assets
+              Total All Bank Balance
             </p>
             <h3 className="kpi-value-lg font-black font-mono tracking-tight text-white mb-1 relative z-10">
               {formatCurrency(calculatedBankBalance)}
             </h3>
-            <p className="text-[10px] text-indigo-200/85 font-medium relative z-10">Across {banks.length} registered electronic portals</p>
+            <p className="text-[10px] text-indigo-100/90 font-medium relative z-10">
+              {allBankTransactions.length > 0
+                ? `Init ${formatCurrency(banksSummary.totalInitialBalance)} + Dep ${formatCurrency(banksSummary.totalDepositBalance)} - Cred ${formatCurrency(banksSummary.totalCreditBalance)}`
+                : `Across ${realBanks.length} registered electronic portals`}
+            </p>
           </div>
 
           {/* Loan balance */}
@@ -2882,79 +2931,119 @@ export default function Transactions({
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-8">
                   {/* Accounts Grid list */}
                   <div className="md:col-span-6 space-y-4">
-                    <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Active Registered gateways ({banks.length})</h4>
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Active Registered gateways ({realBanks.length})</h4>
+                      <span className="text-[11px] font-mono font-black text-indigo-700">
+                        Total: {formatCurrency(banksSummary.totalClosingBalance)}
+                      </span>
+                    </div>
+
+                    {realBanks.length > 0 && (
+                      <div className="p-3.5 rounded-2xl bg-slate-900 text-white space-y-2">
+                        <p className="text-[9px] font-black uppercase tracking-widest text-slate-300">
+                          Initial + Deposit - Credit = Total All Bank
+                        </p>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] font-mono">
+                          <div className="bg-slate-800 px-2 py-1.5 rounded-lg">
+                            <span className="block text-[8px] font-sans uppercase text-slate-400">Initial</span>
+                            <span className="font-bold text-white">{formatCurrency(banksSummary.totalInitialBalance)}</span>
+                          </div>
+                          <div className="bg-emerald-950/70 px-2 py-1.5 rounded-lg border border-emerald-800/40">
+                            <span className="block text-[8px] font-sans uppercase text-emerald-300">+ Deposit</span>
+                            <span className="font-bold text-emerald-300">+{formatCurrency(banksSummary.totalDepositBalance)}</span>
+                          </div>
+                          <div className="bg-rose-950/70 px-2 py-1.5 rounded-lg border border-rose-800/40">
+                            <span className="block text-[8px] font-sans uppercase text-rose-300">- Credit</span>
+                            <span className="font-bold text-rose-300">-{formatCurrency(banksSummary.totalCreditBalance)}</span>
+                          </div>
+                          <div className="bg-indigo-600/40 px-2 py-1.5 rounded-lg border border-indigo-400/50">
+                            <span className="block text-[8px] font-sans uppercase text-indigo-200">= Total Bank</span>
+                            <span className="font-black text-white">{formatCurrency(banksSummary.totalClosingBalance)}</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
-                      {banks.length === 0 ? (
+                      {realBanks.length === 0 ? (
                         <p className="p-6 bg-slate-50 border border-dashed rounded-2xl text-center text-xs font-semibold text-slate-400">No bank accounts added in settings.</p>
                       ) : (
-                        banks.map(b => (
-                          <div key={b.id} className="p-3.5 bg-slate-50 rounded-2xl border border-slate-100 flex items-center justify-between hover:bg-slate-100/50 transition-all group">
-                            <div>
-                              <p className="font-extrabold text-xs text-slate-800">{b.name}</p>
-                              <span className="text-[9px] font-semibold text-slate-400 uppercase">Synchronized recently</span>
-                            </div>
-                            {editingBankId === b.id ? (
-                              <form 
-                                onSubmit={(e) => {
-                                  e.preventDefault();
-                                  if (b.id) handleSaveEditBankBalance(b.id);
-                                }}
-                                className="flex items-center gap-1.5"
-                              >
-                                <div className="relative">
-                                  <span className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">৳</span>
-                                  <input
-                                    type="number"
-                                    step="any"
-                                    value={editingBankBalance}
-                                    onChange={e => setEditingBankBalance(e.target.value)}
-                                    className="w-24 pl-5 pr-2 py-1 bg-white border border-amber-400 rounded-lg text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
-                                    autoFocus
-                                  />
-                                </div>
-                                <button
-                                  type="submit"
-                                  disabled={isSavingBank}
-                                  className="p-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs cursor-pointer shadow-xs"
-                                  title="Save Amount"
+                        realBanks.map(b => {
+                          const summary = computeBankAccountSummary(b, bankTxSource);
+                          return (
+                            <div key={b.id} className="p-3.5 bg-slate-50 rounded-2xl border border-slate-100 flex items-center justify-between gap-2 hover:bg-slate-100/50 transition-all group">
+                              <div className="min-w-0">
+                                <p className="font-extrabold text-xs text-slate-800 truncate">{b.name}</p>
+                                <p className="text-[10px] font-mono font-semibold text-slate-500 mt-0.5 truncate">
+                                  Init: {formatCurrency(summary.initialBalance)}
+                                  <span className="text-emerald-600"> +{formatCurrency(summary.depositBalance)}</span>
+                                  <span className="text-rose-600"> -{formatCurrency(summary.creditBalance)}</span>
+                                </p>
+                              </div>
+                              {editingBankId === b.id ? (
+                                <form 
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    if (b.id) handleSaveEditBankBalance(b.id);
+                                  }}
+                                  className="flex items-center gap-1.5 shrink-0"
                                 >
-                                  <Check className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingBankId(null)}
-                                  className="p-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-xs cursor-pointer"
-                                  title="Cancel"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </form>
-                            ) : canSeeAmounts ? (
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono font-black text-xs text-slate-900 bg-white px-3 py-1 bg-white border rounded-xl shadow-sm">
-                                  ৳{b.balance.toLocaleString()}
-                                </span>
-                                {isAdmin && (
+                                  <div className="relative">
+                                    <span className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">৳</span>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      value={editingBankBalance}
+                                      onChange={e => setEditingBankBalance(e.target.value)}
+                                      className="w-24 pl-5 pr-2 py-1 bg-white border border-amber-400 rounded-lg text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                      title="Edit Initial Balance"
+                                      autoFocus
+                                    />
+                                  </div>
+                                  <button
+                                    type="submit"
+                                    disabled={isSavingBank}
+                                    className="p-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs cursor-pointer shadow-xs"
+                                    title="Save Initial Balance"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                  </button>
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      setEditingBankId(b.id || null);
-                                      setEditingBankBalance(b.balance.toString());
-                                    }}
-                                    className="opacity-0 group-hover:opacity-100 p-1.5 text-slate-400 hover:text-amber-600 hover:bg-white rounded-lg border border-transparent hover:border-slate-200 transition-all cursor-pointer"
-                                    title="Edit Amount"
+                                    onClick={() => setEditingBankId(null)}
+                                    className="p-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-xs cursor-pointer"
+                                    title="Cancel"
                                   >
-                                    <Pencil className="w-3.5 h-3.5" />
+                                    <X className="w-3.5 h-3.5" />
                                   </button>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-[10px] text-slate-400 font-bold bg-slate-100 px-2.5 py-1 rounded-lg">
-                                Active Gateway
-                              </span>
-                            )}
-                          </div>
-                        ))
+                                </form>
+                              ) : canSeeAmounts ? (
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="font-mono font-black text-xs text-slate-900 bg-white px-3 py-1 border rounded-xl shadow-sm">
+                                    {formatCurrency(summary.closingBalance)}
+                                  </span>
+                                  {isAdmin && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingBankId(b.id || null);
+                                        setEditingBankBalance(summary.initialBalance.toString());
+                                      }}
+                                      className="opacity-0 group-hover:opacity-100 p-1.5 text-slate-400 hover:text-amber-600 hover:bg-white rounded-lg border border-transparent hover:border-slate-200 transition-all cursor-pointer"
+                                      title="Edit Initial Balance"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[10px] text-slate-400 font-bold bg-slate-100 px-2.5 py-1 rounded-lg">
+                                  Active Gateway
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })
                       )}
                     </div>
                   </div>

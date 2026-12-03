@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { User } from "firebase/auth";
-import { collection, onSnapshot, query, orderBy, doc, getDocs, writeBatch, setDoc, deleteDoc } from "firebase/firestore";
-import { db, OperationType, handleFirestoreError } from "@/src/lib/firebase";
+import { collection, onSnapshot, query, orderBy, where, doc, getDocs, writeBatch, setDoc, deleteDoc } from "firebase/firestore";
+import { db, OperationType, handleFirestoreError, handleSnapshotError } from "@/src/lib/firebase";
 import { Transaction, UserRole, Employee } from "@/src/types";
 import { cn, formatCurrency } from "@/src/lib/utils";
 import { Calendar, UserCircle, Save, CheckCircle, Loader2, Home, ChevronRight, ShoppingCart, Printer, FileText, Receipt } from "lucide-react";
@@ -51,7 +51,7 @@ export default function NewSale({
         setCompanyAddress(data.companyAddress || "Dhaka, Bangladesh");
       }
     }, (error) => {
-      handleFirestoreError(error, OperationType.GET, "settings/company");
+      handleSnapshotError(error, OperationType.GET, "settings/company");
     });
     return () => unsub();
   }, []);
@@ -169,7 +169,7 @@ export default function NewSale({
       setEmployees(salesEmps);
       setLoadingEmployees(false);
     }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, "employees");
+      handleSnapshotError(error, OperationType.LIST, "employees");
       setLoadingEmployees(false);
     });
 
@@ -186,8 +186,12 @@ export default function NewSale({
         const start = startOfDay(new Date(selectedDate));
         const end = endOfDay(new Date(selectedDate));
 
+        const rangeStartStr = new Date(start.getTime() - 86400000).toISOString().slice(0, 10);
+        const rangeEndStr = new Date(end.getTime() + 86400000).toISOString();
         const q = query(
-          collection(db, "transactions")
+          collection(db, "transactions"),
+          where("date", ">=", rangeStartStr),
+          where("date", "<=", rangeEndStr)
         );
 
         const snap = await getDocs(q);
@@ -278,7 +282,7 @@ export default function NewSale({
         } catch (e) {
           console.warn("IndexedDB read error in NewSale:", e);
         }
-        handleFirestoreError(error, OperationType.LIST, "transactions");
+        handleSnapshotError(error, OperationType.LIST, "transactions");
       } finally {
         setLoadingSales(false);
       }

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, doc, query, where, deleteDoc } from "firebase/firestore";
-import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
+import { db, OperationType, handleFirestoreError, handleSnapshotError, updateDoc } from "@/src/lib/firebase";
 import { Employee, UserRole, Attendance, AttendanceStatus } from "@/src/types";
 import { cn } from "@/src/lib/utils";
 import { 
@@ -158,7 +158,7 @@ export default function AttendancePage({
         return (a.name || "").localeCompare(b.name || "");
       });
       setEmployees(emps);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "employees"));
+    }, (error) => handleSnapshotError(error, OperationType.LIST, "employees"));
 
     const unsubCompany = onSnapshot(doc(db, "settings", "company"), (docSnap) => {
       if (docSnap.exists()) {
@@ -169,7 +169,7 @@ export default function AttendancePage({
           phone: d.companyPhone || "+880 1234 567890"
         });
       }
-    });
+    }, (error) => handleSnapshotError(error, OperationType.GET, "settings/company"));
 
     const unsubSettings = onSnapshot(doc(db, "settings", "attendance"), (doc) => {
       if (doc.exists()) {
@@ -182,7 +182,7 @@ export default function AttendancePage({
         setDeductBreakfastOnAbsent(data.deductBreakfastOnAbsent ?? true);
         setGracePeriodMinutes(data.gracePeriodMinutes ?? 0);
       }
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "settings"));
+    }, (error) => handleSnapshotError(error, OperationType.GET, "settings/attendance"));
 
     // Fetch attendance for the selected date's / month's range
     const unsubAttendance = onSnapshot(
@@ -195,7 +195,10 @@ export default function AttendancePage({
         setAttendance(snap.docs.map(d => ({ id: d.id, ...d.data() } as Attendance)));
         setLoading(false);
       },
-      (error) => handleFirestoreError(error, OperationType.LIST, "attendance")
+      (error) => {
+        handleSnapshotError(error, OperationType.LIST, "attendance");
+        setLoading(false);
+      }
     );
 
     return () => { unsubEmps(); unsubCompany(); unsubSettings(); unsubAttendance(); };

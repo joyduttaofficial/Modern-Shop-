@@ -7,6 +7,13 @@ import { PurchaseModel } from "./Purchase";
 import { cn } from "@/src/lib/utils";
 import { getTransactionsFromIndexedDB } from "@/src/lib/indexedDbFallback";
 import { isSuperAdminUser, canViewAllAmounts } from "@/src/lib/activityLogger";
+import {
+  computeAllBanksSummary,
+  computeBankAccountSummary,
+  filterRealBanks,
+  isBankCreditTx,
+  isBankDepositTx,
+} from "@/src/lib/bankCalculations";
 import { 
   TrendingUp, 
   TrendingDown, 
@@ -590,20 +597,11 @@ export default function Dashboard({
           tx.category.toLowerCase().includes("wholesale")
         );
 
-        const isDeposit = tx.type === "income" && (
-          tx.category === "Bank Deposit" || 
-          tx.category.toLowerCase().includes("bank deposit")
-        );
+        const isDeposit = isBankDepositTx(tx);
 
         const isDepositDeduction = (tx.category === "Total Deposit" || tx.subCategory === "Deposit");
 
-        const isWithdrawal = tx.type === "expense" && (
-          tx.category === "Bank Credit" || 
-          tx.category === "Bank Withdrawal" || 
-          tx.category.toLowerCase().includes("bank credit") || 
-          tx.category.toLowerCase().includes("bank withdrawal") || 
-          tx.category.toLowerCase().includes("withdrawal")
-        );
+        const isWithdrawal = isBankCreditTx(tx);
 
         const isPreviousCash = tx.category === "Previous Cash" || tx.category === "Opening Balance";
 
@@ -1111,21 +1109,26 @@ export default function Dashboard({
     }
   };
 
-  const getBankDisplayBalance = (bank: Bank) => {
-    if (selectedYear === currentCalendarYear) return bank.balance;
-    return yearTransactions.reduce((sum, tx) => {
-      if (tx.paymentMethod !== bank.name) return sum;
-      if (tx.category === "Bank Deposit" || (tx.type === "income" && tx.category !== "Bank Credit")) {
-        return sum + (tx.amount || 0);
-      }
-      if (tx.type === "expense" || tx.category === "Bank Credit") {
-        return sum - (tx.amount || 0);
-      }
-      return sum;
-    }, 0);
+  const realBanks = useMemo(() => filterRealBanks(banks), [banks]);
+
+  const yearBanksSummary = useMemo(
+    () =>
+      computeAllBanksSummary(banks, validTransactions, {
+        year: selectedYear,
+        includeUnmatchedBankMethods: true,
+      }),
+    [banks, validTransactions, selectedYear]
+  );
+
+  const getBankDisplaySummary = (bank: Bank) => {
+    return computeBankAccountSummary(bank, validTransactions, { year: selectedYear });
   };
 
-  const totalBankLastCash = banks.reduce((sum, b) => sum + getBankDisplayBalance(b), 0);
+  const getBankDisplayBalance = (bank: Bank) => {
+    return getBankDisplaySummary(bank).closingBalance;
+  };
+
+  const totalBankLastCash = yearBanksSummary.totalClosingBalance;
 
   // Helper to compute yearly summary metrics for any year >= 2026
   const computeYearSummary = (yr: number) => {
@@ -1831,27 +1834,35 @@ export default function Dashboard({
             scope="Total"
           />
           <StatCard 
+            title="Bank Initial Balance" 
+            value={yearBanksSummary.totalOpeningBalance} 
+            icon={Wallet} 
+            color="teal" 
+            description="Starting initial & opening balance across all banks"
+            scope="Initial"
+          />
+          <StatCard 
             title="Total Bank Deposit" 
-            value={stats.totalBankDeposit} 
+            value={yearBanksSummary.totalDepositBalance} 
             icon={Landmark} 
             color="indigo" 
-            description="All-time overall combined bank deposits"
-            scope="Total"
+            description="All deposits & bank inflows (+)"
+            scope="Deposit (+)"
           />
           <StatCard 
-            title="Total Bank Withdraw" 
-            value={stats.totalBankWithdraw} 
+            title="Total Bank Credit" 
+            value={yearBanksSummary.totalCreditBalance} 
             icon={ArrowDownRight} 
             color="rose" 
-            description="All-time bank credits & withdrawals cumulative"
-            scope="Total"
+            description="All bank credits & withdrawals (-)"
+            scope="Credit (-)"
           />
           <StatCard 
-            title={t("Total Bank Last Cash")} 
+            title={t("Total All Bank Balance")} 
             value={totalBankLastCash} 
             icon={Wallet} 
             color="sky" 
-            description={t("Combined remaining cash inside all banks now")}
+            description={`Initial (${formatCurrency(yearBanksSummary.totalOpeningBalance)}) + Deposit (${formatCurrency(yearBanksSummary.totalDepositBalance)}) - Credit (${formatCurrency(yearBanksSummary.totalCreditBalance)})`}
             scope="Active Balance"
           />
           <StatCard 
@@ -2774,29 +2785,65 @@ export default function Dashboard({
         {/* Bank Balances */}
         <div className="bg-white p-6 rounded-3xl border border-slate-100/80 shadow-md shadow-slate-100/30 overflow-hidden flex flex-col justify-between">
           <div>
-            <h3 className="text-base font-bold text-slate-900 mb-6 flex items-center gap-2">
-              <Landmark className="w-5 h-5 text-indigo-500" />
-              {t("Bank Accounts")}
-            </h3>
-            <div className="space-y-3 max-h-[260px] overflow-y-auto pr-1">
-              {banks.length === 0 && (
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Landmark className="w-5 h-5 text-indigo-500" />
+                {t("Bank Accounts")}
+              </h3>
+              <span className="text-xs font-mono font-black text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-2.5 py-1 rounded-xl">
+                {formatCurrency(totalBankLastCash)}
+              </span>
+            </div>
+
+            {/* All Bank Calculation Formula Strip */}
+            <div className="mb-4 p-3 rounded-2xl bg-slate-900 text-white space-y-1.5">
+              <p className="text-[9px] font-black uppercase tracking-widest text-slate-300">
+                {t("Initial + Deposit - Credit = Total All Bank")}
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] font-mono">
+                <div className="bg-slate-800 px-2 py-1.5 rounded-lg">
+                  <span className="block text-[8px] font-sans uppercase text-slate-400">{t("Initial")}</span>
+                  <span className="font-bold text-white">{formatCurrency(yearBanksSummary.totalOpeningBalance)}</span>
+                </div>
+                <div className="bg-emerald-950/70 px-2 py-1.5 rounded-lg border border-emerald-800/40">
+                  <span className="block text-[8px] font-sans uppercase text-emerald-300">+ {t("Deposit")}</span>
+                  <span className="font-bold text-emerald-300">+{formatCurrency(yearBanksSummary.totalDepositBalance)}</span>
+                </div>
+                <div className="bg-rose-950/70 px-2 py-1.5 rounded-lg border border-rose-800/40">
+                  <span className="block text-[8px] font-sans uppercase text-rose-300">- {t("Credit")}</span>
+                  <span className="font-bold text-rose-300">-{formatCurrency(yearBanksSummary.totalCreditBalance)}</span>
+                </div>
+                <div className="bg-indigo-600/40 px-2 py-1.5 rounded-lg border border-indigo-400/50">
+                  <span className="block text-[8px] font-sans uppercase text-indigo-200">= {t("Total Bank")}</span>
+                  <span className="font-black text-white">{formatCurrency(yearBanksSummary.totalClosingBalance)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2.5 max-h-[240px] overflow-y-auto pr-1">
+              {realBanks.length === 0 && (
                 <div className="text-center py-8 bg-slate-50 rounded-2xl border border-dashed border-slate-200">
                   <p className="text-xs font-semibold text-slate-400">{t("No bank accounts registered.")}</p>
                 </div>
               )}
-              {banks.map((bank) => (
-                <div key={bank.id} className="flex items-center justify-between p-3.5 bg-slate-50 hover:bg-slate-100/80 rounded-2xl group transition-all border border-slate-100/60 hover:border-slate-200">
-                  <div>
-                    <p className="font-bold text-slate-800 text-sm group-hover:text-slate-950 transition-colors">{bank.name}</p>
-                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      {selectedYear === currentCalendarYear
-                        ? `${t("Sync")} ${language === "bn" ? formatDate(bank.lastUpdated) : format(new Date(bank.lastUpdated), "MMM dd")}`
-                        : `${selectedYear} Net Flow`}
+              {realBanks.map((bank) => {
+                const summary = getBankDisplaySummary(bank);
+                return (
+                  <div key={bank.id} className="flex items-center justify-between gap-2 p-3.5 bg-slate-50 hover:bg-slate-100/80 rounded-2xl group transition-all border border-slate-100/60 hover:border-slate-200">
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-800 text-sm group-hover:text-slate-950 transition-colors truncate">{bank.name}</p>
+                      <p className="text-[10px] font-mono font-semibold text-slate-500 mt-0.5 truncate">
+                        Init: {formatCurrency(summary.openingBalance)}
+                        <span className="text-emerald-600"> +{formatCurrency(summary.depositBalance)}</span>
+                        <span className="text-rose-600"> -{formatCurrency(summary.creditBalance)}</span>
+                      </p>
+                    </div>
+                    <p className="text-sm sm:text-base font-mono font-black text-slate-900 bg-white px-3 py-1.5 rounded-xl border border-slate-300/50 shadow-sm shrink-0">
+                      {formatCurrency(summary.closingBalance)}
                     </p>
                   </div>
-                  <p className="text-base font-mono font-black text-slate-900 bg-white px-3 py-1.5 rounded-xl border border-slate-300/50 shadow-sm">{formatCurrency(getBankDisplayBalance(bank))}</p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

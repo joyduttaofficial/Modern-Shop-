@@ -5,6 +5,7 @@ import {
   db, 
   OperationType, 
   handleFirestoreError,
+  handleSnapshotError,
   onSnapshot, 
   doc,
   signInWithEmailAndPassword, 
@@ -76,7 +77,7 @@ export default function Login() {
         setShowPoweredBy(data.showPoweredBy ?? true);
       }
     }, (error) => {
-      handleFirestoreError(error, OperationType.GET, "settings/company");
+      handleSnapshotError(error, OperationType.GET, "settings/company");
     });
     return () => unsub();
   }, []);

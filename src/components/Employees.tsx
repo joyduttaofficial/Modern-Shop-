@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, where, getDocs } from "firebase/firestore";
-import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
+import { db, OperationType, handleFirestoreError, handleSnapshotError, updateDoc } from "@/src/lib/firebase";
 import { Employee, Transaction, UserRole, Bank } from "@/src/types";
 import { cn, formatCurrency, compressImage } from "@/src/lib/utils";
 import { Users, Plus, Trash2, UserPlus, CreditCard, History, Wallet, UserCircle, Landmark, X, FileText, FilePlus, Image, Eye, Pencil, ExternalLink, Download, ShieldCheck, Printer, FileDown, Loader2, CheckCircle2, AlertCircle, Coins, Lock, Crown, ArrowDownLeft, ArrowUpRight } from "lucide-react";
@@ -79,7 +79,7 @@ export default function Employees({
         const data = docSnap.data();
         setLunchDurationLimit(data.lunchDurationLimit ?? 60);
       }
-    });
+    }, (error) => handleSnapshotError(error, OperationType.GET, "settings/attendance"));
     return () => unsubRules();
   }, []);
 
@@ -139,34 +139,37 @@ export default function Employees({
         return (a.name || "").localeCompare(b.name || "");
       });
       setEmployees(list);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "employees"));
+    }, (error) => handleSnapshotError(error, OperationType.LIST, "employees"));
 
     // Also fetch all transactions linked to employees
     const qTx = query(collection(db, "transactions"), where("employeeId", "!=", null));
     const unsubTx = onSnapshot(qTx, (snap) => {
       setTransactions(snap.docs.map(d => ({ id: d.id, ...d.data() } as Transaction)));
       setLoading(false);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "transactions"));
+    }, (error) => {
+      handleSnapshotError(error, OperationType.LIST, "transactions");
+      setLoading(false);
+    });
 
     const unsubBanks = onSnapshot(collection(db, "banks"), (snap) => {
       setBanks(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "banks"));
+    }, (error) => handleSnapshotError(error, OperationType.LIST, "banks"));
 
     const unsubIdSettings = onSnapshot(doc(db, "settings", "employeeId"), (docSnap) => {
       if (docSnap.exists()) {
         setIdPrefix(docSnap.data().prefix || "MCS");
       }
-    });
+    }, (error) => handleSnapshotError(error, OperationType.GET, "settings/employeeId"));
 
     const unsubDepts = onSnapshot(collection(db, "departments"), (snap) => {
       setCustomDepts(snap.docs.map(d => ({ id: d.id, name: d.data().name as string })));
-    });
+    }, (error) => handleSnapshotError(error, OperationType.LIST, "departments"));
 
     const unsubCompany = onSnapshot(doc(db, "settings", "company"), (docSnap) => {
       if (docSnap.exists()) {
         setCompanyName(docSnap.data().companyName || "Modern Cloth Store");
       }
-    });
+    }, (error) => handleSnapshotError(error, OperationType.GET, "settings/company"));
 
     return () => { 
       unsub(); 

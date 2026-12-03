@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { User } from "firebase/auth";
 import { collection, onSnapshot, query, where, deleteDoc, doc, writeBatch, increment } from "firebase/firestore";
-import { db, OperationType, handleFirestoreError } from "@/src/lib/firebase";
+import { db, OperationType, handleFirestoreError, handleSnapshotError } from "@/src/lib/firebase";
 import { Employee, Bank, Transaction, UserRole } from "@/src/types";
 import { cn, formatCurrency } from "@/src/lib/utils";
 import { 
@@ -74,7 +74,7 @@ export default function SalarySheet({
         setCompanyAddress(data.companyAddress || "Dhaka, Bangladesh");
         setCompanyPoweredBy(data.companyPoweredBy || "Powered by ModernManager");
       }
-    }, (error) => handleFirestoreError(error, OperationType.GET, "settings/company"));
+    }, (error) => handleSnapshotError(error, OperationType.GET, "settings/company"));
 
     // Snap employees
     const unsubEmps = onSnapshot(collection(db, "employees"), (snap) => {
@@ -86,7 +86,7 @@ export default function SalarySheet({
         return (a.name || "").localeCompare(b.name || "");
       });
       setEmployees(emps);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "employees"));
+    }, (error) => handleSnapshotError(error, OperationType.LIST, "employees"));
 
     // Snap transactions focused on Staff Salary, Advance, Other Advance, and Advance Received
     const unsubTx = onSnapshot(collection(db, "transactions"), (snap) => {
@@ -101,12 +101,15 @@ export default function SalarySheet({
       );
       setTransactions(payTx);
       setLoading(false);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "transactions"));
+    }, (error) => {
+      handleSnapshotError(error, OperationType.LIST, "transactions");
+      setLoading(false);
+    });
 
     // Snap banks for safe reversion of deleted payouts
     const unsubBanks = onSnapshot(collection(db, "banks"), (snap) => {
       setBanks(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "banks"));
+    }, (error) => handleSnapshotError(error, OperationType.LIST, "banks"));
 
     return () => { unsubCompany(); unsubEmps(); unsubTx(); unsubBanks(); };
   }, []);

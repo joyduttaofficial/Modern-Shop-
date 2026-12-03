@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { User } from "firebase/auth";
 import { collection, onSnapshot, addDoc, doc, increment, query, where } from "firebase/firestore";
-import { db, OperationType, handleFirestoreError, updateDoc } from "@/src/lib/firebase";
+import { db, OperationType, handleFirestoreError, handleSnapshotError, updateDoc } from "@/src/lib/firebase";
 import { Employee, Bank, UserRole, Transaction } from "@/src/types";
 import { cn, formatCurrency } from "@/src/lib/utils";
 import { 
@@ -77,11 +77,14 @@ export default function SalaryEntry({
         return next;
       });
       setLoading(false);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "employees"));
+    }, (error) => {
+      handleSnapshotError(error, OperationType.LIST, "employees");
+      setLoading(false);
+    });
 
     const unsubBanks = onSnapshot(collection(db, "banks"), (snap) => {
       setBanks(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bank)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "banks"));
+    }, (error) => handleSnapshotError(error, OperationType.LIST, "banks"));
 
     // Snap salary and advance transactions to show already paid amounts this month
     const unsubTx = onSnapshot(collection(db, "transactions"), (snap) => {
@@ -95,7 +98,7 @@ export default function SalaryEntry({
         t.subCategory === "Employee Advance Received"
       );
       setTransactions(payTx);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, "transactions"));
+    }, (error) => handleSnapshotError(error, OperationType.LIST, "transactions"));
 
     return () => { unsubEmps(); unsubBanks(); unsubTx(); };
   }, []);

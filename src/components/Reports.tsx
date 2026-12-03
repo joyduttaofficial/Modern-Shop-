@@ -8,6 +8,16 @@ import { format, startOfDay, endOfDay, subDays, isWithinInterval, isBefore, star
 import { exportStructuredPdf, PdfTableSection, PdfCellInput, PdfPartyDetails } from "@/src/lib/pdfExport";
 import { useLanguage } from "../contexts/LanguageContext";
 import { computeTopCategories } from "@/src/lib/categoryRanking";
+import {
+  computeAllBanksSummary,
+  computeBankAccountSummary,
+  extractTxDateStr,
+  filterRealBanks,
+  isBankCreditTx,
+  isBankDepositTx,
+  isBankPaymentMethod,
+  matchesBankName,
+} from "@/src/lib/bankCalculations";
 import { 
   FileText, 
   Download, 
@@ -155,9 +165,19 @@ export function buildGlobalLedgerSummarySection(totals: {
   totalSales: number;
   totalPurchase: number;
   totalPayment: number;
+  totalBankInitialBalance?: number;
   totalBankDeposit: number;
   totalBankWithdrawal: number;
+  totalBankBalance?: number;
 }): PdfTableSection {
+  const bankInitial = totals?.totalBankInitialBalance || 0;
+  const bankDeposit = totals?.totalBankDeposit || 0;
+  const bankCredit = totals?.totalBankWithdrawal || 0;
+  const totalBankBalance =
+    typeof totals?.totalBankBalance === "number"
+      ? totals.totalBankBalance
+      : bankInitial + bankDeposit - bankCredit;
+
   return {
     title: "GLOBAL SYSTEM LEDGER METRIC INDEX (AUDITED)",
     accentColor: "#1e293b",
@@ -169,8 +189,10 @@ export function buildGlobalLedgerSummarySection(totals: {
       ["Combined Gross Sales (Sales Sum)", { text: `৳${(totals?.totalSales || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true }],
       ["Aggregate Supplier Sourcing Volume (Purchases Sum)", { text: `৳${(totals?.totalPurchase || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true }],
       ["Combined General & Payroll Payments (Disbursements Sum)", { text: `৳${(totals?.totalPayment || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true }],
-      ["Aggregate Multi-Channel Bank Deposits (Banks Inflow Sum)", { text: `৳${(totals?.totalBankDeposit || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true }],
-      ["Aggregate Multi-Channel Bank Withdrawals (Banks Outflow Sum)", { text: `৳${(totals?.totalBankWithdrawal || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true }],
+      ["All Banks Initial Balance (Opening Base)", { text: `৳${bankInitial.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true }],
+      ["All Banks Deposit Balance (+ Inflow Sum)", { text: `+ ৳${bankDeposit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true, color: "#047857" }],
+      ["All Banks Credit Balance (- Outflow Sum)", { text: `- ৳${bankCredit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true, color: "#be123c" }],
+      ["Total All Bank Balance (Initial + Deposit - Credit)", { text: `৳${totalBankBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, bold: true, color: "#1d4ed8" }],
     ],
   };
 }
@@ -366,9 +388,6 @@ export default function Reports({
   const globalLedgerTotals = React.useMemo(() => {
     let empSales = 0;
     let wsSales = 0;
-    let deposits = 0;
-    let bankDeps = 0;
-    let bankWds = 0;
     let cashPay = 0;
     let bankPay = 0;
 
@@ -379,17 +398,11 @@ export default function Reports({
           empSales += tx.amount;
         } else if (cat === "Wholesale Sales" || cat.toLowerCase().includes("wholesale")) {
           wsSales += tx.amount;
-        } else if (cat === "Total Deposit" || cat.toLowerCase() === "deposit") {
-          deposits += tx.amount;
-        } else if (cat === "Bank Deposit") {
-          bankDeps += tx.amount;
-        } else if (cat !== "Loan Deposit" && cat !== "Previous Cash" && cat !== "Opening Balance") {
+        } else if (cat !== "Loan Deposit" && cat !== "Previous Cash" && cat !== "Opening Balance" && cat !== "Bank Deposit" && cat !== "Total Deposit" && cat.toLowerCase() !== "deposit") {
           empSales += tx.amount;
         }
       } else if (tx.type === "expense") {
-        if (cat === "Bank Credit") {
-          bankWds += tx.amount;
-        } else {
+        if (cat !== "Bank Credit" && cat !== "Bank Withdrawal") {
           if (tx.paymentMethod === "Cash") {
             cashPay += tx.amount;
           } else {
@@ -399,20 +412,24 @@ export default function Reports({
       }
     });
 
+    const banksSummary = computeAllBanksSummary(banks, transactions, {
+      includeUnmatchedBankMethods: true,
+    });
+
     const totalSales = empSales + wsSales;
     const totalPurchase = purchases.reduce((sum, p) => sum + p.totalAmount, 0);
     const totalPayment = cashPay + bankPay;
-    const totalBankDeposit = bankDeps + transactions.filter(tx => tx.type === "income" && tx.paymentMethod !== "Cash" && tx.category !== "Opening Balance").reduce((sum, tx) => sum + tx.amount, 0);
-    const totalBankWithdrawal = bankWds + transactions.filter(tx => tx.type === "expense" && tx.paymentMethod !== "Cash").reduce((sum, tx) => sum + tx.amount, 0);
 
     return {
       totalSales,
       totalPurchase,
       totalPayment,
-      totalBankDeposit,
-      totalBankWithdrawal
+      totalBankInitialBalance: banksSummary.totalInitialBalance,
+      totalBankDeposit: banksSummary.totalDepositBalance,
+      totalBankWithdrawal: banksSummary.totalCreditBalance,
+      totalBankBalance: banksSummary.totalClosingBalance,
     };
-  }, [transactions, purchases]);
+  }, [transactions, purchases, banks]);
 
   useEffect(() => {
     setLoading(true);
@@ -1155,6 +1172,42 @@ export default function Reports({
               <span className="text-[10px] font-extrabold tracking-widest text-slate-600 uppercase block">Computed Net Liquid Cash In Hand</span>
               <span className="text-[clamp(1.35rem,3vw,2.25rem)] leading-tight tabular-nums break-words font-black tracking-tight text-slate-900 block">{formatCurrency(dayStats.netCash)}</span>
             </div>
+
+            {(() => {
+              const allBanksCalc = computeAllBanksSummary(banks, transactions, {
+                includeUnmatchedBankMethods: true,
+              });
+              return (
+                <div className="bg-slate-900 text-white px-5 py-4 border-t border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <span className="text-[10px] font-extrabold tracking-widest text-slate-300 uppercase">
+                      All Bank Calculation (Initial Balance + Deposit Balance - Credit Balance = Total All Bank)
+                    </span>
+                    <span className="font-mono font-black text-base text-emerald-400">
+                      {formatCurrency(allBanksCalc.totalClosingBalance)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
+                    <div className="bg-slate-800/80 px-3 py-2 rounded-xl">
+                      <span className="block text-[9px] text-slate-400 font-sans uppercase font-bold">Initial Balance</span>
+                      <span className="font-bold text-slate-100">{formatCurrency(allBanksCalc.totalInitialBalance)}</span>
+                    </div>
+                    <div className="bg-emerald-950/60 px-3 py-2 rounded-xl border border-emerald-800/40">
+                      <span className="block text-[9px] text-emerald-300 font-sans uppercase font-bold">+ Deposit Balance</span>
+                      <span className="font-bold text-emerald-300">+{formatCurrency(allBanksCalc.totalDepositBalance)}</span>
+                    </div>
+                    <div className="bg-rose-950/60 px-3 py-2 rounded-xl border border-rose-800/40">
+                      <span className="block text-[9px] text-rose-300 font-sans uppercase font-bold">- Credit Balance</span>
+                      <span className="font-bold text-rose-300">-{formatCurrency(allBanksCalc.totalCreditBalance)}</span>
+                    </div>
+                    <div className="bg-indigo-950/60 px-3 py-2 rounded-xl border border-indigo-700/50">
+                      <span className="block text-[9px] text-indigo-200 font-sans uppercase font-bold">= Total All Bank</span>
+                      <span className="font-black text-white">{formatCurrency(allBanksCalc.totalClosingBalance)}</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -1221,6 +1274,7 @@ export default function Reports({
 
       {activeTab === "unified" && visibleReportTabs.some(t => t.id === "unified") && (
         <UnifiedFinancialReport
+          banks={banks}
           transactions={transactions}
           supplierTransactions={supplierTransactions}
           purchases={purchases}
@@ -1290,53 +1344,145 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
   const [endDate, setEndDate] = useState(format(endOfMonth(new Date()), "yyyy-MM-dd"));
   const [txType, setTxType] = useState("all");
 
-  const filtered = transactions.filter(tx => {
-    // 1. Match payment method (Bank)
-    if (selectedBankName === "all") {
-      if (tx.paymentMethod === "Cash" || tx.paymentMethod === "cash" || !tx.paymentMethod) return false;
-    } else {
-      if (tx.paymentMethod !== selectedBankName) return false;
-    }
-    // 2. Filter Date Range
-    const dateStr = tx.date.split("T")[0];
-    if (dateStr < startDate || dateStr > endDate) return false;
-    // 3. Filter transaction type
-    if (txType !== "all" && tx.type !== txType) return false;
-    
-    return true;
-  }).sort((a,b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  const realBanks = React.useMemo(() => filterRealBanks(banks), [banks]);
 
-  // Inflows vs Outflows
-  const totalInflows = filtered.filter(t => t.type === "income").reduce((sum, t) => sum + t.amount, 0);
-  const totalOutflows = filtered.filter(t => t.type === "expense").reduce((sum, t) => sum + t.amount, 0);
-  
-  // Calculate running ledger balance
-  let currentAccumulated = 0;
-  const ledgerRows = filtered.map(tx => {
-    if (tx.type === "income") {
-      currentAccumulated += tx.amount;
-    } else {
-      currentAccumulated -= tx.amount;
+  const allBanksSummary = React.useMemo(
+    () =>
+      computeAllBanksSummary(banks, transactions, {
+        startDate,
+        endDate,
+        includeUnmatchedBankMethods: true,
+      }),
+    [banks, transactions, startDate, endDate]
+  );
+
+  const selectedBankObj = React.useMemo(
+    () =>
+      selectedBankName !== "all" && selectedBankName !== "Cash"
+        ? realBanks.find((b) => matchesBankName(selectedBankName, b.name))
+        : undefined,
+    [realBanks, selectedBankName]
+  );
+
+  const selectedBankSummary = React.useMemo(
+    () =>
+      selectedBankObj
+        ? computeBankAccountSummary(selectedBankObj, transactions, { startDate, endDate })
+        : undefined,
+    [selectedBankObj, transactions, startDate, endDate]
+  );
+
+  // Cash ledger calculation when "Cash" is selected
+  const cashMetrics = React.useMemo(() => {
+    let opening = 0;
+    let dep = 0;
+    let cred = 0;
+    for (const tx of transactions) {
+      if ((tx.paymentMethod || "").trim().toLowerCase() !== "cash") continue;
+      const dStr = extractTxDateStr(tx.date);
+      if (!dStr) continue;
+      const amt = Number(tx.amount) || 0;
+      const isIn = tx.type === "income";
+      if (dStr < startDate) {
+        opening += isIn ? amt : -amt;
+      } else if (dStr >= startDate && dStr <= endDate) {
+        if (isIn) dep += amt;
+        else cred += amt;
+      }
     }
     return {
-      ...tx,
-      runningBalance: currentAccumulated
+      initialBalance: opening,
+      openingBalance: opening,
+      depositBalance: dep,
+      creditBalance: cred,
+      closingBalance: opening + dep - cred,
     };
-  });
+  }, [transactions, startDate, endDate]);
+
+  const statementSummary = React.useMemo(() => {
+    if (selectedBankName === "Cash") return cashMetrics;
+    if (selectedBankSummary) {
+      return {
+        initialBalance: selectedBankSummary.initialBalance,
+        openingBalance: selectedBankSummary.openingBalance,
+        depositBalance: selectedBankSummary.depositBalance,
+        creditBalance: selectedBankSummary.creditBalance,
+        closingBalance: selectedBankSummary.closingBalance,
+      };
+    }
+    return {
+      initialBalance: allBanksSummary.totalInitialBalance,
+      openingBalance: allBanksSummary.totalOpeningBalance,
+      depositBalance: allBanksSummary.totalDepositBalance,
+      creditBalance: allBanksSummary.totalCreditBalance,
+      closingBalance: allBanksSummary.totalClosingBalance,
+    };
+  }, [selectedBankName, cashMetrics, selectedBankSummary, allBanksSummary]);
+
+  // All in-range movements for selected bank(s), sorted chronologically so runningBalance starts at openingBalance
+  const chronologicalRows = React.useMemo(() => {
+    const inRange = transactions
+      .filter((tx) => {
+        if (selectedBankName === "all") {
+          if (!isBankPaymentMethod(tx.paymentMethod)) return false;
+        } else if (selectedBankName === "Cash") {
+          if ((tx.paymentMethod || "").trim().toLowerCase() !== "cash") return false;
+        } else {
+          if (!matchesBankName(tx.paymentMethod, selectedBankName)) return false;
+        }
+        const dateStr = extractTxDateStr(tx.date);
+        if (!dateStr || dateStr < startDate || dateStr > endDate) return false;
+        return true;
+      })
+      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+    let currentAccumulated = statementSummary.openingBalance;
+    return inRange.map((tx) => {
+      const isDeposit =
+        selectedBankName === "Cash" ? tx.type === "income" : isBankDepositTx(tx);
+      const isCredit =
+        selectedBankName === "Cash" ? tx.type === "expense" : isBankCreditTx(tx);
+      if (isDeposit) {
+        currentAccumulated += Number(tx.amount) || 0;
+      } else if (isCredit) {
+        currentAccumulated -= Number(tx.amount) || 0;
+      }
+      return {
+        ...tx,
+        isDeposit,
+        isCredit,
+        runningBalance: currentAccumulated,
+      };
+    });
+  }, [transactions, selectedBankName, startDate, endDate, statementSummary.openingBalance]);
+
+  const ledgerRows = React.useMemo(() => {
+    if (txType === "all") return chronologicalRows;
+    if (txType === "income") return chronologicalRows.filter((r) => r.isDeposit);
+    return chronologicalRows.filter((r) => r.isCredit);
+  }, [chronologicalRows, txType]);
+
+  const initialBalance = statementSummary.initialBalance;
+  const openingBalance = statementSummary.openingBalance;
+  const totalInflows = statementSummary.depositBalance;
+  const totalOutflows = statementSummary.creditBalance;
+  const currentBankBalance = statementSummary.closingBalance;
 
   const exportBankCSV = React.useCallback(() => {
-    let csvContent = "Datetime,Bank Account,Category,Inflow (CR),Outflow (DR),Running Balance,Notes\n";
+    let csvContent = "Datetime,Bank Account,Category,Deposit (CR),Credit (DR),Running Balance,Notes\n";
+    csvContent += `"${startDate}","${selectedBankName === "all" ? "All Bank Accounts" : selectedBankName}","Initial / Opening Balance","0","0","${openingBalance}","Initial Balance (${initialBalance}) + Pre-period Net"\n`;
     ledgerRows.forEach(row => {
-      const inflow = row.type === "income" ? row.amount : 0;
-      const outflow = row.type === "expense" ? row.amount : 0;
+      const inflow = row.isDeposit ? row.amount : 0;
+      const outflow = row.isCredit ? row.amount : 0;
       csvContent += `"${row.date}","${row.paymentMethod}","${row.category}${row.subCategory ? ` (${row.subCategory})` : ""}","${inflow}","${outflow}","${row.runningBalance}","${(row.notes || "").replace(/"/g, '""')}"\n`;
     });
+    csvContent += `"${endDate}","${selectedBankName === "all" ? "All Bank Accounts" : selectedBankName}","Total All Bank Balance (Opening + Deposit - Credit)","${totalInflows}","${totalOutflows}","${currentBankBalance}","Initial + Deposit - Credit = Total"\n`;
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = `Bank_Statement_${selectedBankName}_${startDate}_to_${endDate}.csv`;
     link.click();
-  }, [ledgerRows, selectedBankName, startDate, endDate]);
+  }, [ledgerRows, selectedBankName, startDate, endDate, openingBalance, initialBalance, totalInflows, totalOutflows, currentBankBalance]);
 
   useEffect(() => {
     if (onRegisterExporter) {
@@ -1344,13 +1490,93 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
     }
   }, [exportBankCSV, onRegisterExporter]);
 
-  // Current balance of selected bank (if explicit bank chosen, fallback to total sum)
-  const currentBankObj = banks.find(b => b.name === selectedBankName);
-  const currentBankBalance = currentBankObj ? currentBankObj.balance : ledgerRows[ledgerRows.length - 1]?.runningBalance || 0;
-
   const downloadBankStatementPDF = async () => {
     const periodLabel = `${format(new Date(startDate), "dd MMM yyyy")} to ${format(new Date(endDate), "dd MMM yyyy")}`;
     const targetLabel = selectedBankName === "all" ? "All Combined Accounts" : selectedBankName;
+
+    const pdfTables: PdfTableSection[] = [];
+
+    if (selectedBankName === "all" && allBanksSummary.bankSummaries.length > 0) {
+      pdfTables.push({
+        title: "All Bank Calculation Breakdown (Initial + Deposit - Credit = Total)",
+        accentColor: "#0284c7",
+        columns: [
+          { header: "Bank Account" },
+          { header: "Initial Balance", align: "right", mono: true },
+          { header: "Period Opening", align: "right", mono: true },
+          { header: "Deposit (+)", align: "right", mono: true },
+          { header: "Credit (-)", align: "right", mono: true },
+          { header: "Total Balance (=)", align: "right", mono: true },
+        ],
+        rows: allBanksSummary.bankSummaries.map((s) => [
+          { text: s.bankName, bold: true },
+          { text: `৳${s.initialBalance.toLocaleString()}`, align: "right", mono: true },
+          { text: `৳${s.openingBalance.toLocaleString()}`, align: "right", mono: true },
+          { text: `+ ৳${s.depositBalance.toLocaleString()}`, color: "#047857", align: "right", mono: true },
+          { text: `- ৳${s.creditBalance.toLocaleString()}`, color: "#be123c", align: "right", mono: true },
+          { text: `৳${s.closingBalance.toLocaleString()}`, bold: true, color: "#1d4ed8", align: "right", mono: true },
+        ]),
+        totalsRow: [
+          "TOTAL ALL BANK",
+          `৳${allBanksSummary.totalInitialBalance.toLocaleString()}`,
+          `৳${allBanksSummary.totalOpeningBalance.toLocaleString()}`,
+          `+ ৳${allBanksSummary.totalDepositBalance.toLocaleString()}`,
+          `- ৳${allBanksSummary.totalCreditBalance.toLocaleString()}`,
+          `৳${allBanksSummary.totalClosingBalance.toLocaleString()}`,
+        ],
+      });
+    }
+
+    pdfTables.push(
+      {
+        title: `Transaction Ledger Entries (${ledgerRows.length})`,
+        accentColor: "#0f172a",
+        columns: [
+          { header: "Datetime", width: "17%", mono: true },
+          { header: "Method", width: "13%" },
+          { header: "Category", width: "18%" },
+          { header: "Deposit (CR)", align: "right", mono: true },
+          { header: "Credit (DR)", align: "right", mono: true },
+          { header: "Running Bal", align: "right", mono: true },
+          { header: "Notes / Reference", width: "20%" },
+        ],
+        rows: [
+          [
+            { text: format(parseISO(startDate), "dd MMM yyyy"), mono: true },
+            targetLabel,
+            { text: "Initial / Opening Balance", bold: true },
+            "",
+            "",
+            { text: `৳${openingBalance.toLocaleString()}`, bold: true, color: "#1d4ed8", align: "right", mono: true },
+            initialBalance !== openingBalance ? `Base Initial: ৳${initialBalance.toLocaleString()}` : "Opening Balance",
+          ],
+          ...ledgerRows.map((row) => [
+            { text: format(parseISO(row.date), "dd MMM yyyy, hh:mm a"), mono: true },
+            row.paymentMethod,
+            row.category + (row.subCategory ? ` (${row.subCategory})` : ""),
+            row.isDeposit
+              ? { text: `+ ৳${row.amount.toLocaleString()}`, bold: true, color: "#047857", align: "right", mono: true }
+              : "",
+            row.isCredit
+              ? { text: `- ৳${row.amount.toLocaleString()}`, bold: true, color: "#be123c", align: "right", mono: true }
+              : "",
+            { text: `৳${row.runningBalance.toLocaleString()}`, bold: true, align: "right", mono: true },
+            row.notes || "-",
+          ]),
+        ],
+        totalsRow: [
+          "CLOSING TOTAL",
+          targetLabel,
+          "Initial + Deposit - Credit",
+          `+ ৳${totalInflows.toLocaleString()}`,
+          `- ৳${totalOutflows.toLocaleString()}`,
+          `৳${currentBankBalance.toLocaleString()}`,
+          "",
+        ],
+        emptyMessage: "No bank transactions recorded in this date range.",
+      },
+      buildGlobalLedgerSummarySection(globalLedgerTotals)
+    );
 
     await exportStructuredPdf({
       fileName: `Bank_Statement_${selectedBankName}_${startDate}_to_${endDate}.pdf`,
@@ -1371,42 +1597,13 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
         { label: "Entries", value: String(ledgerRows.length) },
       ],
       kpis: [
-        { label: "Target Account", value: selectedBankName === "all" ? "All Combined" : selectedBankName, tone: "slate" },
-        { label: "Total Deposits (+)", value: `৳${totalInflows.toLocaleString()}`, tone: "emerald" },
-        { label: "Total Withdrawals (-)", value: `৳${totalOutflows.toLocaleString()}`, tone: "rose" },
-        { label: "Statement Liquidity", value: `৳${currentBankBalance.toLocaleString()}`, tone: "blue" },
+        { label: "Initial / Opening Balance", value: `৳${openingBalance.toLocaleString()}`, tone: "slate" },
+        { label: "Deposit Balance (+)", value: `৳${totalInflows.toLocaleString()}`, tone: "emerald" },
+        { label: "Credit Balance (-)", value: `৳${totalOutflows.toLocaleString()}`, tone: "rose" },
+        { label: "Total Bank Balance", value: `৳${currentBankBalance.toLocaleString()}`, tone: "blue" },
       ],
-      tables: [
-        {
-          title: `Transaction Ledger Entries (${ledgerRows.length})`,
-          accentColor: "#0f172a",
-          columns: [
-            { header: "Datetime", width: "17%", mono: true },
-            { header: "Method", width: "13%" },
-            { header: "Category", width: "18%" },
-            { header: "Inflow (CR)", align: "right", mono: true },
-            { header: "Outflow (DR)", align: "right", mono: true },
-            { header: "Running Bal", align: "right", mono: true },
-            { header: "Notes / Reference", width: "20%" },
-          ],
-          rows: ledgerRows.map((row) => [
-            { text: format(parseISO(row.date), "dd MMM yyyy, hh:mm a"), mono: true },
-            row.paymentMethod,
-            row.category + (row.subCategory ? ` (${row.subCategory})` : ""),
-            row.type === "income"
-              ? { text: `+ ৳${row.amount.toLocaleString()}`, bold: true, color: "#047857", align: "right", mono: true }
-              : "",
-            row.type === "expense"
-              ? { text: `- ৳${row.amount.toLocaleString()}`, bold: true, color: "#be123c", align: "right", mono: true }
-              : "",
-            { text: `৳${row.runningBalance.toLocaleString()}`, bold: true, align: "right", mono: true },
-            row.notes || "-",
-          ]),
-          emptyMessage: "No bank transactions recorded in this date range.",
-        },
-        buildGlobalLedgerSummarySection(globalLedgerTotals),
-      ],
-      notes: "Statement verified. Generated from corporate audit ledger with full Bangla & English Unicode support.",
+      tables: pdfTables,
+      notes: "Statement verified (Initial Balance + Deposit Balance - Credit Balance = Total Bank Balance). Full Bangla & English Unicode support.",
       showSignatures: true,
     });
   };
@@ -1430,7 +1627,7 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
             >
               <option value="all">All Bank / Digital Accounts (Excludes Cash)</option>
               <option value="Cash">Cash Ledger</option>
-              {banks.map(bank => (
+              {realBanks.map(bank => (
                 <option key={bank.id} value={bank.name}>{bank.name}</option>
               ))}
             </select>
@@ -1444,8 +1641,8 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
               className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-xs"
             >
               <option value="all">All Movements</option>
-              <option value="income">Credits / Inflows (+)</option>
-              <option value="expense">Debits / Outflows (-)</option>
+              <option value="income">Deposits / Inflows (+)</option>
+              <option value="expense">Credits / Outflows (-)</option>
             </select>
           </div>
 
@@ -1481,11 +1678,57 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
         </div>
       </div>
 
+      {/* Formula Bar: Initial Balance + Deposit Balance - Credit Balance = Total All Bank */}
+      <div className="bg-slate-900 text-white p-5 rounded-3xl shadow-sm border border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <span className="text-[11px] font-black uppercase tracking-widest text-slate-300">
+            Bank Calculation Formula: Initial Balance + Deposit Balance - Credit Balance = {selectedBankName === "all" ? "Total All Bank" : "Total Bank Balance"}
+          </span>
+          {initialBalance !== openingBalance && (
+            <span className="text-[11px] font-mono text-amber-300 bg-amber-950/60 border border-amber-800/40 px-2.5 py-0.5 rounded-lg">
+              Base Initial: {formatCurrency(initialBalance)}
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 font-mono">
+          <div className="bg-slate-800/90 border border-slate-700/80 px-4 py-3 rounded-2xl">
+            <span className="block text-[10px] font-sans font-extrabold uppercase tracking-wider text-slate-400">
+              {initialBalance !== openingBalance ? "Period Opening Balance" : "Initial Balance"}
+            </span>
+            <span className="text-lg font-black text-white">{formatCurrency(openingBalance)}</span>
+          </div>
+          <div className="bg-emerald-950/60 border border-emerald-800/50 px-4 py-3 rounded-2xl">
+            <span className="block text-[10px] font-sans font-extrabold uppercase tracking-wider text-emerald-300">+ Deposit Balance</span>
+            <span className="text-lg font-black text-emerald-300">+{formatCurrency(totalInflows)}</span>
+          </div>
+          <div className="bg-rose-950/60 border border-rose-800/50 px-4 py-3 rounded-2xl">
+            <span className="block text-[10px] font-sans font-extrabold uppercase tracking-wider text-rose-300">- Credit Balance</span>
+            <span className="text-lg font-black text-rose-300">-{formatCurrency(totalOutflows)}</span>
+          </div>
+          <div className="bg-indigo-600/30 border border-indigo-400/50 px-4 py-3 rounded-2xl">
+            <span className="block text-[10px] font-sans font-extrabold uppercase tracking-wider text-indigo-200">
+              = {selectedBankName === "all" ? "Total All Bank Balance" : "Total Bank Balance"}
+            </span>
+            <span className="text-lg font-black text-white">{formatCurrency(currentBankBalance)}</span>
+          </div>
+        </div>
+      </div>
+
       {/* Metrics Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
+        <div className="bg-slate-50 border border-slate-200 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 kpi-card">
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] font-extrabold text-slate-700 uppercase tracking-widest mb-1">Initial / Opening Balance</p>
+            <p className="kpi-value font-black text-slate-900 font-mono">{formatCurrency(openingBalance)}</p>
+          </div>
+          <div className="w-10 h-10 sm:w-12 sm:h-12 bg-slate-200/70 rounded-2xl flex items-center justify-center text-slate-700 shrink-0">
+            <Wallet className="w-5 h-5 sm:w-6 sm:h-6" />
+          </div>
+        </div>
+
         <div className="bg-emerald-50 border border-emerald-100 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 kpi-card">
           <div className="min-w-0 flex-1">
-            <p className="text-[10px] font-extrabold text-emerald-800 uppercase tracking-widest mb-1">Total Inflow Deposits</p>
+            <p className="text-[10px] font-extrabold text-emerald-800 uppercase tracking-widest mb-1">Total Deposit Balance (+)</p>
             <p className="kpi-value font-black text-emerald-950 font-mono">{formatCurrency(totalInflows)}</p>
           </div>
           <div className="w-10 h-10 sm:w-12 sm:h-12 bg-emerald-100 rounded-2xl flex items-center justify-center text-emerald-600 shrink-0">
@@ -1495,7 +1738,7 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
 
         <div className="bg-rose-50 border border-rose-100 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 kpi-card">
           <div className="min-w-0 flex-1">
-            <p className="text-[10px] font-extrabold text-rose-800 uppercase tracking-widest mb-1">Total Outflow Withdrawals</p>
+            <p className="text-[10px] font-extrabold text-rose-800 uppercase tracking-widest mb-1">Total Credit Balance (-)</p>
             <p className="kpi-value font-black text-rose-950 font-mono">{formatCurrency(totalOutflows)}</p>
           </div>
           <div className="w-10 h-10 sm:w-12 sm:h-12 bg-rose-100 rounded-2xl flex items-center justify-center text-rose-600 shrink-0">
@@ -1503,16 +1746,69 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 text-slate-900 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 shadow-xs sm:col-span-2 lg:col-span-1 kpi-card">
+        <div className="bg-indigo-50 border border-indigo-200 text-indigo-950 p-5 sm:p-6 rounded-3xl flex items-center justify-between gap-3 shadow-xs kpi-card">
           <div className="min-w-0 flex-1">
-            <p className="text-[10px] font-extrabold text-slate-600 uppercase tracking-widest mb-1">Account Liquidity (Closing)</p>
-            <p className="kpi-value font-black text-slate-900 font-mono">{formatCurrency(currentBankBalance)}</p>
+            <p className="text-[10px] font-extrabold text-indigo-700 uppercase tracking-widest mb-1">
+              {selectedBankName === "all" ? "Total All Bank Balance" : "Total Bank Balance"}
+            </p>
+            <p className="kpi-value font-black text-indigo-950 font-mono">{formatCurrency(currentBankBalance)}</p>
           </div>
-          <div className="w-10 h-10 sm:w-12 sm:h-12 bg-slate-100 border border-slate-200 rounded-2xl flex items-center justify-center text-slate-800 shrink-0">
+          <div className="w-10 h-10 sm:w-12 sm:h-12 bg-indigo-100 border border-indigo-200 rounded-2xl flex items-center justify-center text-indigo-700 shrink-0">
             <Landmark className="w-5 h-5 sm:w-6 sm:h-6" />
           </div>
         </div>
       </div>
+
+      {/* Per-Bank Breakdown Table when All Accounts is selected */}
+      {selectedBankName === "all" && allBanksSummary.bankSummaries.length > 0 && (
+        <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+            <div>
+              <h4 className="text-sm font-black text-slate-900">All Bank Accounts Summary</h4>
+              <p className="text-[11px] font-semibold text-slate-500">Initial Balance + Deposit Balance - Credit Balance = Total All Bank</p>
+            </div>
+            <span className="text-xs font-mono font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-3 py-1 rounded-xl">
+              Total: {formatCurrency(allBanksSummary.totalClosingBalance)}
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[680px]">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-100 text-[10px] font-extrabold uppercase tracking-widest text-slate-500">
+                  <th className="px-6 py-3">Bank Account</th>
+                  <th className="px-6 py-3 text-right">Initial Balance</th>
+                  <th className="px-6 py-3 text-right">Period Opening</th>
+                  <th className="px-6 py-3 text-right">Deposit Balance (+)</th>
+                  <th className="px-6 py-3 text-right">Credit Balance (-)</th>
+                  <th className="px-6 py-3 text-right">Total Balance (=)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-xs">
+                {allBanksSummary.bankSummaries.map((s) => (
+                  <tr key={s.bank.id || s.bankName} className="hover:bg-slate-50/60 transition-colors">
+                    <td className="px-6 py-3.5 font-extrabold text-slate-800">{s.bankName}</td>
+                    <td className="px-6 py-3.5 text-right font-mono font-bold text-slate-600">{formatCurrency(s.initialBalance)}</td>
+                    <td className="px-6 py-3.5 text-right font-mono font-bold text-slate-800">{formatCurrency(s.openingBalance)}</td>
+                    <td className="px-6 py-3.5 text-right font-mono font-black text-emerald-600">+{formatCurrency(s.depositBalance)}</td>
+                    <td className="px-6 py-3.5 text-right font-mono font-black text-rose-600">-{formatCurrency(s.creditBalance)}</td>
+                    <td className="px-6 py-3.5 text-right font-mono font-black text-indigo-700">{formatCurrency(s.closingBalance)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-900 text-white text-xs font-mono font-black">
+                  <td className="px-6 py-3.5 font-sans uppercase tracking-wider">Total All Bank</td>
+                  <td className="px-6 py-3.5 text-right">{formatCurrency(allBanksSummary.totalInitialBalance)}</td>
+                  <td className="px-6 py-3.5 text-right">{formatCurrency(allBanksSummary.totalOpeningBalance)}</td>
+                  <td className="px-6 py-3.5 text-right text-emerald-300">+{formatCurrency(allBanksSummary.totalDepositBalance)}</td>
+                  <td className="px-6 py-3.5 text-right text-rose-300">-{formatCurrency(allBanksSummary.totalCreditBalance)}</td>
+                  <td className="px-6 py-3.5 text-right text-indigo-200">{formatCurrency(allBanksSummary.totalClosingBalance)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Table grid */}
       <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
@@ -1523,13 +1819,36 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
               <th className="px-6 py-4 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">Date / Time</th>
               <th className="px-6 py-4 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">Method</th>
               <th className="px-6 py-4 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">Category Account</th>
-              <th className="px-6 py-4 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest text-right">Inflow (CR)</th>
-              <th className="px-6 py-4 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest text-right">Outflow (DR)</th>
+              <th className="px-6 py-4 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest text-right">Deposit (CR)</th>
+              <th className="px-6 py-4 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest text-right">Credit (DR)</th>
               <th className="px-6 py-4 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest text-right">Running Balance</th>
               <th className="px-6 py-4 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">Reference Notes</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-xs">
+            <tr className="bg-indigo-50/50 font-bold">
+              <td className="px-6 py-3.5 whitespace-nowrap text-slate-700 font-mono">
+                {format(parseISO(startDate), "dd MMM yyyy")}
+              </td>
+              <td className="px-6 py-3.5 whitespace-nowrap">
+                <span className="px-2.5 py-1 bg-indigo-100 rounded-full text-[9px] font-black text-indigo-700 uppercase">
+                  {selectedBankName === "all" ? "All Banks" : selectedBankName}
+                </span>
+              </td>
+              <td className="px-6 py-3.5 whitespace-nowrap text-indigo-950 font-extrabold">
+                {initialBalance !== openingBalance ? "Opening Balance (Initial + Prior Net)" : "Initial Balance"}
+              </td>
+              <td className="px-6 py-3.5 whitespace-nowrap text-right text-slate-400">—</td>
+              <td className="px-6 py-3.5 whitespace-nowrap text-right text-slate-400">—</td>
+              <td className="px-6 py-3.5 whitespace-nowrap text-right font-mono font-black text-indigo-800">
+                {formatCurrency(openingBalance)}
+              </td>
+              <td className="px-6 py-3.5 text-slate-500">
+                {initialBalance !== openingBalance
+                  ? `Base Initial: ${formatCurrency(initialBalance)}`
+                  : "Starting account balance"}
+              </td>
+            </tr>
             {ledgerRows.map(tx => (
               <tr key={tx.id} className="hover:bg-slate-50/50 transition-colors">
                 <td className="px-6 py-4 whitespace-nowrap font-medium text-slate-600">
@@ -1545,10 +1864,10 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
                   {tx.subCategory && <div className="text-[10px] text-slate-500 font-bold">{tx.subCategory}</div>}
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap text-right font-black text-emerald-600">
-                  {tx.type === "income" ? formatCurrency(tx.amount) : "—"}
+                  {tx.isDeposit ? formatCurrency(tx.amount) : "—"}
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap text-right font-black text-rose-600">
-                  {tx.type === "expense" ? formatCurrency(tx.amount) : "—"}
+                  {tx.isCredit ? formatCurrency(tx.amount) : "—"}
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap text-right font-black text-slate-900">
                   {formatCurrency(tx.runningBalance)}
@@ -1560,12 +1879,23 @@ function BankStatementReport({ banks, transactions, companyName, companyAddress,
             ))}
             {ledgerRows.length === 0 && (
               <tr>
-                <td colSpan={7} className="px-6 py-16 text-center text-slate-400 italic font-medium">
-                  No bank records matched key query criteria.
+                <td colSpan={7} className="px-6 py-12 text-center text-slate-400 italic font-medium">
+                  No bank transactions recorded in this date range.
                 </td>
               </tr>
             )}
           </tbody>
+          <tfoot>
+            <tr className="bg-slate-900 text-white text-xs font-mono font-black">
+              <td colSpan={3} className="px-6 py-4 font-sans uppercase tracking-wider">
+                Total Calculation (Initial {formatCurrency(openingBalance)} + Deposit {formatCurrency(totalInflows)} - Credit {formatCurrency(totalOutflows)})
+              </td>
+              <td className="px-6 py-4 text-right text-emerald-300">+{formatCurrency(totalInflows)}</td>
+              <td className="px-6 py-4 text-right text-rose-300">-{formatCurrency(totalOutflows)}</td>
+              <td className="px-6 py-4 text-right text-indigo-200">{formatCurrency(currentBankBalance)}</td>
+              <td className="px-6 py-4 text-[10px] font-sans text-slate-300 uppercase">Total All Bank</td>
+            </tr>
+          </tfoot>
         </table>
         </div>
       </div>
@@ -4116,6 +4446,7 @@ function InventoryReportSection({ products = [], stockLedger = [], customCategor
    NEW TAB: UNIFIED LEDGER AUDIT REPORT (SALES, EXPENSES & SUPPLIER PAYMENTS)
    ========================================================================== */
 function UnifiedFinancialReport({
+  banks = [],
   transactions,
   supplierTransactions,
   purchases,
@@ -4127,6 +4458,7 @@ function UnifiedFinancialReport({
   globalLedgerTotals,
   onRegisterExporter,
 }: {
+  banks?: Bank[];
   transactions: Transaction[];
   supplierTransactions: SupplierTransaction[];
   purchases: PurchaseModel[];
@@ -4622,6 +4954,58 @@ function UnifiedFinancialReport({
           </div>
         </div>
       </div>
+
+      {/* Unified All Bank Calculation Summary (Initial + Deposit - Credit = Total All Bank) */}
+      {(() => {
+        const spanBanksCalc = computeAllBanksSummary(banks, transactions, {
+          startDate: activeStartDate,
+          endDate: activeEndDate,
+          includeUnmatchedBankMethods: true,
+        });
+        return (
+          <div className="bg-slate-900 text-white p-5 rounded-3xl border border-slate-800 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Landmark className="w-4 h-4 text-indigo-300" />
+                <span className="text-xs font-black uppercase tracking-wider text-slate-200">
+                  {language === "bn"
+                    ? "সকল ব্যাংক হিসাব (প্রারম্ভিক + জমা - খরচ = মোট ব্যাংক ব্যালেন্স)"
+                    : "All Bank Calculation (Initial Balance + Deposit Balance - Credit Balance = Total All Bank)"}
+                </span>
+              </div>
+              <span className="font-mono font-black text-base text-emerald-400">
+                {formatCurrency(spanBanksCalc.totalClosingBalance)}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono text-xs">
+              <div className="bg-slate-800/80 px-3.5 py-2.5 rounded-2xl">
+                <span className="block text-[9px] font-sans font-bold uppercase text-slate-400">
+                  {language === "bn" ? "প্রারম্ভিক / ওপেনিং ব্যালেন্স" : "Initial / Opening Balance"}
+                </span>
+                <span className="text-sm font-black text-white">{formatCurrency(spanBanksCalc.totalOpeningBalance)}</span>
+              </div>
+              <div className="bg-emerald-950/60 border border-emerald-800/40 px-3.5 py-2.5 rounded-2xl">
+                <span className="block text-[9px] font-sans font-bold uppercase text-emerald-300">
+                  {language === "bn" ? "+ ডিপোজিট ব্যালেন্স" : "+ Deposit Balance"}
+                </span>
+                <span className="text-sm font-black text-emerald-300">+{formatCurrency(spanBanksCalc.totalDepositBalance)}</span>
+              </div>
+              <div className="bg-rose-950/60 border border-rose-800/40 px-3.5 py-2.5 rounded-2xl">
+                <span className="block text-[9px] font-sans font-bold uppercase text-rose-300">
+                  {language === "bn" ? "- ক্রেডিট ব্যালেন্স" : "- Credit Balance"}
+                </span>
+                <span className="text-sm font-black text-rose-300">-{formatCurrency(spanBanksCalc.totalCreditBalance)}</span>
+              </div>
+              <div className="bg-indigo-600/30 border border-indigo-400/50 px-3.5 py-2.5 rounded-2xl">
+                <span className="block text-[9px] font-sans font-bold uppercase text-indigo-200">
+                  {language === "bn" ? "= মোট সকল ব্যাংক" : "= Total All Bank"}
+                </span>
+                <span className="text-sm font-black text-white">{formatCurrency(spanBanksCalc.totalClosingBalance)}</span>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Visual Chart Trend Segment */}
       <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-4">

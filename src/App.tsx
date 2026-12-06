@@ -1225,7 +1225,7 @@ export default function App() {
                     {t("IndexedDB Local Storage Active (Offline Mode)")}
                   </p>
                   <p className="text-[11px] text-amber-700 dark:text-amber-300/80 mt-0.5">
-                    {t("Firestore is unreachable. Transactions and sales are securely stored in your browser's local IndexedDB and will auto-sync when online.")}
+                    {t("The database server is unreachable. Transactions and sales are securely stored in your browser's local IndexedDB and will auto-sync when online.")}
                   </p>
                 </div>
               </div>

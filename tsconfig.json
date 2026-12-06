@@ -18,6 +18,9 @@
     "paths": {
       "@/*": [
         "./*"
+      ],
+      "firebase/firestore": [
+        "./src/lib/docstore/firestore.ts"
       ]
     },
     "allowImportingTsExtensions": true,

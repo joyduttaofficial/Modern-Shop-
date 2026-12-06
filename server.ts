@@ -4,6 +4,7 @@ import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
 import { dbRouter } from "./serverDbRouter";
+import { storeRouter, initDocstore } from "./server/docstore";
 
 dotenv.config();
 
@@ -39,6 +40,8 @@ const PORT = getPort();
 
 app.use(express.json({ limit: '10mb' }));
 app.use("/api/db", dbRouter);
+app.use("/api/store", storeRouter);
+initDocstore();
 
 // API route for AI Attendance Analysis (calls Gemini API)
 app.post("/api/gemini/analyze-attendance", async (req, res) => {

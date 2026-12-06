@@ -21,9 +21,11 @@ export default defineConfig(() => {
       },
     },
     resolve: {
-      alias: {
-        '@': path.resolve(__dirname, '.'),
-      },
+      alias: [
+        // The app's Firestore calls go to our own server database (no daily read quota).
+        { find: /^firebase\/firestore$/, replacement: path.resolve(__dirname, 'src/lib/docstore/firestore.ts') },
+        { find: '@', replacement: path.resolve(__dirname, '.') },
+      ],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

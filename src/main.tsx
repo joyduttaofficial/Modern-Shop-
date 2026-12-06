@@ -1,6 +1,7 @@
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import StoreGate from './lib/docstore/StoreGate.tsx';
 import './index.css';
 import { LanguageProvider } from "./contexts/LanguageContext.tsx";
 
@@ -306,7 +307,9 @@ console.log = function (...args: any[]) {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <LanguageProvider>
-      <App />
+      <StoreGate>
+        <App />
+      </StoreGate>
     </LanguageProvider>
   </StrictMode>,
 );

@@ -407,11 +407,20 @@ async function runMigration(token?: string) {
   const progress = (current: string) =>
     setMeta("migration", JSON.stringify({ state: "running", current, counts, startedAt: Date.now() }));
   try {
+    const denied: string[] = [];
     for (const col of KNOWN_COLLECTIONS) {
       progress(col);
-      const docs = await fetchFirestoreCollection(col, token, (n) => { counts[col] = n; progress(col); });
-      counts[col] = docs.length;
-      for (const d of docs) all.push({ col, ...d });
+      try {
+        const docs = await fetchFirestoreCollection(col, token, (n) => { counts[col] = n; progress(col); });
+        counts[col] = docs.length;
+        for (const d of docs) all.push({ col, ...d });
+      } catch (e: any) {
+        if (!/PERMISSION_DENIED|403/.test(String(e?.message))) throw e;
+        denied.push(col); // keep going so the report lists every refused collection
+      }
+    }
+    if (denied.length) {
+      throw httpError(502, "permission-denied", `Firebase refused to send ${denied.join(", ")} (${token ? "even with your sign-in" : "without a sign-in"}). Nothing was copied yet.`);
     }
     const db = store();
     const now = Date.now();
@@ -435,7 +444,7 @@ async function runMigration(token?: string) {
     setMeta("migration", JSON.stringify({ state: "done", counts, finishedAt: Date.now(), total: all.length }));
     console.log(`[docstore] copied ${all.length} documents from Firestore`);
   } catch (e: any) {
-    setMeta("migration", JSON.stringify({ state: "error", counts, message: e?.message || String(e), code: e?.code || "internal" }));
+    setMeta("migration", JSON.stringify({ state: "error", counts, message: e?.message || String(e), code: e?.code || "internal", signedIn: !!token, at: Date.now() }));
     console.error("[docstore] migration failed:", e?.message || e);
   } finally {
     migrationRunning = false;
@@ -560,6 +569,7 @@ function autoMigrate() {
     if (getMeta("migratedAt") || migrationRunning) return;
     const m = JSON.parse(getMeta("migration") || "null");
     if (m?.state === "running" && Date.now() - (m.startedAt || 0) < 10 * 60_000) return; // another process is on it
+    if (m?.signedIn) return; // a signed-in attempt is more useful; don't overwrite its result
     console.log("[docstore] copying data from Firestore…");
     runMigration();
   } catch (e) { console.error("[docstore] auto copy could not start:", e); }

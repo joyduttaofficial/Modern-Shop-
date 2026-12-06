@@ -100,47 +100,19 @@ export default function Login() {
 
     try {
       // Handle Sign In
-      if (cleanEmail === "modern@admin.com" && cleanPassword === "Joy@398878j") {
-        try {
-          await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
-        } catch (signInErr: any) {
-          const errCode = signInErr?.code || signInErr?.message || "";
-          if (
-            errCode.includes("user-not-found") || 
-            errCode.includes("invalid-credential") || 
-            errCode.includes("invalid-login-credentials")
-          ) {
-            // Create the user automatically on their first sign-in attempt with correct password
-            try {
-              const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPassword);
-              if (userCredential.user) {
-                await updateProfile(userCredential.user, {
-                  displayName: "Main Administrator",
-                  photoURL: `https://api.dicebear.com/7.x/adventurer/svg?seed=Main%2520Administrator`
-                });
-              }
-            } catch (createErr) {
-              throw signInErr; // fall back to original login error if creation fails
-            }
-          } else {
-            throw signInErr;
+      try {
+        await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
+      } catch (signInErr: any) {
+        // If we appended @modernmanager.com and didn't have an @, fall back to @modernmanager.local
+        if (!rawInput.includes("@")) {
+          const fallbackEmail = `${rawInput}@modernmanager.local`;
+          try {
+            await signInWithEmailAndPassword(auth, fallbackEmail, cleanPassword);
+          } catch (fallbackErr) {
+            throw signInErr; // throw original login error if fallback also fails
           }
-        }
-      } else {
-        try {
-          await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
-        } catch (signInErr: any) {
-          // If we appended @modernmanager.com and didn't have an @, fall back to @modernmanager.local
-          if (!rawInput.includes("@")) {
-            const fallbackEmail = `${rawInput}@modernmanager.local`;
-            try {
-              await signInWithEmailAndPassword(auth, fallbackEmail, cleanPassword);
-            } catch (fallbackErr) {
-              throw signInErr; // throw original login error if fallback also fails
-            }
-          } else {
-            throw signInErr;
-          }
+        } else {
+          throw signInErr;
         }
       }
       setSuccessMessage("Success! Access granted.");

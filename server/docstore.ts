@@ -374,13 +374,13 @@ function fromFirestoreFields(fields: Record<string, any>): Record<string, Json> 
   return o;
 }
 
-async function fetchFirestoreCollection(col: string, token: string, onPage: (n: number) => void) {
+async function fetchFirestoreCollection(col: string, token: string | undefined, onPage: (n: number) => void) {
   const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/${encodeURIComponent(col)}`;
   const out: { id: string; data: Json }[] = [];
   let pageToken = "";
   do {
     const url = `${base}?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
-    const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    const r = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     const body: any = await r.json().catch(() => ({}));
     if (!r.ok) {
       const status = body?.error?.status || r.status;
@@ -400,7 +400,7 @@ async function fetchFirestoreCollection(col: string, token: string, onPage: (n: 
 }
 
 let migrationRunning = false;
-async function runMigration(token: string) {
+async function runMigration(token?: string) {
   migrationRunning = true;
   const counts: Record<string, number> = {};
   const all: { col: string; id: string; data: Json }[] = [];
@@ -419,6 +419,11 @@ async function runMigration(token: string) {
     const chgStmt = db.prepare("INSERT INTO changes (col, id, at) VALUES (?, ?, ?)");
     db.exec("BEGIN IMMEDIATE");
     try {
+      // Another server process may have finished first; never overwrite newer data.
+      if (db.prepare("SELECT value FROM meta WHERE key = 'migratedAt'").get()) {
+        db.exec("ROLLBACK");
+        return;
+      }
       for (const d of all) putStmt.run(d.col, d.id, JSON.stringify(d.data), now);
       for (const col of KNOWN_COLLECTIONS) chgStmt.run(col, "*", now);
       db.exec("INSERT INTO meta (key, value) VALUES ('migratedAt', " + now + ") ON CONFLICT(key) DO UPDATE SET value = excluded.value");
@@ -453,7 +458,7 @@ storeRouter.get("/status", (_req, res) => {
       migration.message = "The transfer stopped unexpectedly. Start it again.";
     }
     const docCount = (store().prepare("SELECT COUNT(*) AS n FROM docs").get() as any).n;
-    res.json({ ok: true, migrated: !!migratedAt, migratedAt: migratedAt ? Number(migratedAt) : null, migration, docCount, seq: maxSeq() });
+    res.json({ ok: true, migrated: !!migratedAt, migratedAt: migratedAt ? Number(migratedAt) : null, migration, docCount, seq: maxSeq(), checks });
   } catch (e) { sendError(res, e); }
 });
 
@@ -533,7 +538,39 @@ setInterval(() => {
   } catch {}
 }, 6 * 3600_000).unref();
 
+// Connectivity checks shown on /status (helps diagnose sign-in or copy problems).
+const checks: Record<string, string> = { signInKeys: "pending", firestore: "pending" };
+async function runChecks() {
+  try {
+    const r = await fetch("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com");
+    checks.signInKeys = r.ok ? "ok" : `http ${r.status}`;
+  } catch (e: any) { checks.signInKeys = `error: ${e?.message || e}`; }
+  try {
+    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/settings/company`);
+    checks.firestore = r.ok ? "ok" : `http ${r.status}`;
+  } catch (e: any) { checks.firestore = `error: ${e?.message || e}`; }
+}
+
+/**
+ * Copy the data from Firestore without anyone signing in (the Firestore rules
+ * allow reads). Retries every 20 minutes, e.g. while the free read quota is used up.
+ */
+function autoMigrate() {
+  try {
+    if (getMeta("migratedAt") || migrationRunning) return;
+    const m = JSON.parse(getMeta("migration") || "null");
+    if (m?.state === "running" && Date.now() - (m.startedAt || 0) < 10 * 60_000) return; // another process is on it
+    console.log("[docstore] copying data from Firestore…");
+    runMigration();
+  } catch (e) { console.error("[docstore] auto copy could not start:", e); }
+}
+
 /** Open the database at startup so a bad data folder shows up in the logs immediately. */
 export function initDocstore() {
-  try { store(); } catch (e) { console.error("[docstore] cannot open database:", e); }
+  try { store(); } catch (e) { console.error("[docstore] cannot open database:", e); return; }
+  if (process.env.MPRO_AUTO_MIGRATE !== "off") {
+    runChecks();
+    setTimeout(autoMigrate, 3000).unref();
+    setInterval(autoMigrate, 20 * 60_000).unref();
+  }
 }

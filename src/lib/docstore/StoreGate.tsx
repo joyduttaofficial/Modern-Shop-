@@ -17,6 +17,7 @@ type Status = {
 export default function StoreGate({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [loadError, setLoadError] = useState("");
+  const [failingSince, setFailingSince] = useState<number | null>(null);
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState("");
@@ -32,11 +33,13 @@ export default function StoreGate({ children }: { children: ReactNode }) {
         if (stop) return;
         setStatus(s);
         setLoadError("");
+        setFailingSince(null);
         if (!s.migrated) timer = setTimeout(tick, s.migration?.state === "running" ? 1500 : 8000);
       } catch (e: any) {
         if (stop) return;
         setLoadError(e?.message || "Cannot reach the server.");
-        timer = setTimeout(tick, 5000);
+        setFailingSince((t) => t ?? Date.now());
+        timer = setTimeout(tick, 3000);
       }
     };
     tick();
@@ -49,7 +52,11 @@ export default function StoreGate({ children }: { children: ReactNode }) {
     return (
       <Screen>
         {loadError ? (
-          <p className="text-sm text-red-700">Cannot reach the server ({loadError}). Retrying…</p>
+          failingSince && Date.now() - failingSince > 60_000 ? (
+            <p className="text-sm text-red-700">The server is not answering ({loadError}). Still retrying every few seconds…</p>
+          ) : (
+            <p className="text-sm text-slate-500">Connecting to the server…</p>
+          )
         ) : (
           <p className="text-sm text-slate-500">Loading…</p>
         )}

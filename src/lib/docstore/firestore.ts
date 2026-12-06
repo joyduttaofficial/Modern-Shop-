@@ -283,7 +283,8 @@ async function call(pathname: string, init: RequestInit & { allowAnon?: boolean 
     }
   }
   if (!res.ok) {
-    const code = body?.code || (res.status === 401 || res.status === 403 ? "permission-denied" : res.status >= 500 ? "unavailable" : "unknown");
+    // No JSON error from our API (e.g. 404/502 while the server restarts during a deploy) = temporarily unavailable.
+    const code = body?.code || (res.status === 401 || res.status === 403 ? "permission-denied" : "unavailable");
     throw new FirestoreError(code === "unauthenticated" ? "permission-denied" : code, body?.message || `Request failed (${res.status})`);
   }
   if (typeof body?.seq === "number") noteSeq(body.seq);

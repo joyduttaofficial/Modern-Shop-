@@ -4,6 +4,8 @@ import { auth } from "@/src/lib/firebase";
 import { getStoreStatus, startFirestoreTransfer } from "./firestore";
 import Login from "@/src/components/Login";
 
+let lastAutoStart = 0;
+
 type Status = {
   migrated: boolean;
   docCount: number;
@@ -45,6 +47,29 @@ export default function StoreGate({ children }: { children: ReactNode }) {
     tick();
     return () => { stop = true; clearTimeout(timer); };
   }, []);
+
+  // Firestore only lets signed-in users read most collections, so the copy
+  // starts by itself (with this user's sign-in) as soon as someone signs in.
+  // Retries every 2 minutes while it keeps failing, e.g. on the daily limit.
+  const needsCopy = !!user && !!status && !status.migrated && status.migration?.state !== "running";
+  useEffect(() => {
+    if (!needsCopy) return;
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const kick = async () => {
+      const wait = lastAutoStart + 120_000 - Date.now();
+      if (wait > 0) { timer = setTimeout(kick, wait); return; }
+      lastAutoStart = Date.now();
+      try {
+        await startFirestoreTransfer();
+        const s = await getStoreStatus();
+        if (!stop) setStatus(s);
+      } catch {}
+      if (!stop) timer = setTimeout(kick, 120_000);
+    };
+    kick();
+    return () => { stop = true; clearTimeout(timer); };
+  }, [needsCopy]);
 
   if (status?.migrated) return <>{children}</>;
 

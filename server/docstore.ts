@@ -375,27 +375,40 @@ function fromFirestoreFields(fields: Record<string, any>): Record<string, Json> 
 }
 
 async function fetchFirestoreCollection(col: string, token: string | undefined, onPage: (n: number) => void) {
-  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/${encodeURIComponent(col)}`;
+  // runQuery, not the list endpoint: Firestore rules refuse ListDocuments for client tokens.
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents:runQuery`;
   const out: { id: string; data: Json }[] = [];
-  let pageToken = "";
-  do {
-    const url = `${base}?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
-    const r = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  let last = "";
+  for (;;) {
+    const structuredQuery: any = {
+      from: [{ collectionId: col }],
+      orderBy: [{ field: { fieldPath: "__name__" }, direction: "ASCENDING" }],
+      limit: 300,
+    };
+    if (last) structuredQuery.startAt = { values: [{ referenceValue: last }], before: false };
+    const r = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ structuredQuery }),
+    });
     const body: any = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const status = body?.error?.status || r.status;
+      const err = Array.isArray(body) ? body[0]?.error : body?.error;
+      const status = err?.status || r.status;
       if (r.status === 429 || status === "RESOURCE_EXHAUSTED") {
         throw httpError(429, "resource-exhausted", "Firebase's free daily read limit is used up. It resets at 2:00 PM Bangladesh time; start the transfer again after that.");
       }
-      throw httpError(502, "unavailable", `Firestore refused to send "${col}" (${status}): ${body?.error?.message || ""}`);
+      throw httpError(502, "unavailable", `Firestore refused to send "${col}" (${status}): ${err?.message || ""}`);
     }
-    for (const d of body.documents || []) {
+    const docs = (Array.isArray(body) ? body : []).map((x: any) => x.document).filter(Boolean);
+    for (const d of docs) {
       const id = decodeURIComponent(String(d.name).split("/").pop() || "");
       out.push({ id, data: fromFirestoreFields(d.fields || {}) });
     }
     onPage(out.length);
-    pageToken = body.nextPageToken || "";
-  } while (pageToken);
+    if (docs.length < 300) break;
+    last = docs[docs.length - 1].name;
+  }
   return out;
 }
 
@@ -569,7 +582,6 @@ function autoMigrate() {
     if (getMeta("migratedAt") || migrationRunning) return;
     const m = JSON.parse(getMeta("migration") || "null");
     if (m?.state === "running" && Date.now() - (m.startedAt || 0) < 10 * 60_000) return; // another process is on it
-    if (m?.signedIn) return; // a signed-in attempt is more useful; don't overwrite its result
     console.log("[docstore] copying data from Firestore…");
     runMigration();
   } catch (e) { console.error("[docstore] auto copy could not start:", e); }

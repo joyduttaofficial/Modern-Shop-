@@ -501,15 +501,56 @@ storeRouter.get("/public/:col/:id", (req, res) => {
   } catch (e) { sendError(res, e); }
 });
 
-storeRouter.get("/changes", requireUser, (req, res) => {
+function changedSince(since: number) {
+  const seq = maxSeq();
+  if (!since) return { seq, cols: [] as string[] };
+  const minRow = store().prepare("SELECT MIN(seq) AS v FROM changes").get() as any;
+  if (since < Number(minRow?.v || 0) - 1) return { seq, reset: true, cols: [] as string[] };
+  const rows = store().prepare("SELECT DISTINCT col FROM changes WHERE seq > ?").all(since) as any[];
+  return { seq, cols: rows.map((r) => r.col as string) };
+}
+
+// Long poll: with ?wait=N (max 25 s) the request is held until something changes,
+// so each open tab makes ~2 requests a minute instead of one every few seconds.
+// Checks SQLite every second, so writes from any server process wake it.
+storeRouter.get("/changes", requireUser, async (req, res) => {
   try {
     const since = Number(req.query.since || 0);
-    const seq = maxSeq();
-    if (!since) return res.json({ seq, cols: [] });
-    const minRow = store().prepare("SELECT MIN(seq) AS v FROM changes").get() as any;
-    if (since < Number(minRow?.v || 0) - 1) return res.json({ seq, reset: true, cols: [] });
-    const rows = store().prepare("SELECT DISTINCT col FROM changes WHERE seq > ?").all(since) as any[];
-    res.json({ seq, cols: rows.map((r) => r.col) });
+    const wait = Math.min(Math.max(Number(req.query.wait || 0), 0), 25) * 1000;
+    let gone = false;
+    req.on("close", () => { gone = true; });
+    const deadline = Date.now() + wait;
+    while (since && maxSeq() <= since && Date.now() < deadline && !gone) {
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (gone) return;
+    res.json(changedSince(since));
+  } catch (e) { sendError(res, e); }
+});
+
+/** Several queries and document reads in one request (a page load needs dozens). */
+storeRouter.post("/batch", requireUser, requireMigrated, (req, res) => {
+  try {
+    const queries = (req.body?.queries || []) as QuerySpec[];
+    const docs = (req.body?.docs || []) as { col: string; id: string }[];
+    if (!Array.isArray(queries) || !Array.isArray(docs) || queries.length + docs.length > 300) {
+      throw httpError(400, "invalid-argument", "Bad batch");
+    }
+    const one = <T,>(fn: () => T) => {
+      try { return { ok: fn() }; } catch (e: any) { return { error: { code: e?.code || "internal", message: e?.message || "Server error" } }; }
+    };
+    res.json({
+      queries: queries.map((q) => one(() => {
+        if (!q || !NAME_RE.test(q.col)) throw httpError(400, "invalid-argument", "Bad collection");
+        return runQuery(q);
+      })),
+      docs: docs.map((d) => one(() => {
+        if (!d || !NAME_RE.test(d.col)) throw httpError(400, "invalid-argument", "Bad collection");
+        const data = loadCollection(d.col).get(d.id);
+        return { exists: data !== undefined, data: data ?? null };
+      })),
+      seq: maxSeq(),
+    });
   } catch (e) { sendError(res, e); }
 });
 

@@ -299,8 +299,47 @@ async function fetchDoc(ref: DocumentReference): Promise<any> {
     const r = await call(`/public/${encodeURIComponent(ref._col)}/${encodeURIComponent(ref.id)}`, { allowAnon: true });
     return r.exists ? r.data : undefined;
   }
-  const r = await call(`/doc/${encodeURIComponent(ref._col)}/${encodeURIComponent(ref.id)}`);
+  const r = await batched<{ exists: boolean; data: any }>("docs", { col: ref._col, id: ref.id });
   return r.exists ? r.data : undefined;
+}
+
+// Reads made within a few milliseconds of each other (a page load starts dozens)
+// go to the server as one /batch request, so the CDN never sees a burst.
+type BatchItem = { kind: "queries" | "docs"; spec: any; resolve: (v: any) => void; reject: (e: any) => void };
+let batchQueue: BatchItem[] = [];
+let batchTimer: ReturnType<typeof setTimeout> | null = null;
+
+function batched<T>(kind: "queries" | "docs", spec: any): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    batchQueue.push({ kind, spec, resolve, reject });
+    if (!batchTimer) batchTimer = setTimeout(flushBatch, 15);
+  });
+}
+
+async function flushBatch() {
+  batchTimer = null;
+  const items = batchQueue;
+  batchQueue = [];
+  for (let i = 0; i < items.length; i += 250) {
+    const chunk = items.slice(i, i + 250);
+    const queries = chunk.filter((x) => x.kind === "queries");
+    const docs = chunk.filter((x) => x.kind === "docs");
+    try {
+      const r = await call("/batch", {
+        method: "POST",
+        body: JSON.stringify({ queries: queries.map((x) => x.spec), docs: docs.map((x) => x.spec) }),
+      });
+      const settle = (list: BatchItem[], results: any[]) => list.forEach((x, j) => {
+        const res = results?.[j];
+        if (res && "ok" in res) x.resolve(res.ok);
+        else x.reject(new FirestoreError(res?.error?.code || "unavailable", res?.error?.message || "Missing result"));
+      });
+      settle(queries, r.queries);
+      settle(docs, r.docs);
+    } catch (e) {
+      for (const x of chunk) x.reject(e);
+    }
+  }
 }
 
 // Identical queries issued at the same moment (many pages listen to the same
@@ -317,7 +356,7 @@ async function fetchQuery(q: Query): Promise<{ id: string; data: any }[]> {
   });
   const pending = inflight.get(body);
   if (pending) return pending;
-  const p = call("/query", { method: "POST", body }).then((r) => r.docs as { id: string; data: any }[]);
+  const p = batched<{ id: string; data: any }[]>("queries", JSON.parse(body));
   inflight.set(body, p);
   try { return await p; } finally { inflight.delete(body); }
 }
@@ -490,7 +529,7 @@ function refreshCollections(cols: Set<string> | "all") {
 function schedulePoll() {
   if (pollTimer || listeners.size === 0) return;
   const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
-  pollTimer = setTimeout(pollChanges, hidden ? 20000 : 2500);
+  pollTimer = setTimeout(pollChanges, hidden ? 30000 : 300);
 }
 
 async function pollChanges() {
@@ -498,13 +537,16 @@ async function pollChanges() {
   if (listeners.size === 0) return;
   try {
     if (await currentUser()) {
-      const r = await call(`/changes?since=${lastSeq}`);
+      // Long poll: the server answers as soon as something changes, or after 25 s.
+      const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+      const r = await call(`/changes?since=${lastSeq}${lastSeq && !hidden ? "&wait=25" : ""}`);
       const failing = [...listeners].some((l) => l.failing);
       if (r.reset || failing) refreshCollections("all");
       else if (r.cols?.length) refreshCollections(new Set(r.cols));
     }
   } catch {
-    // Offline: the next poll tries again; listeners keep their last data.
+    // Offline: wait a little before trying again; listeners keep their last data.
+    await new Promise((r) => setTimeout(r, 5000));
     for (const l of listeners) if (!l.failing && l.error) {
       l.failing = true;
       try { l.error(new FirestoreError("unavailable", "Server unreachable; showing the last loaded data.")); } catch {}
